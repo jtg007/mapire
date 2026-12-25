@@ -111,6 +111,15 @@ def tool_icon(tool: EditorTool, size: int = 20) -> QIcon:
         arch = QPainterPath(QPointF(4.2, 11.8))
         arch.quadTo(QPointF(8.0, 6.8), QPointF(11.8, 11.8))
         painter.drawPath(arch)
+    elif tool is EditorTool.BRUSH_BLOCKOUT:
+        # Isometric 3D convex brush cube icon
+        painter.drawPolygon(QPolygonF([
+            QPointF(8.0, 2.0), QPointF(13.4, 5.0), QPointF(8.0, 8.0), QPointF(2.6, 5.0),
+        ]))
+        painter.drawPolyline(QPolygonF([
+            QPointF(2.6, 5.0), QPointF(2.6, 11.0), QPointF(8.0, 14.0), QPointF(13.4, 11.0), QPointF(13.4, 5.0),
+        ]))
+        painter.drawLine(QPointF(8.0, 8.0), QPointF(8.0, 14.0))
     elif tool is EditorTool.MAIN_ROUTE:
         path = QPainterPath(QPointF(2.4, 12.6))
         path.cubicTo(QPointF(5.6, 3.2), QPointF(10.4, 13.0), QPointF(13.6, 3.4))

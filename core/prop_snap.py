@@ -12,6 +12,7 @@ from enum import Enum
 import math
 
 from .layout import Point2D
+from .mprefab_scaling import is_identity_scale, scale_bounds_hu
 
 Vec3 = tuple[float, float, float]
 Quad3D = tuple[Vec3, Vec3, Vec3, Vec3]
@@ -88,6 +89,24 @@ class PropSnapBox:
     @property
     def top_z_hu(self) -> float:
         return float(self.world_z) + float(self.bounds_max_hu[2])
+
+    def scaled(self, scale: float) -> "PropSnapBox":
+        """Return a copy whose local bounds are freshly scaled by *scale*."""
+        s = float(scale)
+        if is_identity_scale(s):
+            return self
+        bmin, bmax = scale_bounds_hu(self.bounds_min_hu, self.bounds_max_hu, s)
+        return PropSnapBox(
+            target_id=self.target_id,
+            label=self.label,
+            kind=self.kind,
+            x=self.x,
+            y=self.y,
+            world_z=self.world_z,
+            yaw_degrees=self.yaw_degrees,
+            bounds_min_hu=bmin,
+            bounds_max_hu=bmax,
+        )
 
 
 @dataclass(frozen=True)
@@ -343,7 +362,7 @@ def compute_stack_world_z(
     """Compute exact resting world Z when stacking an object onto ``target_top_z_hu``.
 
     Objects authored with ``z_min == 0`` (crates, bunkers) sit dead-flush at ``target_top_z_hu``.
-    Objects authored with buried slope-skirts (``z_min < 0``, e.g. ``-40 HU``)
+    Objects authored with buried slope-skirts (``z_min < 0``, e.g. ``nf_wall_large_01`` ``-40 HU``)
     embed their skirt cleanly into the lower object so masonry joins flush at ``Z = 0``.
     Objects whose origin sits below their geometry (``z_min > 0``) lift flush onto ``target_top_z_hu``.
     """
@@ -522,9 +541,12 @@ def resolve_smart_prop_snap(
     ray_direction_world: Sequence[float] | None = None,
     z_scale: float = 1.0,
     terrain_ray_distance: float = math.inf,
+    scale: float = 1.0,
 ) -> PropSnapSolution:
     """Resolve the final placement/drag pose using priority: Ctrl-Free > Stack/Edge > Grid."""
 
+    if not is_identity_scale(scale):
+        src_bounds_min_hu, src_bounds_max_hu = scale_bounds_hu(src_bounds_min_hu, src_bounds_max_hu, float(scale))
     manual_yaw = float(manual_yaw_degrees) % 360.0
     manual_z = float(manual_z_offset_hu)
 
@@ -657,9 +679,12 @@ def build_snap_line_poses(
     angle_step_degrees: float = 15.0,
     ctrl_bypass: bool = False,
     max_count: int = 32,
+    scale: float = 1.0,
 ) -> tuple[SnapLinePose, ...]:
     """Generate a seamless flush-touching row of props/walls from ``start_xy`` to ``end_xy``."""
 
+    if not is_identity_scale(scale):
+        bounds_min_hu, bounds_max_hu = scale_bounds_hu(bounds_min_hu, bounds_max_hu, float(scale))
     sx = max(16.0, float(bounds_max_hu[0]) - float(bounds_min_hu[0]))
     sy = max(16.0, float(bounds_max_hu[1]) - float(bounds_min_hu[1]))
     skirt_depth = max(24.0, abs(min(0.0, float(bounds_min_hu[2]))))

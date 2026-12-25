@@ -17,7 +17,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QSlider, QWidget
 
-_UNIT_SPLIT_RE = re.compile(r"^(.*?)(\s*(?:HU|%|°|px|EV|ms|m|s))$")
+_UNIT_SPLIT_RE = re.compile(r"^(.*?)(\s*(?:HU|%|°|px|EV|ms|m|s|×|x))$")
 
 
 def _split_value_and_unit(text: str) -> tuple[str, str]:
@@ -32,6 +32,7 @@ class ScrubSlider(QSlider):
     """Blender 4 / UE5 horizontal scrub slider: graphite rest track, click-to-type & preset dot."""
 
     reset_requested = Signal()
+    sliderCancelled = Signal(int)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(Qt.Orientation.Horizontal, parent)
@@ -187,7 +188,7 @@ class ScrubSlider(QSlider):
             self._close_inline_edit()
             return
         raw = editor.text().strip().replace(",", ".")
-        raw = re.sub(r"\s*(?:HU|%|°|px|EV|ms|m|s)$", "", raw, flags=re.IGNORECASE).strip()
+        raw = re.sub(r"\s*(?:HU|%|°|px|EV|ms|m|s|×|x)$", "", raw, flags=re.IGNORECASE).strip()
         try:
             parsed = float(raw)
         except ValueError:
@@ -303,6 +304,32 @@ class ScrubSlider(QSlider):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def cancel_scrub(self) -> bool:
+        """Abort an in-progress drag scrub and restore the pre-drag tick value."""
+        if not self.isSliderDown():
+            return False
+        restored = int(self._press_value)
+        prev = self.blockSignals(True)
+        self.setSliderDown(False)
+        self.setValue(restored)
+        self.blockSignals(prev)
+        self._did_drag = False
+        self.update()
+        self.sliderCancelled.emit(restored)
+        return True
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self.isSliderDown() and event.key() == Qt.Key.Key_Escape:
+            self.cancel_scrub()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self.isSliderDown():
+            self.cancel_scrub()
+        super().focusOutEvent(event)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if not self.isEnabled() or (self._default_value is None and self._numeric_step is None):

@@ -21,6 +21,7 @@ from ..mprefab import (
     MprefabInstance,
     mprefab_symmetric_yaw,
     mprefab_symmetry_bucket_key,
+    quantize_mprefab_scale,
     resolve_mprefab_counterpart_asset_id,
 )
 from .geometry import (
@@ -143,6 +144,8 @@ def measure_mprefabs_symmetry(
                 0.5 * _dist(Point2D(ia.x, ia.y), transform_point(Point2D(ib.x, ib.y), mode)),
                 0.5 * abs(float(ia.z_offset_hu) - float(ib.z_offset_hu)),
             )
+            if abs(float(ia.scale) - float(ib.scale)) > 1e-4:
+                cp_mismatches += 1
             expected_yaw = mprefab_symmetric_yaw(ia.yaw_degrees, mode)
             max_yaw_err = max(max_yaw_err, 0.5 * _angular_diff_deg(ib.yaw_degrees, expected_yaw))
             expected_asset = _counterpart_id_for_partner(ia, def_map, swap_factions=swap_fac)
@@ -209,9 +212,10 @@ def repair_mprefabs_symmetry(
                 avg_b = clamp_symmetric(transform_point(avg_a, mode), half_w, half_h)
                 yaw_a, yaw_b = average_symmetric_yaw(ia.yaw_degrees, ib.yaw_degrees, mode)
                 avg_z = 0.5 * (float(ia.z_offset_hu) + float(ib.z_offset_hu))
+                avg_scale = quantize_mprefab_scale(0.5 * (float(ia.scale) + float(ib.scale)))
                 asset_b = _counterpart_id_for_partner(ia, def_map, swap_factions=swap_fac)
                 cp_b = _counterpart_override_for_mirror(ia, asset_b, swap_fac)
-                new_a = replace(ia, x=avg_a.x, y=avg_a.y, yaw_degrees=yaw_a, z_offset_hu=avg_z)
+                new_a = replace(ia, x=avg_a.x, y=avg_a.y, yaw_degrees=yaw_a, z_offset_hu=avg_z, scale=avg_scale)
                 new_b = replace(
                     ib,
                     asset_id=asset_b,
@@ -219,6 +223,7 @@ def repair_mprefabs_symmetry(
                     y=avg_b.y,
                     yaw_degrees=yaw_b,
                     z_offset_hu=avg_z,
+                    scale=avg_scale,
                     counterpart_asset_id=cp_b,
                 )
                 if new_a != ia or new_b != ib:
@@ -242,7 +247,7 @@ def repair_mprefabs_symmetry(
                 pt = clamp_symmetric(Point2D(inst.x, inst.y), half_w, half_h)
                 mpt = clamp_symmetric(transform_point(pt, mode), half_w, half_h)
                 defn = def_map.get(inst.asset_id)
-                min_sep = max(_MIN_MPREFAB_PAIR_SEP_HU, (defn.footprint_radius_hu * 0.45) if defn else 48.0)
+                min_sep = max(_MIN_MPREFAB_PAIR_SEP_HU, (defn.footprint_radius_hu * float(inst.scale) * 0.45) if defn else 48.0)
                 if _dist(pt, mpt) >= min_sep:
                     asset_b = _counterpart_id_for_partner(inst, def_map, swap_factions=swap_fac)
                     cp_b = _counterpart_override_for_mirror(inst, asset_b, swap_fac)

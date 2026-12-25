@@ -94,11 +94,12 @@ def _sample_displacement_hit(
     layers = surface.sample_layers_at(x, y)
     if not layers:
         return None
-    if preferred_side_id is not None:
+    pref_sid = SurfaceHit.normalize_side_id(preferred_side_id)
+    if pref_sid is not None:
         exact = [
             hit
             for hit in layers
-            if hit.surface_kind == "displacement" and hit.source_id == preferred_side_id
+            if hit.surface_kind == "displacement" and SurfaceHit.resolve_valid_side_id(hit) == pref_sid
         ]
         if exact:
             return min(exact, key=lambda h: abs(h.z - ref_z))
@@ -144,10 +145,14 @@ def capture_reground_targets(
         hit = surface.sample_ground(ox, oy, ref_z=oz)
         if hit is None or hit.surface_kind != "displacement":
             continue
-        if modified_side_ids and hit.source_id is not None and hit.source_id not in modified_side_ids:
+        hit_sid = SurfaceHit.resolve_valid_side_id(hit)
+        if modified_side_ids and hit_sid is not None and hit_sid not in modified_side_ids:
             continue
         local_off = oz - float(hit.z)
-        if abs(local_off) > limit_off:
+        eff_limit = limit_off
+        if obj.bounds_min is not None:
+            eff_limit = max(eff_limit, abs(float(obj.bounds_min[2])) + 32.0)
+        if abs(local_off) > eff_limit:
             continue
         targets.append(
             VmfRegroundTarget(
@@ -155,7 +160,7 @@ def capture_reground_targets(
                 hammer_id=obj.hammer_id,
                 origin=(ox, oy, oz),
                 old_surface_z=float(hit.z),
-                source_side_id=hit.source_id,
+                source_side_id=hit_sid,
                 local_z_offset=float(local_off),
             )
         )

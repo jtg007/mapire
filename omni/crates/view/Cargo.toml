@@ -1,0 +1,15 @@
+[package]
+name = "omni-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = { workspace = true }
+omni-map = { path = "../map" }
+serde = { workspace = true }
+wgpu = { workspace = true }
+
+[lints]
+workspace = true

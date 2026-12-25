@@ -64,6 +64,7 @@ class AxisScrubField(QWidget):
     valueChanged = Signal(float)
     valuePreviewed = Signal(float)
     valueCommitted = Signal(float)
+    valueCancelled = Signal(float)
     editingFinished = Signal()
 
     def __init__(
@@ -96,6 +97,7 @@ class AxisScrubField(QWidget):
         self._did_drag = False
         self._press_x = 0.0
         self._last_x = 0.0
+        self._press_start_value = self._value
         self._accum_value = self._value
         self._inline_editor: QLineEdit | None = None
 
@@ -266,7 +268,9 @@ class AxisScrubField(QWidget):
             self._did_drag = False
             self._press_x = px
             self._last_x = px
+            self._press_start_value = self._value
             self._accum_value = self._value
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
             self.update()
             event.accept()
             return
@@ -333,12 +337,35 @@ class AxisScrubField(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
+    def cancel_scrub(self) -> bool:
+        """Cancel an active drag-scrub and restore the pre-drag value cleanly."""
+        if not (self._pressed and self._did_drag):
+            return False
+        restored = self._press_start_value
+        self._pressed = False
+        self._did_drag = False
+        self._value = restored
+        self._accum_value = restored
+        self.update()
+        self.valueChanged.emit(restored)
+        self.valueCancelled.emit(restored)
+        return True
+
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self.isEnabled() and event.key() == Qt.Key.Key_Escape and self._pressed and self._did_drag:
+            self.cancel_scrub()
+            event.accept()
+            return
         if self.isEnabled() and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F2):
             self.begin_inline_edit()
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._pressed and self._did_drag:
+            self.cancel_scrub()
+        super().focusOutEvent(event)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
         del event

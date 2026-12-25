@@ -54,6 +54,7 @@ SOURCE_SERVICE_MODULES: dict[str, str] = {
 }
 
 UI_APPLICATION_MODULES: dict[str, str] = {
+    "ui/blockout_service.py": "BlockoutGlbService",
     "ui/command_palette_service.py": "CommandPaletteService",
     "ui/editor_session.py": "EditorSession",
     "ui/vmf_editing_service.py": "VmfEditingService",
@@ -68,20 +69,27 @@ UI_APPLICATION_MODULES: dict[str, str] = {
     "ui/mprefab_service.py": "MprefabLibraryService",
     "ui/project_controller.py": "ProjectController",
     "ui/scene_controller.py": "SceneController",
+    "ui/session_chalk_sync.py": "SessionChalkSync",
+    "ui/session_probe_cache.py": "SessionSpatialProbeSync",
     "ui/studio_clipboard.py": "ProceduralClipboardSnapshot",
     "ui/derived_view_cache.py": "DerivedViewCache",
 }
 
 ALLOWED_HEADLESS_UI_MODULES = frozenset(
     {
+        "ui.blockout_service",
+        "ui.brush_workplane_3d",
         "ui.command_palette_service",
         "ui.derived_view_cache",
         "ui.editor_session",
         "ui.minimap_viewport",
         "ui.mprefab_service",
+        "ui.ortho_snap_camera_3d",
         "ui.project_controller",
         "ui.scene_controller",
         "ui.scene_controller_vmf_ops",
+        "ui.session_chalk_sync",
+        "ui.session_probe_cache",
         "ui.studio_clipboard",
         "ui.tool_groups",
         "ui.tools",
@@ -121,20 +129,24 @@ UI_WIDGET_FORBIDDEN_TOKENS = (
 )
 
 MAIN_WINDOW_MODULE = "ui/main_window.py"
-MAIN_WINDOW_MAX_LINES = 1245
+MAIN_WINDOW_MAX_LINES = 999
 UI_VIEW_HELPER_MAX_LINES = 1000
 WORKSPACE_COORDINATOR_MODULE = "ui/workspace_coordinator.py"
-WORKSPACE_COORDINATOR_MAX_LINES = 650
+WORKSPACE_COORDINATOR_MAX_LINES = 460
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 5967
+VIEWPORT_3D_MAX_LINES = 5420
 TOOL_OPTIONS_BAR_MODULE = "ui/tool_options_bar.py"
-TOOL_OPTIONS_BAR_MAX_LINES = 1400
+TOOL_OPTIONS_BAR_MAX_LINES = 999
 
 HIGH_WATER_MARK_MODULES: dict[str, int] = {
-    "ui/gl_scene_3d.py": 1610,
-    "ui/vmf_topdown_renderer.py": 871,
-    "core/scene/vmf_backend.py": 852,
-    "core/scene/bvh.py": 698,
+    "ui/gl_scene_3d.py": 515,
+    "ui/studio_workspace_tabs.py": 820,
+    "ui/vmf_topdown_renderer.py": 615,
+    "core/scene/vmf_backend.py": 695,
+    "core/scene/vmf_symmetry.py": 780,
+    "core/scene/bvh.py": 335,
+    "core/agent_scene_batch.py": 820,
+    "tools/mcp_router.py": 820,
 }
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
@@ -148,32 +160,66 @@ STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
 )
 
 STUDIO_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/brush_clip_tool_3d.py",
+    "ui/brush_entity_card.py",
+    "ui/brush_entity_studio_ops.py",
+    "ui/brush_renderer_3d.py",
+    "ui/brush_subobject_gizmo_3d.py",
+    "ui/brush_tool_options.py",
+    "ui/brush_workplane_3d.py",
+    "ui/chalk_tool_controller.py",
+    "ui/clearance_gauge_3d.py",
     "ui/collapsible_drawer.py",
     "ui/command_palette_popup.py",
     "ui/gl_buffer_streaming.py",
     "ui/gl_canvas_surface.py",
+    "ui/gl_collaboration_mesh.py",
+    "ui/gl_collaboration_overlay.py",
     "ui/gl_graphics_profile.py",
     "ui/gl_program_cache.py",
     "ui/gl_prop_instance_cache.py",
+    "ui/gl_shaders_terrain_3d.py",
+    "ui/gl_shaders_world_3d.py",
     "ui/inspector_filter_bar.py",
     "ui/inspector_model_preview_3d.py",
     "ui/inspector_preview_raster.py",
+    "ui/main_window_file_ops.py",
+    "ui/mcp_live_hud.py",
+    "ui/ortho_snap_camera_3d.py",
     "ui/playtest_spawn_3d.py",
     "ui/procedural_gizmo_bridge_3d.py",
     "ui/procedural_selection_card.py",
     "ui/scrub_slider.py",
+    "ui/source_details_renderer_3d.py",
+    "ui/source_details_studio_ops.py",
     "ui/studio_controls.py",
+    "ui/studio_exclusive_ops.py",
+    "ui/studio_guardians_card.py",
+    "ui/studio_guardians_ops.py",
+    "ui/studio_live_batch_dry_run.py",
+    "ui/studio_live_bridge.py",
+    "ui/studio_live_bridge_handlers.py",
+    "ui/studio_live_bridge_ops.py",
+    "ui/studio_live_query_ops.py",
     "ui/studio_shortcut_guards.py",
     "ui/studio_tab_pages.py",
+    "ui/studio_tabs_refresh.py",
     "ui/tool_options_sections.py",
+    "ui/tool_options_state_sync.py",
     "ui/transform_gizmo_3d.py",
     "ui/transform_gizmo_mesh_3d.py",
+    "ui/viewport_3d_brush_ops.py",
     "ui/viewport_3d_gl_passes.py",
+    "ui/viewport_3d_overlays.py",
+    "ui/viewport_3d_playtest_bridge.py",
     "ui/viewport_3d_scene_sync.py",
+    "ui/viewport_3d_selection_ops.py",
+    "ui/viewport_3d_terrain_passes.py",
     "ui/viewport_3d_vmf_mesh.py",
     "ui/viewport_context_menu.py",
     "ui/viewport_quickstart_overlay.py",
     "ui/vmf_build_tab.py",
+    "ui/vmf_canvas_click_ops_3d.py",
     "ui/vmf_check_tab.py",
     "ui/vmf_collision_ghost_3d.py",
     "ui/vmf_cordon_overlay.py",
@@ -183,20 +229,67 @@ STUDIO_UI_VIEW_MODULES: tuple[str, ...] = (
     "ui/vmf_mprefab_bridge.py",
     "ui/vmf_picking_3d.py",
     "ui/vmf_scene_tab.py",
+    "ui/vmf_tool_options_helpers.py",
     "ui/vmf_tool_options_strip.py",
     "ui/vmf_topdown_cpu.py",
+    "ui/vmf_topdown_gl_passes.py",
     "ui/vmf_viewport_3d_controller.py",
     "ui/vmf_world_style_tab.py",
+    "ui/weather_controls_drawer.py",
     "ui/z_cutaway_controller.py",
 )
 
 STUDIO_CORE_MODULES: tuple[str, ...] = (
+    "core/agent_batch_catalog.py",
+    "core/agent_batch_pipeline.py",
+    "core/agent_brush_batch.py",
+    "core/agent_brush_entity_batch.py",
+    "core/agent_context.py",
+    "core/agent_context_selections.py",
+    "core/agent_exclusive_batch.py",
+    "core/agent_finish_batch.py",
+    "core/agent_guardians.py",
+    "core/agent_procedural_batch.py",
+    "core/agent_resources.py",
+    "core/agent_scene_batch.py",
+    "core/agent_scene_query.py",
+    "core/agent_source_details_batch.py",
+    "core/agent_surface_query.py",
+    "core/agent_tactics_probe.py",
+    "core/agent_topology.py",
+    "core/agent_vmf_mutation_batch.py",
+    "core/areaportal_guardian.py",
+    "core/atmosphere_finish.py",
+    "core/blockout_vis_sealer.py",
+    "core/brush_auto_foundation.py",
+    "core/brush_auto_foundation_math.py",
+    "core/brush_entities.py",
+    "core/brush_entity_fgd_specs.py",
+    "core/brush_lightmap_opt.py",
+    "core/build_recipes.py",
+    "core/build_recipes_geom.py",
+    "core/catalog_schemas.py",
+    "core/chalk_annotations.py",
+    "core/chalk_geometry.py",
+    "core/clearance_gauge.py",
+    "core/fgd_schema_guardian.py",
+    "core/io_logic_simulator.py",
+    "core/live_bridge_protocol.py",
+    "core/live_leak_radar.py",
     "core/mesh_geometry.py",
+    "core/mountain_tunnel_gate.py",
     "core/native_backend.py",
+    "core/placement_snap.py",
+    "core/rope_catenary.py",
+    "core/scene_snapshot.py",
+    "core/spatial_probe_cache.py",
     "core/scene/bvh_composite.py",
+    "core/scene/bvh_heightfield.py",
     "core/scene/bvh_native.py",
+    "core/scene/bvh_python_kernels.py",
     "core/scene/overlay.py",
     "core/scene/overlay_history.py",
+    "core/scene/overlay_types.py",
     "core/scene/transform_gizmo.py",
     "core/scene/vmf_backend_ops.py",
     "core/scene/vmf_bsp_rescue.py",
@@ -206,8 +299,19 @@ STUDIO_CORE_MODULES: tuple[str, ...] = (
     "core/scene/vmf_entity_pick_index.py",
     "core/scene/vmf_io_mutations.py",
     "core/scene/vmf_io_picker.py",
+    "core/scene/vmf_io_types.py",
     "core/scene/vmf_lights.py",
     "core/scene/vmf_math.py",
+    "core/convex_brush.py",
+    "core/convex_brush_arch.py",
+    "core/convex_brush_builders.py",
+    "core/convex_brush_commands.py",
+    "core/convex_brush_csg_safe.py",
+    "core/convex_brush_edit.py",
+    "core/convex_brush_uv.py",
+    "core/convex_hull_3d.py",
+    "core/symmetry/added_entities.py",
+    "core/symmetry/convex_brushes.py",
     "core/scene/vmf_mprefab.py",
     "core/scene/vmf_non_entity_pick_index.py",
     "core/scene/vmf_object_adapters.py",
@@ -215,10 +319,20 @@ STUDIO_CORE_MODULES: tuple[str, ...] = (
     "core/scene/vmf_quick_hide.py",
     "core/scene/vmf_surface_store.py",
     "core/scene/vmf_symmetry.py",
+    "core/scene/vmf_symmetry_math.py",
+    "core/scene/vmf_visibility.py",
+    "core/scene/vmf_world_brush_thaw.py",
+    "core/surface_overlays.py",
+    "core/terrain_corridor_ops.py",
     "core/terrain/sculpt_incremental.py",
+    "core/tracktrain_builder.py",
+    "core/vis_and_portal_guardian.py",
+    "core/voxel_seal_grid.py",
+    "core/weather_volumes.py",
 )
 
 STAGE_7A_UI_WORKERS: tuple[str, ...] = (
+    "ui/blockout_io_worker.py",
     "ui/export_io_worker.py",
     "ui/post_sculpt_worker.py",
     "ui/rush_timing_worker.py",
@@ -227,12 +341,21 @@ STAGE_7A_UI_WORKERS: tuple[str, ...] = (
 )
 
 STAGE_7B_SOURCE_MODULES: tuple[str, ...] = (
+    "source/blockout_glb_export.py",
+    "source/brush_entity_vmf.py",
+    "source/bsp_entity_patch.py",
+    "source/catalog_fgd.py",
+    "source/catalog_index.py",
     "source/compiler/cli.py",
     "source/compiler/__main__.py",
     "source/compiler/detail_vbsp.py",
+    "source/convex_brush_vmf.py",
+    "source/overlay_vmf.py",
     "source/pbr_textures.py",
+    "source/procedural_export_ops.py",
     "source/vmf_scene/compile_delta.py",
     "source/vmf_scene/cordon_export.py",
+    "source/vmf_scene_io_types.py",
 )
 
 STAGE_7C_BOUNDED_MODULES: tuple[str, ...] = (
@@ -390,16 +513,28 @@ VMF6_SOURCE_MODULES: tuple[str, ...] = (
 )
 
 MPREFAB_CORE_MODULES: tuple[str, ...] = (
+    "core/collision_validation.py",
     "core/mprefab.py",
+    "core/mprefab_collision.py",
     "core/mprefab_geometry.py",
+    "core/mprefab_scaling.py",
     "core/prop_snap.py",
+    "core/stock_prop_scaling.py",
     "core/symmetry/mprefabs.py",
+    "core/terrain/mountain_fortress.py",
     "core/terrain/prefab_pocket.py",
 )
 
 MPREFAB_SOURCE_MODULES: tuple[str, ...] = (
+    "source/glb_compile.py",
+    "source/glb_read.py",
     "source/mprefab_bundle.py",
     "source/mprefab_export.py",
+    "source/mprefab_scale_bake.py",
+    "source/mprefab_scale_extract.py",
+    "source/pbr_to_source_vmt.py",
+    "source/phy_read.py",
+    "source/stock_prop_scale_bake.py",
 )
 
 MPREFAB_TOOLS_MODULES: tuple[str, ...] = (
@@ -407,12 +542,19 @@ MPREFAB_TOOLS_MODULES: tuple[str, ...] = (
 )
 
 MPREFAB_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/glb_import_dialog.py",
+    "ui/glb_import_worker.py",
     "ui/mprefab_worker.py",
+    "ui/mprefab_scale_worker.py",
+    "ui/stock_prop_scale_worker.py",
     "ui/mprefab_inline_editor.py",
     "ui/blender_prefabs_dialog.py",
     "ui/mprefab_2d_bridge.py",
     "ui/mprefab_viewport_bridge.py",
+    "ui/mprefab_window_bridge.py",
     "ui/prop_snap_controller_3d.py",
+    "ui/vmf_mprefab_card.py",
+    "ui/vmf_mprefab_presenter_ops.py",
 )
 
 BSP_IMPORT_SOURCE_MODULES: tuple[str, ...] = (
@@ -428,7 +570,26 @@ BSP_IMPORT_UI_VIEW_MODULES: tuple[str, ...] = (
 
 DESKTOP_PROBEFAHRT_TOOLS_MODULES: tuple[str, ...] = (
     "tools/desktop_probefahrt.py",
+    "tools/desktop_probefahrt_helpers.py",
     "tools/desktop_probefahrt_steps.py",
+    "tools/probefahrt_etappe1_3_steps.py",
+    "tools/probefahrt_etappe4_steps.py",
+)
+
+MCP_TOOLS_MODULES: tuple[str, ...] = (
+    "tools/mapire_mcp.py",
+    "tools/mcp_catalog_service.py",
+    "tools/mcp_delta_tracker.py",
+    "tools/mcp_glb_ops.py",
+    "tools/mcp_hot_reload.py",
+    "tools/mcp_parity_ops.py",
+    "tools/mcp_prompts.py",
+    "tools/mcp_query_ops.py",
+    "tools/mcp_router.py",
+    "tools/mcp_router_headless.py",
+    "tools/mcp_schemas.py",
+    "tools/mcp_visual_renderer.py",
+    "tools/mcp_warm_session.py",
 )
 
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
@@ -780,6 +941,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *BSP_IMPORT_SOURCE_MODULES,
         *BSP_IMPORT_UI_VIEW_MODULES,
         *DESKTOP_PROBEFAHRT_TOOLS_MODULES,
+        *MCP_TOOLS_MODULES,
         *STUDIO_UI_VIEW_MODULES,
         *STUDIO_CORE_MODULES,
         "core/symmetry/map_zones.py",

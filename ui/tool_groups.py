@@ -81,13 +81,14 @@ TOOL_GROUPS: tuple[ToolGroupSpec, ...] = (
             EditorTool.BE_BASE,
             EditorTool.NF_BASE,
             EditorTool.STRUCTURE,
+            EditorTool.BRUSH_BLOCKOUT,
             EditorTool.RESOURCE,
             EditorTool.BUILD_PLOT,
         ),
         category="LAYOUT",
         description=(
-            "Place BE/NF Starter Bases (B / N), Structures (U), Resource points (R), "
-            "and Build Plots (P)."
+            "Place BE/NF Starter Bases (B / N), Structures (U), 3D Convex Brushes (Shift+B), "
+            "Resource points (R), and Build Plots (P)."
         ),
         submodes=(
             ToolSubModeSpec(
@@ -105,6 +106,13 @@ TOOL_GROUPS: tuple[ToolGroupSpec, ...] = (
                 tools=(EditorTool.STRUCTURE,),
                 tooltip="Place Tank Bridges, Fortified Bunkers & Retaining Walls (U).",
                 uses_team=True,
+            ),
+            ToolSubModeSpec(
+                mode_id="brush_blockout",
+                label="Brush",
+                shortcut="Shift+B",
+                tools=(EditorTool.BRUSH_BLOCKOUT,),
+                tooltip="2-Click 3D Convex Brush blockout (Box / Ramp, func_detail / worldspawn, Hammer Grid).",
             ),
             ToolSubModeSpec(
                 mode_id="resource",

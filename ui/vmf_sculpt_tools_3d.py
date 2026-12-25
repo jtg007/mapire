@@ -13,7 +13,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from core import Point2D, RAMP_DECK_WIDTH_FRACTION, TexturePaintMode, map_zone_spec
-from core.scene import SceneBackend, measure_vmf_ramp_metrics
+from core.scene import SceneBackend, SurfaceHit, measure_vmf_ramp_metrics
 from PySide6.QtCore import Qt
 
 from .mesh_3d import ColoredMesh
@@ -452,16 +452,27 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
     tool = canvas._edit_tool
     pos = event.position()
     if getattr(canvas, "_vmf_face_pick_active", False):
+        from .viewport_3d_brush_ops import try_handle_brush_face_pick_3d
+
+        if try_handle_brush_face_pick_3d(canvas, pos, mods):
+            return
         hit = canvas._pick_vmf_surface_hit(pos)
-        if hit is not None and hit.source_id is not None:
+        side_id = SurfaceHit.resolve_valid_side_id(hit)
+        if hit is not None and side_id is not None:
             canvas.vmf_face_picked.emit(
-                int(hit.source_id), float(hit.x), float(hit.y), float(hit.z), str(hit.surface_kind)
+                side_id, float(hit.x), float(hit.y), float(hit.z), str(hit.surface_kind)
             )
             return
     if getattr(canvas, "_vmf_io_pick_active", False):
         oid = canvas._pick_vmf_object(pos)
         if oid is not None:
             canvas.vmf_io_target_picked.emit(oid)
+            return
+        from .viewport_3d_brush_ops import pick_convex_brush_face_3d
+
+        br_hit = pick_convex_brush_face_3d(canvas, pos)
+        if br_hit is not None and br_hit[0].brush_entity_id:
+            canvas.vmf_io_target_picked.emit(br_hit[0].brush_entity_id)
         return
     if tool is EditorTool.WALKABILITY_ZONE:
         hit_xyz = canvas._pick_vmf_surface(pos)
@@ -545,6 +556,11 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
             else:
                 canvas.vmf_place_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
             return
+    elif tool is EditorTool.BRUSH_BLOCKOUT and caps.supports_brush_groups:
+        from .viewport_3d_brush_ops import handle_brush_blockout_press_3d
+
+        handle_brush_blockout_press_3d(canvas, pos, mods)
+        return
     elif tool is EditorTool.STRUCTURE and caps.supports_brush_groups:
         hit_xyz = canvas._pick_vmf_surface(pos)
         if hit_xyz is not None:
@@ -571,6 +587,9 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
             canvas._selection_3d.vmf_ref_delete_requested.emit(non_ent.kind, non_ent.item_id)
             return
     elif tool is EditorTool.SELECT and caps.supports_entity_kv_edit:
+        sd_ren = getattr(canvas, "_source_details_3d", None)
+        if sd_ren is not None and sd_ren.try_begin_corner_drag_3d(canvas, pos):
+            return
         gizmo = getattr(canvas, "_transform_gizmo_3d", None)
         if gizmo is not None and gizmo.try_begin_drag(canvas, pos, mods):
             return

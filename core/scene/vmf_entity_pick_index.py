@@ -112,7 +112,8 @@ def build_entity_pick_index_3d(backend: Any) -> EntityPickIndex3D:
             continue
         if obj.kind not in PICKABLE_ENTITY_KINDS_3D:
             continue
-        r = max(36.0, min(220.0, float(obj.footprint_radius_hu) * 1.15))
+        max_r = max(220.0, 220.0 * float(getattr(obj, "scale", 1.0)))
+        r = max(36.0, min(max_r, float(obj.footprint_radius_hu) * 1.15))
         oz = float(obj.origin[2])
         if obj.bounds_min is not None and obj.bounds_max is not None:
             cz = oz + 0.5 * (float(obj.bounds_min[2]) + float(obj.bounds_max[2]))

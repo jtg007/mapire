@@ -8,9 +8,11 @@ well below the 1,000-line ratchet. Zero Qt, OpenGL, ``srctools``, ``source/``,
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Literal
+import re
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from .interfaces import SceneWarning
 from .vmf_balance_audit import VmfMirrorAxis
@@ -18,7 +20,7 @@ from .vmf_balance_audit import VmfMirrorAxis
 if TYPE_CHECKING:
     from .overlay import VmfCameraBookmark, VmfOverlayDocument
 
-EntityOverrideOp = Literal["move", "delete", "set_kv"]
+EntityOverrideOp = Literal["move", "delete", "set_kv", "scale"]
 
 
 @dataclass(frozen=True)
@@ -42,10 +44,115 @@ class OverlayReconciliation:
     applied_override_count: int
 
 
+_CHECKPOINT_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def validate_checkpoint_label(label: str) -> str:
+    """Validate a cross-platform filename-safe checkpoint label (1..64 ``[A-Za-z0-9_-]`` chars)."""
+    cleaned = str(label or "").strip()
+    if not _CHECKPOINT_LABEL_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid checkpoint_label {label!r}: expected 1..64 alphanumeric/underscore/hyphen characters."
+        )
+    return cleaned
+
+
 def default_sidecar_path(source_vmf_path: str | Path) -> Path:
     """Return ``<mapname>.mapire.json`` sitting alongside ``source_vmf_path``."""
     src = Path(source_vmf_path)
     return src.with_name(f"{src.stem}.mapire.json")
+
+
+def checkpoint_stem_for_path(main_path: str | Path) -> str:
+    """Return canonical map/project stem stripping ``.mapire.json`` or ``.json``."""
+    p = Path(main_path)
+    name = p.name
+    if name.lower().endswith(".mapire.json"):
+        return name[: -len(".mapire.json")]
+    if name.lower().endswith(".json"):
+        return name[: -len(".json")]
+    return p.stem
+
+
+def checkpoint_sidecar_path(main_overlay_path: str | Path, checkpoint_label: str) -> Path:
+    """Return ``<stem>.checkpoint_<label>.mapire.json`` in the same folder as ``main_overlay_path``."""
+    clean_label = validate_checkpoint_label(checkpoint_label)
+    p = Path(main_overlay_path)
+    stem = checkpoint_stem_for_path(p)
+    return p.with_name(f"{stem}.checkpoint_{clean_label}.mapire.json")
+
+
+def procedural_checkpoint_path(main_project_path: str | Path, checkpoint_label: str) -> Path:
+    """Return ``<stem>.checkpoint_<label><suffix>`` in the same folder as ``main_project_path``."""
+    clean_label = validate_checkpoint_label(checkpoint_label)
+    p = Path(main_project_path)
+    suffix = p.suffix or ".json"
+    return p.with_name(f"{p.stem}.checkpoint_{clean_label}{suffix}")
+
+
+def resolve_checkpoint_file(
+    main_path: str | Path,
+    checkpoint_label: str,
+    *,
+    workflow: str = "vmf_overlay",
+) -> Path:
+    """Resolve the checkpoint snapshot path for *workflow* without touching disk."""
+    if str(workflow or "").strip().lower() == "vmf_overlay":
+        return checkpoint_sidecar_path(main_path, checkpoint_label)
+    return procedural_checkpoint_path(main_path, checkpoint_label)
+
+
+def list_checkpoint_files(
+    main_path: str | Path,
+    *,
+    workflow: str = "vmf_overlay",
+    label_filter: str | None = None,
+) -> list[dict[str, Any]]:
+    """List existing named checkpoint files alongside *main_path*, newest first."""
+    p = Path(main_path)
+    folder = p.parent
+    if not folder.is_dir():
+        return []
+    is_vmf = str(workflow or "").strip().lower() == "vmf_overlay"
+    stem = checkpoint_stem_for_path(p) if is_vmf else p.stem
+    suffix = ".mapire.json" if is_vmf else (p.suffix or ".json")
+    pattern = re.compile(
+        rf"^{re.escape(stem)}\.checkpoint_([A-Za-z0-9][A-Za-z0-9_-]{{0,63}}){re.escape(suffix)}$",
+        re.IGNORECASE,
+    )
+    flt = str(label_filter or "").strip().lower()
+    rows: list[dict[str, Any]] = []
+    for entry in folder.iterdir():
+        if not entry.is_file():
+            continue
+        name = entry.name
+        if not is_vmf and name.lower().endswith(".mapire.json"):
+            continue
+        m = pattern.match(name)
+        if not m:
+            continue
+        label = m.group(1)
+        if flt and flt not in label.lower():
+            continue
+        try:
+            st = entry.stat()
+            mtime = float(st.st_mtime)
+            size_b = int(st.st_size)
+        except OSError:
+            mtime = 0.0
+            size_b = 0
+        rows.append(
+            {
+                "checkpoint_label": label,
+                "path": str(entry.resolve()),
+                "filename": name,
+                "size_bytes": size_b,
+                "mtime_epoch": round(mtime, 2),
+                "mtime_utc": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat() if mtime > 0 else None,
+            }
+        )
+    rows.sort(key=lambda item: (-float(item["mtime_epoch"]), str(item["checkpoint_label"]).lower()))
+    return rows
 
 
 def save_overlay_sidecar(overlay: VmfOverlayDocument, path: str | Path) -> Path:
@@ -74,6 +181,7 @@ def reconcile_overlay_with_base(
     *,
     base_sha256: str,
     base_hammer_ids: frozenset[int],
+    base_solid_ids: frozenset[int] | None = None,
 ) -> OverlayReconciliation:
     """Validate SHA-256 and detect orphaned Hammer IDs when loading an overlay over a base VMF."""
     warnings: list[SceneWarning] = []
@@ -132,6 +240,22 @@ def reconcile_overlay_with_base(
                 ),
             )
         )
+
+    if base_solid_ids is not None and overlay.replaced_world_solid_ids:
+        orphaned_solids = [int(sid) for sid in overlay.replaced_world_solid_ids if int(sid) not in base_solid_ids]
+        if orphaned_solids:
+            sample_s = ", ".join(str(sid) for sid in orphaned_solids[:8])
+            more_s = f" (+{len(orphaned_solids) - 8} more)" if len(orphaned_solids) > 8 else ""
+            warnings.append(
+                SceneWarning(
+                    code="OVERLAY_ORPHANED_REPLACED_SOLIDS",
+                    severity="warning",
+                    message=(
+                        f"{len(orphaned_solids)} thawed base solid ID(s) no longer exist in the current VMF "
+                        f"({sample_s}{more_s}); run Smart Rebase to re-match shifted solid IDs."
+                    ),
+                )
+            )
 
     return OverlayReconciliation(
         sha256_matches=sha_ok,
@@ -423,8 +547,14 @@ __all__ = [
     "OverlayHistory",
     "OverlayReconciliation",
     "OverlaySidecarMetadata",
+    "checkpoint_sidecar_path",
+    "checkpoint_stem_for_path",
     "default_sidecar_path",
+    "list_checkpoint_files",
     "load_overlay_sidecar",
+    "procedural_checkpoint_path",
     "reconcile_overlay_with_base",
+    "resolve_checkpoint_file",
     "save_overlay_sidecar",
+    "validate_checkpoint_label",
 ]

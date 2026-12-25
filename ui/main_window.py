@@ -20,10 +20,8 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
-    QHBoxLayout,
     QMainWindow,
     QMessageBox,
-    QSplitter,
     QStackedWidget,
     QTabWidget,
     QWidget,
@@ -48,6 +46,7 @@ from .compile_worker import CompileWorker
 from .editor_session import EditorSession
 from .export_compile_presenter import ExportCompilePresenter
 from .mprefab_service import MprefabLibraryService
+from .mprefab_window_bridge import MprefabWindowBridge
 from .mprefab_worker import MprefabModelPrefetcher
 from .inspector_ui import (
     BaseInspector,
@@ -56,8 +55,27 @@ from .inspector_ui import (
     RouteInspector,
 )
 from .main_window_chrome import (
-    build_main_window_actions, confirm_overwrite_dialog, populate_menus_and_toolbar,
+    assemble_central_workspace_splitter,
+    build_main_window_actions,
+    confirm_overwrite_dialog,
+    populate_menus_and_toolbar,
+    prompt_discard_unsaved_dialog,
+    read_persisted_workspace_settings,
     setup_status_bar_tool_chrome,
+)
+from .main_window_file_ops import (
+    choose_game_dir as _choose_game_dir_op,
+    compare_seeds_dialog as _compare_seeds_dialog_op,
+    confirm_discard_for_mode as _confirm_discard_for_mode_op,
+    confirm_discard_if_dirty as _confirm_discard_if_dirty_op,
+    new_blank_vmf_action as _new_blank_vmf_action_op,
+    new_project_action as _new_project_action_op,
+    open_batch_textures_dialog as _open_batch_textures_dialog_op,
+    open_project_dialog as _open_project_dialog_op,
+    open_project_file_action as _open_project_file_action_op,
+    open_qa_scenario_action as _open_qa_scenario_action_op,
+    save_project_action as _save_project_action_op,
+    save_project_as_dialog as _save_project_as_dialog_op,
 )
 from .map_editor import MapEditor
 from .map_overlay import ControlsGuideDialog, MapToolPalette, VIEW_LAYOUT
@@ -71,6 +89,7 @@ from .seed_sweep_dialog import SeedSweepDialog
 from .selection_context_bar import BuildPlotInlineEditor, PropZoneInlineEditor, SelectionContextBar
 from .simple_mode import MapCheckPanel
 from .skybox_panel import SkyboxPanel
+from .studio_live_bridge import StudioLiveBridge
 from .studio_tab_pages import (
     STUDIO_MIN_SIDEBAR_WIDTH_PX,
     ProceduralBuildTabWidget,
@@ -124,15 +143,12 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(900, 650)
         self.setAcceptDrops(True)
 
-        stored_project_dir: Path | None = None
-        stored_profile: str | None = None
-        stored_launch_json = ""
-        if settings is not None:
-            raw_proj = settings.value(PROJECT_DIR_KEY, "", type=str)
-            if raw_proj and Path(raw_proj).is_dir():
-                stored_project_dir = Path(raw_proj)
-            stored_profile = settings.value(COMPILE_PROFILE_KEY, "", type=str) or None
-            stored_launch_json = settings.value(LAUNCH_OPTIONS_KEY, "", type=str)
+        stored_project_dir, stored_profile, stored_launch_json = read_persisted_workspace_settings(
+            settings,
+            project_dir_key=PROJECT_DIR_KEY,
+            compile_profile_key=COMPILE_PROFILE_KEY,
+            launch_options_key=LAUNCH_OPTIONS_KEY,
+        )
 
         if workspace is not None:
             self._workspace = workspace
@@ -163,6 +179,7 @@ class MainWindow(QMainWindow):
         self._mprefab_prefetcher = MprefabModelPrefetcher(self._mprefab_service, self)
         self._mprefab_prefetcher.model_ready.connect(self._on_mprefab_model_ready)
         self._blender_prefabs_dialog: BlenderPrefabsDialog | None = None
+        self._mprefab_window_bridge = MprefabWindowBridge(self)
         self._closing = False
         self._workers_shut_down = False
         self._destroyed_handler: Callable[..., None] | None = None
@@ -177,8 +194,14 @@ class MainWindow(QMainWindow):
         self.set_expert_mode(expert_mode)
         self._refresh()
         self._request_appearance()
+        self._live_bridge = StudioLiveBridge(self)
+        self.mcp_live_hud.bind_bridge(self._live_bridge, self)
 
     # ------------------------------------------------------------------ Stateless Facade Properties
+
+    @property
+    def live_bridge(self) -> StudioLiveBridge:
+        return self._live_bridge
 
     @property
     def workspace(self) -> WorkspaceCoordinator:
@@ -517,30 +540,15 @@ class MainWindow(QMainWindow):
         self.destroyed.connect(_on_window_destroyed, Qt.ConnectionType.DirectConnection)
         self._expert_tab_indices = self._studio_tabs.populate_workflow_tabs()
 
-        workspace_row = QWidget(self)
-        workspace_layout = QHBoxLayout(workspace_row)
-        workspace_layout.setContentsMargins(0, 0, 0, 0)
-        workspace_layout.setSpacing(0)
-        workspace_layout.addWidget(self.tool_rail, 0)
-        workspace_layout.addWidget(self.map_stack, 1)
-
-        workflow_tabs.setMinimumWidth(STUDIO_MIN_SIDEBAR_WIDTH_PX)
-        splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        splitter.setHandleWidth(1)
-        splitter.addWidget(workspace_row)
-        splitter.addWidget(self.right_splitter)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 0)
-        splitter.setChildrenCollapsible(False)
-        self.main_splitter = splitter
+        self.main_splitter = assemble_central_workspace_splitter(
+            self,
+            self.tool_rail,
+            self.map_stack,
+            self.right_splitter,
+            workflow_tabs,
+            min_sidebar_width_px=STUDIO_MIN_SIDEBAR_WIDTH_PX,
+        )
         self._studio_tabs.apply_initial_sidebar_width()
-
-        central = QWidget(self)
-        central_layout = QHBoxLayout(central)
-        central_layout.setContentsMargins(0, 0, 0, 0)
-        central_layout.setSpacing(0)
-        central_layout.addWidget(splitter, 1)
-        self.setCentralWidget(central)
         self.status_tool_hint_label, self.status_map_size_label, self.status_guide_button = (
             setup_status_bar_tool_chrome(self, self._show_controls_guide)
         )
@@ -674,95 +682,22 @@ class MainWindow(QMainWindow):
         self._appearance_bridge.wait_for_appearance()
 
     def _choose_game_dir(self) -> None:
-        start = str(self.session.game_dir) if self.session.game_dir is not None else ""
-        chosen = QFileDialog.getExistingDirectory(
-            self, "Choose the Empires game folder (contains gameinfo.txt)", start
-        )
-        if not chosen:
-            return
-        if not self._workspace.validate_game_dir(chosen):
-            QMessageBox.warning(self, "Not an Empires game folder", f"{chosen} has no gameinfo.txt.")
-            return
-        resolved = self._workspace.set_game_dir(chosen)
-        if self._settings is not None:
-            self._settings.setValue(GAME_DIR_KEY, chosen)
-        if self._viewport_3d is not None:
-            self._viewport_3d.canvas._game_dir = resolved
-            self._sync_viewport_3d_scene()
-        self.textures_panel.refresh_catalog()
-        self._request_appearance()
+        _choose_game_dir_op(self, file_dialog_cls=QFileDialog, game_dir_key=GAME_DIR_KEY)
 
     def _open_batch_textures_dialog(self) -> None:
-        catalog, thumb_cache = self.textures_panel.catalog_and_cache()
-        BatchTexturesDialog(
-            self.project_controller,
-            catalog=catalog,
-            thumbnail_cache=thumb_cache,
-            entries=self.textures_panel.usable_entries(),
-            game_dir=self.session.game_dir,
-            parent=self,
-        ).exec()
+        _open_batch_textures_dialog_op(self)
 
     def _open_blender_prefabs_dialog(self) -> None:
-        if self._blender_prefabs_dialog is not None:
-            self._blender_prefabs_dialog.raise_()
-            self._blender_prefabs_dialog.activateWindow()
-            return
-        dlg = BlenderPrefabsDialog(
-            self.project_controller,
-            service=self._mprefab_service,
-            project_dir_provider=lambda: self.session.project_dir,
-            parent=self,
-        )
-        self._blender_prefabs_dialog = dlg
-        dlg.message.connect(self.statusBar().showMessage)
-        dlg.definition_reloaded.connect(self._on_mprefab_definition_reloaded)
-        dlg.place_requested.connect(self._start_mprefab_placement)
-        try:
-            dlg.exec()
-        finally:
-            dlg.shutdown()
-            if self._blender_prefabs_dialog is dlg:
-                self._blender_prefabs_dialog = None
-            dlg.deleteLater()
+        self._mprefab_window_bridge.open_blender_prefabs_dialog()
 
     def _start_mprefab_placement(self, asset_id: str) -> None:
-        if self.session.is_vmf_overlay_mode and self.scene_controller.selected_object_ids:
-            self.workspace_coordinator.vmf_editing.select_objects(())
-            self._vmf_presenter.sync_views(refresh_panel=True)
-        self.map_editor.start_mprefab_placement(asset_id)
-        if self._viewport_3d is not None:
-            self._viewport_3d.start_mprefab_placement(asset_id)
-            if self.map_stack.currentWidget() is self._viewport_3d:
-                self._viewport_3d.canvas.setFocus()
-        else:
-            self.map_editor.setFocus()
-        self._mprefab_prefetcher.prefetch_state_definitions(
-            self.project_controller.draft_state,
-            canvas=self._viewport_3d.canvas if self._viewport_3d is not None else None,
-        )
-        self._refresh_active_tool_banner()
-        mode_tag = "VMF scene" if self.session.is_vmf_overlay_mode else "map"
-        self.statusBar().showMessage(
-            f"Placing Blender prefab {asset_id} in {mode_tag} — click in 2D/3D viewport ([ / ] rotate, Esc cancel)."
-        )
+        self._mprefab_window_bridge.start_mprefab_placement(asset_id)
 
     def _on_mprefab_definition_reloaded(self, asset_id: str) -> None:
-        defn = next((d for d in self.project_controller.draft_state.mprefab_definitions if d.asset_id == asset_id), None)
-        if defn is not None and defn.bundle_path:
-            self._mprefab_prefetcher.invalidate_bundle(defn.bundle_path)
-            self._mprefab_prefetcher.prefetch_definition(
-                defn, force_reload=True, canvas=self._viewport_3d.canvas if self._viewport_3d is not None else None
-            )
-            if self.session.is_vmf_overlay_mode:
-                self._vmf_presenter.selection_presenter.on_mprefab_definition_reloaded(defn)
+        self._mprefab_window_bridge.on_mprefab_definition_reloaded(asset_id)
 
     def _on_mprefab_model_ready(self, model_path: str, skin: int, parsed: Any, force_replace: bool) -> None:
-        if self._closing or self._viewport_3d is None:
-            return
-        self._mprefab_prefetcher.apply_ready_to_canvas(self._viewport_3d.canvas, model_path, skin, parsed, force_replace)
-        self._viewport_3d.canvas.refresh_mprefab_render()
-        self._viewport_3d._refresh_tool_overlay()
+        self._mprefab_window_bridge.on_mprefab_model_ready(model_path, skin, parsed, force_replace)
 
     # ------------------------------------------------------------------ Declarative View Refresh
 
@@ -778,6 +713,9 @@ class MainWindow(QMainWindow):
         self, bsp_path: str | Path, *, output_vmf_path: str | Path | None = None, use_disk_cache: bool = True, **opts: Any,
     ) -> bool:
         return self._vmf_presenter.import_bsp_scene(bsp_path, output_vmf_path=output_vmf_path, use_disk_cache=use_disk_cache, **opts)
+
+    def _new_blank_vmf_dialog(self) -> None:
+        _new_blank_vmf_action_op(self)
 
     def _open_vmf_scene_dialog(self) -> None:
         self._vmf_presenter.open_vmf_scene_dialog()
@@ -855,14 +793,7 @@ class MainWindow(QMainWindow):
         self._schedule_auto_terrain_update()
 
     def _compare_seeds(self) -> int | None:
-        if not self.terrain_workflow_panel.settings_panel.apply_controls_to_draft():
-            return None
-        dialog = SeedSweepDialog(self.project_controller.generation_state, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.selected_seed is None:
-            return None
-        self.project_controller.set_seed(dialog.selected_seed)
-        self.statusBar().showMessage(f"Seed set to {dialog.selected_seed}; generate terrain to apply it.")
-        return dialog.selected_seed
+        return _compare_seeds_dialog_op(self, seed_sweep_dialog_cls=SeedSweepDialog)
 
     # ------------------------------------------------------------------ Document Lifecycle, Undo/Redo & Map Config
 
@@ -884,94 +815,16 @@ class MainWindow(QMainWindow):
         self.map_editor.setFocus()
 
     def _new_project(self) -> None:
-        if self.session.is_vmf_overlay_mode and not self._confirm_discard_for_mode("vmf_overlay"):
-            return
-        if not self._confirm_discard_if_dirty():
-            return
-        self._vmf_presenter.cancel_active_io()
-        self._export_presenter.cancel_active_export()
-        self._post_sculpt_bridge.cancel_active()
-        self._rush_bridge.cancel_active()
-        if self.session.is_vmf_overlay_mode:
-            self._vmf_presenter.close_vmf_scene()
-        self._studio_tabs.command_palette_controller.service.bookmarks.clear_procedural()
-        self._workspace.new_project(new_project_state())
-        self.map_stack.setCurrentWidget(self.map_editor)
-        self.map_editor.set_tool(EditorTool.SELECT)
-        self.map_editor._set_selection(None)
-        self._clear_tactical_overlay_pins()
-        self._sync_symmetry_from_state(force=True)
-        self.map_editor.set_view_mode(VIEW_LAYOUT)
-        self.map_editor.fit_map()
-        self.quickstart_overlay.reset_dismissed()
-        self._refresh()
+        _new_project_action_op(self)
 
     def _open_qa_scenario(self, identifier: str) -> None:
-        if self._terrain_bridge.running or self.io_busy:
-            return
-        if self.session.is_vmf_overlay_mode and not self._confirm_discard_for_mode("vmf_overlay"):
-            return
-        if not self._confirm_discard_if_dirty():
-            return
-        self._vmf_presenter.cancel_active_io()
-        self._export_presenter.cancel_active_export()
-        self._post_sculpt_bridge.cancel_active()
-        self._rush_bridge.cancel_active()
-        if self.session.is_vmf_overlay_mode:
-            self._vmf_presenter.close_vmf_scene()
-        try:
-            self._workspace.open_qa_scenario(identifier)
-        except (CoreError, OSError, ValueError) as error:
-            QMessageBox.critical(self, "QA scenario could not be loaded", str(error))
-            return
-        self.map_editor.set_tool(EditorTool.SELECT)
-        self.map_editor._set_selection(None)
-        self._sync_symmetry_from_state(force=True)
-        self.statusBar().showMessage(
-            f"Loaded {identifier} from data configuration; generating its flat terrain. "
-            "Build regions remain candidates until Empires accepts native placement."
-        )
-        self._generate_terrain()
+        _open_qa_scenario_action_op(self, identifier)
 
     def open_project_file(self, path: str | Path) -> bool:
-        try:
-            self._vmf_presenter.cancel_active_io()
-            self._export_presenter.cancel_active_export()
-            self._post_sculpt_bridge.cancel_active()
-            self._rush_bridge.cancel_active()
-            if self.session.is_vmf_overlay_mode:
-                self._vmf_presenter.close_vmf_scene()
-            self._studio_tabs.command_palette_controller.service.bookmarks.clear_procedural()
-            self._workspace.open_project(path)
-            self._persist_project_dir()
-            self.map_editor.set_tool(EditorTool.SELECT)
-            self.map_editor._set_selection(None)
-            self._clear_tactical_overlay_pins()
-            self._sync_symmetry_from_state(force=True)
-            return True
-        except (CoreError, OSError, ValueError) as error:
-            QMessageBox.critical(self, "Open failed", str(error))
-            return False
+        return _open_project_file_action_op(self, path)
 
     def _confirm_discard_for_mode(self, dirty_mode_value: str | None) -> bool:
-        if dirty_mode_value is None:
-            return True
-        if dirty_mode_value == "vmf_overlay":
-            if not self.session.is_vmf_overlay_dirty:
-                return True
-            answer = QMessageBox.warning(
-                self,
-                "Unsaved VMF overlay changes",
-                "The current VMF overlay has unsaved changes.",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Save,
-            )
-            if answer == QMessageBox.StandardButton.Save:
-                return self._save_project()
-            return answer == QMessageBox.StandardButton.Discard
-        return self._confirm_discard_if_dirty()
+        return _confirm_discard_for_mode_op(self, dirty_mode_value)
 
     def open_workspace_file(
         self,
@@ -981,126 +834,26 @@ class MainWindow(QMainWindow):
         check_dirty: bool = True,
     ) -> bool:
         """Unified Open/Drop entrypoint delegating format, dirty, and mode routing to ``WorkspaceCoordinator``."""
-        plan = self._workspace.plan_open_file(path)
-        if not plan.supported:
-            if plan.error_message:
-                self.statusBar().showMessage(plan.error_message)
-                if self.isVisible():
-                    QMessageBox.warning(self, "Cannot open file", plan.error_message)
-            return False
-        if check_dirty and plan.requires_dirty_confirmation:
-            if not self._confirm_discard_for_mode(plan.dirty_mode_value):
-                return False
-        if plan.kind == "project_json":
-            return self.open_project_file(plan.path)
-        if plan.kind == "vmf_scene":
-            return self.open_vmf_scene(plan.path)
-        if plan.kind == "bsp_scene":
-            if interactive_bsp:
-                self._vmf_presenter.import_bsp_scene_dialog(plan.path)
-                return True
-            return self.import_bsp_scene(plan.path)
-        if plan.kind == "sidecar_json":
-            try:
-                applied = self._workspace.load_vmf_sidecar(plan.path)
-                self._vmf_presenter.sync_views(refresh_panel=True)
-                self.statusBar().showMessage(applied.status_message)
-                return True
-            except Exception as error:
-                QMessageBox.critical(self, "Overlay load failed", str(error))
-                return False
-        return False
+        return self._mprefab_window_bridge.open_workspace_file(
+            path,
+            interactive_bsp=interactive_bsp,
+            check_dirty=check_dirty,
+        )
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        mime = event.mimeData()
-        if mime is not None and mime.hasUrls():
-            paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
-            if self._workspace.select_dropped_file(paths) is not None:
-                event.acceptProposedAction()
-                return
-        event.ignore()
+        self._mprefab_window_bridge.handle_drag_enter(event)
 
     def dropEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        mime = event.mimeData()
-        if mime is not None and mime.hasUrls():
-            paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
-            chosen = self._workspace.select_dropped_file(paths, require_existing_file=True)
-            if chosen is not None:
-                event.acceptProposedAction()
-                self.open_workspace_file(chosen, interactive_bsp=True)
-                return
-        event.ignore()
+        self._mprefab_window_bridge.handle_drop(event)
 
     def _open_project(self) -> None:
-        proj_dir = self.session.project_dir
-        start_dir = str(proj_dir) if proj_dir is not None and proj_dir.is_dir() else ""
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open Mapire Project or Source Map",
-            start_dir,
-            UNIFIED_OPEN_FILE_FILTER,
-        )
-        if path:
-            self.open_workspace_file(path, interactive_bsp=True)
+        _open_project_dialog_op(self, file_dialog_cls=QFileDialog)
 
     def _save_project(self) -> bool:
-        self.flush_pending_post_sculpt_sync()
-        if self.session.is_vmf_overlay_mode:
-            try:
-                saved = self._workspace.save()
-                self._vmf_presenter.sync_views(refresh_panel=True)
-                self.statusBar().showMessage(saved.status_message)
-                return True
-            except Exception as error:
-                QMessageBox.critical(self, "Overlay save failed", str(error))
-                return False
-        if self.session.project_path is None:
-            return self._save_project_as()
-        self._flush_pending_map_config()
-        try:
-            saved = self._workspace.save()
-        except (CoreError, OSError, ValueError) as error:
-            QMessageBox.critical(self, "Save failed", str(error))
-            return False
-        self._persist_project_dir()
-        self.statusBar().showMessage(saved.status_message)
-        self._refresh()
-        return True
+        return _save_project_action_op(self)
 
     def _save_project_as(self) -> bool:
-        self.flush_pending_post_sculpt_sync()
-        self._flush_pending_map_config()
-        proj_dir = self.session.project_dir
-        suggested_name = self._workspace.suggested_project_filename()
-        start_path = (
-            str(proj_dir / suggested_name)
-            if proj_dir is not None and proj_dir.is_dir()
-            else suggested_name
-        )
-        path, selected_filter = QFileDialog.getSaveFileName(
-            self,
-            "Save Mapire Project",
-            start_path,
-            "Mapire Project (*.json);;All files (*)",
-        )
-        if not path:
-            return False
-        target = Path(path)
-        if not target.suffix and (
-            not selected_filter or selected_filter.startswith(("Mapire Project", "V2 Project"))
-        ):
-            target = target.with_suffix(".json")
-            if not confirm_overwrite_dialog(self, target):
-                return False
-        try:
-            saved = self._workspace.save(target)
-        except (CoreError, OSError, ValueError) as error:
-            QMessageBox.critical(self, "Save failed", str(error))
-            return False
-        self._persist_project_dir()
-        self.statusBar().showMessage(saved.status_message)
-        self._refresh()
-        return True
+        return _save_project_as_dialog_op(self, file_dialog_cls=QFileDialog)
 
     def _commit_active_sculpt_before_history(self) -> None:
         if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
@@ -1180,22 +933,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ Dirty Prompt & Shutdown
 
     def _confirm_discard_if_dirty(self) -> bool:
-        if not self.project_controller.dirty:
-            return True
-        answer = QMessageBox.warning(
-            self,
-            "Unsaved changes",
-            "The current project has unsaved changes.",
-            QMessageBox.StandardButton.Save
-            | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Save,
-        )
-        if answer == QMessageBox.StandardButton.Save:
-            if self.session.is_vmf_overlay_mode:
-                self._vmf_presenter.close_vmf_scene()
-            return self._save_project()
-        return answer == QMessageBox.StandardButton.Discard
+        return _confirm_discard_if_dirty_op(self)
 
     def _shutdown_background_workers(self) -> None:
         if self._workers_shut_down:
@@ -1226,7 +964,7 @@ class MainWindow(QMainWindow):
             self._viewport_3d.shutdown()
         if shiboken6.isValid(self.vmf_inspector_panel):
             self.vmf_inspector_panel.shutdown()
-        for sub in (self._terrain_bridge, self._vmf_presenter, self._export_presenter, self._appearance_bridge, self._post_sculpt_bridge, self._rush_bridge, self._mprefab_prefetcher):
+        for sub in (self._live_bridge, self._terrain_bridge, self._vmf_presenter, self._export_presenter, self._appearance_bridge, self._post_sculpt_bridge, self._rush_bridge, self._mprefab_prefetcher, self._mprefab_window_bridge):
             sub.shutdown()
         if self._blender_prefabs_dialog is not None and shiboken6.isValid(self._blender_prefabs_dialog):
             self._blender_prefabs_dialog.shutdown()

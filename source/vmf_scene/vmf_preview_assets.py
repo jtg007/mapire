@@ -196,6 +196,12 @@ class _TieredAssetReader:
                     return vpk.read(key)
                 except OSError:
                     pass
+        if key.startswith(("materials/mapire_alpine_moon/", "materials/skybox/mapire_alpine_moon")):
+            from ..alpine_brush_pack import read_alpine_custom_asset_bytes
+
+            custom_raw = read_alpine_custom_asset_bytes(key)
+            if custom_raw is not None:
+                return custom_raw
         return None
 
     def close(self) -> None:
@@ -774,11 +780,12 @@ _PROP_RENDER_KINDS = frozenset(
 
 
 def _extract_object_scale_and_skin(obj: SceneObject) -> tuple[float, int]:
-    scale = 1.0
+    obj_scale = float(getattr(obj, "scale", 1.0))
+    scale = obj_scale if (math.isfinite(obj_scale) and obj_scale > 0.0 and abs(obj_scale - 1.0) >= 1e-6) else 1.0
     skin = 0
     for k, v in obj.kv:
         kl = k.lower()
-        if kl in ("modelscale", "uniformscale"):
+        if kl in ("modelscale", "uniformscale") and abs(scale - 1.0) < 1e-6:
             try:
                 parsed_s = float(v)
                 if math.isfinite(parsed_s) and parsed_s > 0.0:

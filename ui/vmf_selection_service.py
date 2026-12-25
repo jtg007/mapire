@@ -41,6 +41,8 @@ from core.scene import (
     place_vmf_mprefab_in_overlay,
     query_vmf_entities,
     rotate_vmf_mprefab_in_overlay,
+    scale_objects_in_overlay,
+    scale_vmf_mprefabs_in_overlay,
     select_matching_object_ids,
     update_block_volume,
     update_overlay_route,
@@ -645,6 +647,7 @@ class VmfSelectionService:
         *,
         yaw_degrees: float = 0.0,
         z_offset_hu: float = 0.0,
+        scale: float = 1.0,
         ground_snap: bool = True,
         definitions_by_id: Mapping[str, MprefabDefinition] | None = None,
         skin: int = 0,
@@ -659,6 +662,7 @@ class VmfSelectionService:
             origin_xyz,
             yaw_degrees=yaw_degrees,
             z_offset_hu=z_offset_hu,
+            scale=scale,
             ground_snap=ground_snap,
             mirror_axis=self._active_mirror_axis(),
             definitions_by_id=definitions_by_id,
@@ -670,6 +674,113 @@ class VmfSelectionService:
         self.select_ref(VmfSelectionRef("mprefab", placed[0].instance_id))
         self.scene_controller.notify_vmf_overlay_mutated()
         return placed
+
+    def preview_mprefab_scale(
+        self,
+        instance_ids: Sequence[str],
+        scale: float,
+        *,
+        transaction_key: str = "vmf_mprefab_scale",
+    ) -> tuple[VmfMprefabInstance, ...]:
+        """Apply live 0.05-grid scale preview on VMF ``.mprefab`` instance(s) without pushing Undo."""
+        be = self.scene_controller.vmf_backend
+        if be is None or not instance_ids:
+            return ()
+        nxt, updated = scale_vmf_mprefabs_in_overlay(be.overlay, instance_ids, scale)
+        if not updated:
+            return ()
+        be.apply_overlay(nxt, record_history=False, preview_key=transaction_key)
+        self.scene_controller.notify_vmf_overlay_mutated()
+        return updated
+
+    def commit_mprefab_scale_preview(
+        self,
+        instance_ids: Sequence[str] | None = None,
+        scale: float | None = None,
+        *,
+        transaction_key: str = "vmf_mprefab_scale",
+    ) -> tuple[VmfMprefabInstance, ...]:
+        """Commit an active VMF ``.mprefab`` scale preview (or discrete edit) in 1 atomic Undo step."""
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return ()
+        if instance_ids is not None and scale is not None:
+            nxt, updated = scale_vmf_mprefabs_in_overlay(be.overlay, instance_ids, scale)
+            if not updated:
+                if be.history.has_active_preview:
+                    be.commit_overlay_preview()
+                return ()
+            be.apply_overlay(nxt, record_history=True, preview_key=transaction_key)
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return updated
+        if be.history.has_active_preview:
+            be.commit_overlay_preview()
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return ()
+
+    def cancel_mprefab_scale_preview(self) -> bool:
+        """Cancel an uncommitted VMF ``.mprefab`` scale preview and restore pre-drag overlay state."""
+        be = self.scene_controller.vmf_backend
+        if be is None or not be.history.has_active_preview:
+            return False
+        if be.cancel_overlay_preview():
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return True
+        return False
+
+    def preview_prop_scale(
+        self,
+        object_ids: Sequence[str],
+        scale: float,
+        *,
+        transaction_key: str = "vmf_prop_scale",
+    ) -> VmfBatchResult | None:
+        """Apply live 0.05-grid stock-prop scale preview without pushing an Undo entry."""
+        be = self.scene_controller.vmf_backend
+        if be is None or not object_ids:
+            return None
+        res = scale_objects_in_overlay(
+            be, object_ids, scale, strict_grid=False, strict_targets=False, record_history=False, preview_key=transaction_key
+        )
+        if res.changed_count > 0:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return res
+
+    def commit_prop_scale_preview(
+        self,
+        object_ids: Sequence[str] | None = None,
+        scale: float | None = None,
+        *,
+        transaction_key: str = "vmf_prop_scale",
+    ) -> tuple[SceneObject, ...]:
+        """Commit an active stock-prop scale preview (or discrete edit) in 1 atomic Undo step."""
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return ()
+        target_ids = tuple(object_ids) if object_ids is not None else tuple(self.scene_controller.selected_object_ids)
+        if target_ids and scale is not None:
+            res = scale_objects_in_overlay(
+                be, target_ids, scale, strict_grid=False, strict_targets=False, record_history=True, preview_key=transaction_key
+            )
+            if res.changed_count == 0 and be.history.has_active_preview:
+                be.commit_overlay_preview()
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return tuple(obj for oid in target_ids if (obj := be.objects.get(oid)) is not None)
+        if be.history.has_active_preview:
+            be.commit_overlay_preview()
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return tuple(obj for oid in target_ids if (obj := be.objects.get(oid)) is not None)
+        return ()
+
+    def cancel_prop_scale_preview(self) -> bool:
+        """Cancel an uncommitted VMF stock-prop scale preview and restore pre-drag overlay state."""
+        be = self.scene_controller.vmf_backend
+        if be is None or not be.history.has_active_preview:
+            return False
+        if be.cancel_overlay_preview():
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return True
+        return False
 
     def rotate_mprefab(self, instance_id: str, delta_yaw_deg: float) -> VmfMprefabInstance | None:
         """Rotate a placed VMF ``.mprefab`` by *delta_yaw_deg* around Z in 1 Undo."""

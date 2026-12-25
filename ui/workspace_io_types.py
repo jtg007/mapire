@@ -313,13 +313,23 @@ class CompileStagingPreflight:
     error_message: str | None = None
 
 
-WorkspaceFileKind = Literal["project_json", "vmf_scene", "bsp_scene", "sidecar_json", "unsupported"]
+WorkspaceFileKind = Literal[
+    "project_json",
+    "vmf_scene",
+    "bsp_scene",
+    "sidecar_json",
+    "glb_model",
+    "mprefab_bundle",
+    "unsupported",
+]
 
 UNIFIED_OPEN_FILE_FILTER = (
-    "Mapire & Source Maps (*.json *.vmf *.bsp);;"
+    "Mapire & Source Maps / Models (*.json *.vmf *.bsp *.glb *.mprefab);;"
     "Mapire Project (*.json);;"
     "Valve Map Files (*.vmf);;"
     "Compiled BSP Maps (*.bsp);;"
+    "glTF 2.0 3D Models (*.glb);;"
+    "Mapire Prefabs (*.mprefab);;"
     "All files (*)"
 )
 
@@ -361,6 +371,10 @@ def classify_workspace_file(path: str | Path) -> WorkspaceFileKind:
         return "vmf_scene"
     if suffix == ".bsp":
         return "bsp_scene"
+    if suffix == ".glb":
+        return "glb_model"
+    if suffix == ".mprefab":
+        return "mprefab_bundle"
     return "unsupported"
 
 
@@ -383,6 +397,101 @@ def select_first_supported_workspace_file(
     return None
 
 
+def build_workspace_open_plan(
+    path: str | Path,
+    *,
+    compile_running: bool,
+    is_vmf_overlay_mode: bool,
+    is_vmf_overlay_dirty: bool,
+    is_procedural_dirty: bool,
+    vmf_mode_value: str,
+    procedural_mode_value: str,
+    check_exists: bool = True,
+) -> WorkspaceOpenPlan:
+    """Pure headless format detection, dirty-state check, and mode-switch routing for unified Open / Drop."""
+
+    target = Path(path)
+    kind = classify_workspace_file(target)
+    if compile_running:
+        return WorkspaceOpenPlan(
+            path=target,
+            kind=kind,
+            supported=False,
+            error_message="Cannot open a file while a map compile is running.",
+        )
+    if kind == "unsupported":
+        return WorkspaceOpenPlan(
+            path=target,
+            kind=kind,
+            supported=False,
+            error_message=(
+                f"Unsupported file type '{target.suffix or target.name}'. "
+                "Expected .json, .vmf, .bsp, .glb, or .mprefab."
+            ),
+        )
+    if check_exists and not target.is_file():
+        return WorkspaceOpenPlan(
+            path=target,
+            kind=kind,
+            supported=False,
+            error_message=f"File does not exist: {target}",
+        )
+    if kind == "sidecar_json" and not is_vmf_overlay_mode:
+        return WorkspaceOpenPlan(
+            path=target,
+            kind=kind,
+            supported=False,
+            error_message="Overlay sidecars (*.mapire.json) require an open VMF scene — open the base .vmf first.",
+        )
+
+    vmf_dirty = is_vmf_overlay_mode and is_vmf_overlay_dirty
+    dirty_mode: str | None = None
+    if kind == "project_json":
+        if vmf_dirty:
+            dirty_mode = vmf_mode_value
+        elif is_procedural_dirty:
+            dirty_mode = procedural_mode_value
+    elif kind in ("vmf_scene", "bsp_scene", "sidecar_json"):
+        if vmf_dirty:
+            dirty_mode = vmf_mode_value
+
+    requires_switch = (kind == "project_json" and is_vmf_overlay_mode) or (
+        kind in ("vmf_scene", "bsp_scene") and not is_vmf_overlay_mode
+    )
+    return WorkspaceOpenPlan(
+        path=target,
+        kind=kind,
+        supported=True,
+        requires_dirty_confirmation=dirty_mode is not None,
+        dirty_mode_value=dirty_mode,
+        requires_mode_switch=requires_switch,
+    )
+
+
+def build_workspace_close_vmf_plan(
+    *,
+    is_vmf_overlay_mode: bool,
+    compile_running: bool,
+    is_vmf_overlay_dirty: bool,
+    vmf_mode_value: str,
+) -> WorkspaceCloseVmfPlan:
+    """Pure headless compile-busy and dirty-state plan for closing the active VMF overlay scene."""
+
+    if not is_vmf_overlay_mode:
+        return WorkspaceCloseVmfPlan(allowed=False)
+    if compile_running:
+        return WorkspaceCloseVmfPlan(
+            allowed=False,
+            error_message="Cannot close the VMF scene while a map compile is running.",
+        )
+    vmf_dirty = bool(is_vmf_overlay_dirty)
+    return WorkspaceCloseVmfPlan(
+        allowed=True,
+        requires_dirty_confirmation=vmf_dirty,
+        dirty_mode_value=vmf_mode_value if vmf_dirty else None,
+    )
+
+
 __all__ = [
     "CompileJobStagingSnapshot",
     "CompileStagingPreflight",
@@ -399,6 +508,8 @@ __all__ = [
     "WorkspaceFileKind",
     "WorkspaceOpenPlan",
     "appearance_base_key",
+    "build_workspace_close_vmf_plan",
+    "build_workspace_open_plan",
     "classify_workspace_file",
     "minimap_export_key",
     "rush_timing_key",

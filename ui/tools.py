@@ -16,6 +16,7 @@ class EditorTool(str, Enum):
     BUILD_PLOT = "BUILD PLOT"
     PROP = "PROP"
     STRUCTURE = "STRUCTURE"
+    BRUSH_BLOCKOUT = "BRUSH BLOCKOUT"
     MAIN_ROUTE = "MAIN ROUTE"
     SIDE_ROUTE = "SIDE ROUTE"
     CURVE_ROUTE = "CURVE ROUTE"
@@ -38,6 +39,7 @@ class SelectionKind(str, Enum):
     STARTER_BUILDING = "STARTER_BUILDING"
     STRUCTURE = "STRUCTURE"
     MPREFAB = "MPREFAB"
+    CONVEX_BRUSH = "CONVEX_BRUSH"
     JUNCTION = "JUNCTION"
     ROUTE = "ROUTE"
 
@@ -84,6 +86,10 @@ class Selection:
     @classmethod
     def mprefab(cls, instance_id: str) -> "Selection":
         return cls(SelectionKind.MPREFAB, instance_id)
+
+    @classmethod
+    def convex_brush(cls, brush_id: str) -> "Selection":
+        return cls(SelectionKind.CONVEX_BRUSH, brush_id)
 
     @classmethod
     def junction(cls, junction_id: str) -> "Selection":

@@ -90,6 +90,7 @@ class TerrainStyle(Enum):
     ISLANDS = "ISLANDS"
     HIGHLANDS = "HIGHLANDS"
     MESA = "MESA"
+    MOUNTAIN_FORTRESS = "MOUNTAIN_FORTRESS"
 
 
 # Curated high-end procedural landscapes exposed in the editor UI.
@@ -99,6 +100,7 @@ ACTIVE_LANDSCAPE_STYLES: tuple[TerrainStyle, ...] = (
     TerrainStyle.ISLANDS,
     TerrainStyle.HIGHLANDS,
     TerrainStyle.MESA,
+    TerrainStyle.MOUNTAIN_FORTRESS,
 )
 LEGACY_TERRAIN_STYLES: frozenset[TerrainStyle] = frozenset({TerrainStyle.FLAT, TerrainStyle.HILLS})
 LAYOUT_SHAPED_STYLES: frozenset[TerrainStyle] = frozenset(ACTIVE_LANDSCAPE_STYLES)
@@ -224,6 +226,10 @@ class TerrainSettings:
     walkability_brush_strokes: tuple[WalkabilityBrushStroke, ...] = ()
     # D-146: deterministic local sculpt brush strokes applied on top of generated terrain.
     sculpt_strokes: tuple[SculptStroke, ...] = ()
+    # Etappe 4a.2: deterministic Brush-to-Terrain Auto-Foundation specs (Preview = Export).
+    brush_foundations: tuple[object, ...] = ()
+    # Optional archetype geology sub-profile (e.g. "default" vs "four_tier_alpine" for Mountain Fortress).
+    geology_profile: str = "default"
 
     @property
     def terrain_variation(self) -> TerrainVariation:

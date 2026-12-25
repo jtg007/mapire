@@ -32,6 +32,8 @@ from core import (
     ProjectState,
     SymmetryMode,
     mprefab_world_obb_tuple,
+    quantize_mprefab_scale,
+    scale_bounds_hu,
 )
 
 from .ghost_gizmo_3d import GhostInstance3D, build_obb_wireframe_mesh
@@ -44,6 +46,7 @@ from .mprefab_2d_bridge import (
     handle_mprefab_key_step_2d,
     hit_test_mprefab_2d,
 )
+from .mprefab_scale_worker import prewarm_widget_mprefab_scales
 from .mprefab_service import (
     MPREFAB_GL_SCOPE,
     MprefabGhostPose,
@@ -83,6 +86,7 @@ class MprefabPlacementState:
     active_asset_id: str | None = None
     yaw_degrees: float = 0.0
     z_offset_hu: float = 0.0
+    scale: float = 1.0
 
 
 # ------------------------------------------------------------------ 3D OBB Geometry & Picking
@@ -184,6 +188,8 @@ def build_mprefab_placed_render_3d(
         if defn is None:
             continue
         gz = resolve_mprefab_ground_z(field, inst.x, inst.y, inst.z_offset_hu)
+        sc = float(getattr(inst, "scale", 1.0))
+        bmin_s, bmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, sc)
         pick_boxes.append(
             MprefabPickBox3D(
                 instance_id=inst.instance_id,
@@ -192,8 +198,8 @@ def build_mprefab_placed_render_3d(
                 y=float(inst.y),
                 z=gz,
                 yaw_degrees=float(inst.yaw_degrees),
-                bounds_min_hu=defn.bounds_min_hu,
-                bounds_max_hu=defn.bounds_max_hu,
+                bounds_min_hu=bmin_s,
+                bounds_max_hu=bmax_s,
             )
         )
         prop_inst = make_mprefab_prop_instance(
@@ -202,7 +208,9 @@ def build_mprefab_placed_render_3d(
             inst.y,
             gz,
             yaw_degrees=inst.yaw_degrees,
+            scale=sc,
             skin=inst.skin,
+            footprint_radius_hu=max(16.0, 0.5 * math.hypot(bmax_s[0] - bmin_s[0], bmax_s[1] - bmin_s[1])),
         )
         groups.setdefault(defn.model_path, []).append(prop_inst)
 
@@ -217,8 +225,8 @@ def build_mprefab_placed_render_3d(
                 inst.y,
                 gz,
                 inst.yaw_degrees,
-                defn.bounds_min_hu,
-                defn.bounds_max_hu,
+                bmin_s,
+                bmax_s,
                 rgb,
             )
 
@@ -350,6 +358,7 @@ def _poses_to_ghosts_and_mesh(
             y=wcy,
             z=z0,
             yaw_degrees=pose.yaw_degrees,
+            scale=float(getattr(pose, "scale", 1.0)),
             skin=pose.skin,
             tint_rgb=tint,
             alpha=0.45 if pose.is_mirror else 0.62,
@@ -401,8 +410,9 @@ def build_mprefab_selection_overlay_3d(
         if defn is None:
             continue
         gz = resolve_mprefab_ground_z(field, inst.x, inst.y, inst.z_offset_hu)
+        bmin_s, bmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, float(getattr(inst, "scale", 1.0)))
         wcx, wcy, z0, hl, hw, h = _pose_box_center_and_dims(
-            inst.x, inst.y, gz, inst.yaw_degrees, defn.bounds_min_hu, defn.bounds_max_hu
+            inst.x, inst.y, gz, inst.yaw_degrees, bmin_s, bmax_s
         )
         wire = build_obb_wireframe_mesh(
             (
@@ -448,11 +458,14 @@ class MprefabViewportBridge3D:
     def is_placing(self) -> bool:
         return bool(self.placement.active_asset_id)
 
-    def start_placement(self, asset_id: str, *, yaw_degrees: float = 0.0, z_offset_hu: float = 0.0) -> None:
+    def start_placement(
+        self, asset_id: str, *, yaw_degrees: float = 0.0, z_offset_hu: float = 0.0, scale: float = 1.0
+    ) -> None:
         self.placement = MprefabPlacementState(
             active_asset_id=asset_id,
             yaw_degrees=float(yaw_degrees) % 360.0,
             z_offset_hu=float(z_offset_hu),
+            scale=quantize_mprefab_scale(scale),
         )
 
     def cancel_placement(self) -> bool:
@@ -515,6 +528,7 @@ class MprefabViewportBridge3D:
         *,
         yaw_degrees: float | None = None,
         z_offset_hu: float | None = None,
+        scale: float | None = None,
         solid: bool | None = None,
         emit_vis_blockers: bool | None = None,
         emit_zones: bool | None = None,
@@ -528,6 +542,7 @@ class MprefabViewportBridge3D:
             inst,
             yaw_degrees=inst.yaw_degrees if yaw_degrees is None else float(yaw_degrees) % 360.0,
             z_offset_hu=inst.z_offset_hu if z_offset_hu is None else float(z_offset_hu),
+            scale=inst.scale if scale is None else quantize_mprefab_scale(scale),
             solid=inst.solid if solid is None else bool(solid),
             emit_vis_blockers=inst.emit_vis_blockers if emit_vis_blockers is None else bool(emit_vis_blockers),
             emit_zones=inst.emit_zones if emit_zones is None else bool(emit_zones),
@@ -551,6 +566,7 @@ class MprefabViewportBridge3D:
             world_pt.y,
             yaw_degrees=self.placement.yaw_degrees,
             z_offset_hu=self.placement.z_offset_hu,
+            scale=self.placement.scale,
             symmetry_mode=symmetry_mode,
         )
 
@@ -605,6 +621,39 @@ def bind_mprefab_3d_signals(viewport: Any) -> None:
     sel_bar.mprefab_vis_toggled.connect(lambda v: _upd(emit_vis_blockers=v))
     sel_bar.mprefab_zones_toggled.connect(lambda v: _upd(emit_zones=v))
 
+    def _preview_scale(val: float) -> None:
+        sel = viewport.selection
+        if sel is None or sel.kind is not SelectionKind.MPREFAB:
+            return
+        viewport._try(
+            lambda: viewport.controller.preview_mprefab_scale(
+                (sel.object_id,), val, symmetry_mode=viewport.symmetry_mode
+            )
+        )
+        viewport._refresh_tool_overlay()
+
+    def _commit_scale(val: float) -> None:
+        sel = viewport.selection
+        if sel is None or sel.kind is not SelectionKind.MPREFAB:
+            return
+        if viewport._try(
+            lambda: viewport.controller.commit_mprefab_scale_preview(
+                (sel.object_id,), val, symmetry_mode=viewport.symmetry_mode
+            )
+        ):
+            prewarm_widget_mprefab_scales(viewport, viewport.controller.state, (sel.object_id,))
+            viewport._sync_prop_options()
+            viewport._refresh_tool_overlay()
+
+    def _cancel_scale() -> None:
+        if viewport.controller.cancel_mprefab_scale_preview():
+            viewport._sync_prop_options()
+            viewport._refresh_tool_overlay()
+
+    sel_bar.mprefab_scale_previewed.connect(_preview_scale)
+    sel_bar.mprefab_scale_committed.connect(_commit_scale)
+    sel_bar.mprefab_scale_cancelled.connect(_cancel_scale)
+
     def _carve_pocket_3d() -> None:
         sel = viewport.selection
         if sel is None or sel.kind is not SelectionKind.MPREFAB:
@@ -620,6 +669,7 @@ def bind_mprefab_3d_signals(viewport: Any) -> None:
     sel_bar.mprefab_carve_pocket_requested.connect(_carve_pocket_3d)
     chip.yaw_changed.connect(lambda y: (setattr(bridge.placement, "yaw_degrees", float(y)), viewport._refresh_tool_overlay()))
     chip.z_offset_changed.connect(lambda z: (setattr(bridge.placement, "z_offset_hu", float(z)), viewport._refresh_tool_overlay()))
+    chip.scale_changed.connect(lambda s: (setattr(bridge.placement, "scale", quantize_mprefab_scale(s)), viewport._refresh_tool_overlay()))
     chip.cancel_requested.connect(viewport.cancel_mprefab_placement)
 
 

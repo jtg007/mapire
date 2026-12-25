@@ -14,6 +14,8 @@ import numpy as np
 
 from core import HeightField, Point2D
 
+from .ortho_snap_camera_3d import ortho_basis_for_mode, orthographic_matrix
+
 
 # Physical hardware scancodes for the QWERTY WASD/QE movement block so that
 # QWERTY, QWERTZ, and AZERTY keyboards share the exact same finger positions.
@@ -166,6 +168,9 @@ class OrbitFlyCamera:
     near_hu: float = 32.0
     far_hu: float = 240000.0
     fly_speed_multiplier: float = 1.0
+    ortho_mode: bool = False
+    ortho_axis: str = ""
+    ortho_half_height_hu: float = 2048.0
 
     MIN_DISTANCE_HU = 160.0
     MAX_DISTANCE_HU = 95000.0
@@ -183,7 +188,10 @@ class OrbitFlyCamera:
 
     def forward(self) -> np.ndarray:
         """Unit vector pointing from camera eye toward the target."""
-
+        if self.ortho_mode:
+            basis = ortho_basis_for_mode(self.ortho_axis)
+            if basis is not None:
+                return basis[0]
         yaw = math.radians(self.yaw_deg)
         pitch = math.radians(self.pitch_deg)
         # Eye sits opposite forward; forward points downward when pitch > 0.
@@ -195,19 +203,33 @@ class OrbitFlyCamera:
         ], dtype=np.float64)
 
     def eye(self) -> np.ndarray:
-        return self.target - self.forward() * float(self.distance_hu)
+        dist = max(32000.0, float(self.distance_hu)) if self.ortho_mode else float(self.distance_hu)
+        return self.target - self.forward() * dist
 
     def right(self) -> np.ndarray:
+        if self.ortho_mode:
+            basis = ortho_basis_for_mode(self.ortho_axis)
+            if basis is not None:
+                return _normalize(np.cross(basis[0], basis[1]))
         world_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
         return _normalize(np.cross(self.forward(), world_up))
 
     def up(self) -> np.ndarray:
+        if self.ortho_mode:
+            basis = ortho_basis_for_mode(self.ortho_axis)
+            if basis is not None:
+                return basis[1]
         return _normalize(np.cross(self.right(), self.forward()))
 
     def view_matrix(self) -> np.ndarray:
-        return look_at_matrix(self.eye(), self.target, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+        up_vec = self.up() if self.ortho_mode else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        return look_at_matrix(self.eye(), self.target, up_vec)
 
     def projection_matrix(self, aspect: float) -> np.ndarray:
+        if self.ortho_mode:
+            half_h = max(64.0, float(self.ortho_half_height_hu))
+            half_w = half_h * max(float(aspect), 1e-4)
+            return orthographic_matrix(-half_w, half_w, -half_h, half_h, -120000.0, 240000.0)
         return perspective_matrix(self.fov_deg, aspect, self.near_hu, self.far_hu)
 
     def mvp_matrix(self, aspect: float) -> np.ndarray:
@@ -242,7 +264,11 @@ class OrbitFlyCamera:
 
     def pan(self, dx_px: float, dy_px: float, viewport_height_px: float = 700.0) -> None:
         """Drag the terrain horizontally/vertically with far-zoom speed damping."""
-
+        if self.ortho_mode:
+            world_per_px = (2.0 * max(64.0, float(self.ortho_half_height_hu))) / max(viewport_height_px, 1.0)
+            delta = (-self.right() * dx_px + self.up() * dy_px) * world_per_px
+            self.set_target(self.target_x + delta[0], self.target_y + delta[1], self.target_z + delta[2])
+            return
         eff_dist = compute_pan_effective_distance_hu(self.distance_hu)
         world_per_px = 2.0 * eff_dist * math.tan(math.radians(self.fov_deg / 2.0)) / max(viewport_height_px, 1.0)
         # Keep pan mostly parallel to ground plane for natural map navigation.
@@ -253,6 +279,9 @@ class OrbitFlyCamera:
 
     def zoom(self, wheel_steps: float) -> None:
         factor = 0.86 ** wheel_steps
+        if self.ortho_mode:
+            self.ortho_half_height_hu = max(64.0, min(64000.0, float(self.ortho_half_height_hu) * factor))
+            return
         self.distance_hu = max(self.MIN_DISTANCE_HU, min(self.MAX_DISTANCE_HU, self.distance_hu * factor))
 
     def fly(self, forward_amount: float, right_amount: float, up_amount: float) -> None:

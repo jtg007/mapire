@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ..block_zones import VmfBlockVolume
+from ..convex_brush import ConvexBrush
+from ..convex_brush_uv import is_clip_tool_material
 from ..mprefab import extract_vmf_mprefabs
 from ..native_backend import get_native_submodule
 from .vmf_routes import VmfOverlayRoute
@@ -142,10 +144,14 @@ _ObbEntry = tuple[
 # (bx0, by0, bz0, bx1, by1, bz1, vol, ref)
 _VolEntry = tuple[float, float, float, float, float, float, VmfBlockVolume, Any]
 
+# Pre-unpacked convex brush tuple layout:
+# (bx0, by0, bz0, bx1, by1, bz1, brush, ref)
+_BrushEntry = tuple[float, float, float, float, float, float, ConvexBrush, Any]
+
 
 @dataclass(frozen=True)
 class NonEntityPickIndex3D:
-    """Revision-cached OBB, block-volume, route, and zone pick index for one ``VmfOverlayDocument``."""
+    """Revision-cached OBB, convex-brush, block-volume, route, and zone pick index for one ``VmfOverlayDocument``."""
 
     doc_revision: int
     obbs: tuple[_ObbEntry, ...]
@@ -157,6 +163,7 @@ class NonEntityPickIndex3D:
     vol_bmax: np.ndarray  # (K, 3) float64
     routes: tuple[VmfOverlayRoute, ...]
     procedural_zones: tuple["ProceduralZone", ...]
+    brushes: tuple[_BrushEntry, ...] = ()
 
     @property
     def obb_count(self) -> int:
@@ -216,6 +223,7 @@ class NonEntityPickIndex3D:
         *,
         max_z: float | None = None,
         quick_hide: "VmfQuickHideState | None" = None,
+        hide_clip_volumes: bool = False,
     ) -> "VmfSelectionRef | None":
         """Exact 3D ray pick matching ``hit_test_vmf_non_entity_3d`` with zero overlay re-parsing."""
         from .vmf_selection import (
@@ -230,7 +238,9 @@ class NonEntityPickIndex3D:
         cut_z = float(max_z) if max_z is not None else None
         qh_active = quick_hide is not None and quick_hide.is_active
 
-        # 1) OBB group: structures, mprefabs, instances (exact nearest-t with deterministic tie order)
+        # 1) OBB + ConvexBrush group: nearest-t across structures, mprefabs, instances, and convex brushes
+        best_solid_t = _MAX_RAY_T + 1.0
+        best_solid_ref: VmfSelectionRef | None = None
         obbs = self.obbs
         n_obbs = len(obbs)
         if n_obbs > 0:
@@ -245,11 +255,12 @@ class NonEntityPickIndex3D:
                     if (qh_active and quick_hide is not None)
                     else None
                 )
-                hit_idx, _hit_t = spatial_native.pick_obbs_ray(
+                hit_idx, hit_t = spatial_native.pick_obbs_ray(
                     rox, roy, roz, rdx, rdy, rdz, self.obb_table, cut_z, hidden_mask
                 )
                 if hit_idx >= 0:
-                    return obbs[int(hit_idx)][17]
+                    best_solid_t = float(hit_t)
+                    best_solid_ref = obbs[int(hit_idx)][17]
             else:
                 best_t = _MAX_RAY_T + 1.0
                 best_ref: VmfSelectionRef | None = None
@@ -318,7 +329,31 @@ class NonEntityPickIndex3D:
                             best_t = t
                             best_ref = entry[17]
                 if best_ref is not None:
-                    return best_ref
+                    best_solid_t = best_t
+                    best_solid_ref = best_ref
+
+        for bx0, by0, bz0, bx1, by1, bz1, brush, ref in self.brushes:
+            if qh_active and quick_hide is not None and quick_hide.is_ref_hidden(ref):
+                continue
+            if hide_clip_volumes and all(is_clip_tool_material(f.material) for f in brush.faces):
+                continue
+            if cut_z is not None and bz0 > cut_z:
+                continue
+            aabb_t = _ray_aabb_t(rox, roy, roz, rdx, rdy, rdz, bx0, by0, bz0, bx1, by1, bz1, best_solid_t)
+            if aabb_t is None:
+                continue
+            hit = brush.raycast_face((rox, roy, roz), (rdx, rdy, rdz), max_t=best_solid_t)
+            if hit is not None:
+                hit_t = float(hit[0])
+                hit_z = roz + rdz * hit_t
+                if cut_z is not None and hit_z > cut_z + 1e-2:
+                    continue
+                if hit_t < best_solid_t:
+                    best_solid_t = hit_t
+                    best_solid_ref = ref
+
+        if best_solid_ref is not None:
+            return best_solid_ref
 
         # 2) Surface-projected routes -> block volumes -> procedural zones
         surf_ok = surface_hit_xyz is not None and (cut_z is None or float(surface_hit_xyz[2]) <= cut_z + 1e-3)
@@ -500,23 +535,32 @@ def build_non_entity_pick_index_3d(overlay: "VmfOverlayDocument") -> NonEntityPi
                     VmfSelectionRef("structure", st.structure_id),
                 )
             )
+    if overlay.prefab_instances:
         for mp in extract_vmf_mprefabs(overlay):
-            ox, oy, oz = float(mp.origin[0]), float(mp.origin[1]), float(mp.origin[2])
-            hx = max(24.0, 0.5 * (float(mp.bounds_max_hu[0]) - float(mp.bounds_min_hu[0]))) + 12.0
-            hy = max(24.0, 0.5 * (float(mp.bounds_max_hu[1]) - float(mp.bounds_min_hu[1]))) + 12.0
-            z_lo = min(-8.0, float(mp.bounds_min_hu[2]) - 8.0)
-            z_hi = max(48.0, float(mp.bounds_max_hu[2]) + 12.0)
+            bmin = mp.scaled_bounds_min_hu
+            bmax = mp.scaled_bounds_max_hu
+            yaw = float(mp.angles[1])
+            lcx = 0.5 * (float(bmin[0]) + float(bmax[0]))
+            lcy = 0.5 * (float(bmin[1]) + float(bmax[1]))
+            rad_w = math.radians(yaw)
+            cw, sw = math.cos(rad_w), math.sin(rad_w)
+            ox = float(mp.origin[0]) + lcx * cw - lcy * sw
+            oy = float(mp.origin[1]) + lcx * sw + lcy * cw
+            oz = float(mp.origin[2])
+            hx = max(24.0, 0.5 * (float(bmax[0]) - float(bmin[0]))) + 12.0
+            hy = max(24.0, 0.5 * (float(bmax[1]) - float(bmin[1]))) + 12.0
+            z_lo = min(-8.0, float(bmin[2]) - 8.0)
+            z_hi = max(48.0, float(bmax[2]) + 12.0)
             obb_list.append(
                 _make_obb_entry(
                     ox, oy, oz,
-                    float(mp.angles[1]),
+                    yaw,
                     hx, hy, z_lo, z_hi,
-                    oz + float(mp.bounds_min_hu[2]),
+                    oz + float(bmin[2]),
                     True,
                     VmfSelectionRef("mprefab", mp.instance_id),
                 )
             )
-    if overlay.prefab_instances:
         for inst in extract_vmf_instances(overlay):
             ox, oy, oz = float(inst.origin[0]), float(inst.origin[1]), float(inst.origin[2])
             hx, hy, hz = inst.bounds_half_extents
@@ -578,6 +622,22 @@ def build_non_entity_pick_index_3d(overlay: "VmfOverlayDocument") -> NonEntityPi
         vol_bmin = np.zeros((0, 3), dtype=np.float64)
         vol_bmax = np.zeros((0, 3), dtype=np.float64)
 
+    brush_list: list[_BrushEntry] = []
+    for brush in overlay.convex_brushes:
+        bmin, bmax = brush.bounds_min, brush.bounds_max
+        brush_list.append(
+            (
+                float(bmin[0]),
+                float(bmin[1]),
+                float(bmin[2]),
+                float(bmax[0]),
+                float(bmax[1]),
+                float(bmax[2]),
+                brush,
+                VmfSelectionRef("convex_brush", brush.brush_id),
+            )
+        )
+
     return NonEntityPickIndex3D(
         doc_revision=int(getattr(overlay, "_doc_revision", 0)),
         obbs=tuple(obb_list),
@@ -589,6 +649,7 @@ def build_non_entity_pick_index_3d(overlay: "VmfOverlayDocument") -> NonEntityPi
         vol_bmax=vol_bmax,
         routes=tuple(overlay.routes),
         procedural_zones=tuple(overlay.procedural_zones),
+        brushes=tuple(brush_list),
     )
 
 

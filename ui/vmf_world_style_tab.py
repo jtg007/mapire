@@ -28,6 +28,7 @@ from .inspector_ui import inspector_field_label, inspector_section
 from .studio_controls import SelectionContextBanner, StudioSegmentedBar
 from .vmf_atmosphere_panel import VmfAtmospherePanel
 from .vmf_visgroups_widget import VmfVisgroupsWidget
+from .weather_controls_drawer import OutdoorWeatherDrawer
 
 INSPECTION_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("playerclip", "Player Clip (toolsplayerclip)"),
@@ -103,6 +104,12 @@ class VmfWorldStyleTabWidget(QWidget):
         self.atmosphere_panel.reset_atmosphere_requested.connect(self.reset_atmosphere_requested.emit)
         atm_layout.addWidget(self.atmosphere_panel)
         atm_root.addWidget(atm_box)
+        self.weather_drawer = OutdoorWeatherDrawer(
+            self._atmosphere_page,
+            settings=settings,
+            settings_key="studio/adv_vmf_outdoor_weather",
+        )
+        atm_root.addWidget(self.weather_drawer)
         self.style_stack.addWidget(self._atmosphere_page)
 
         # ---- Page 1: Materials, Lightmaps, 3D Face UV & Auto Slope Blend
@@ -390,6 +397,7 @@ class VmfWorldStyleTabWidget(QWidget):
     def set_scene(self, backend: VmfOverlaySceneBackend | None) -> None:
         if backend is None:
             self.atmosphere_panel.set_atmosphere(None)
+            self.weather_drawer.sync_from_brush_entities((), (), enabled=False)
             self.visgroups_widget.set_visgroups(None)
             self.material_swap_btn.setEnabled(False)
             self.vis_lightmap_btn.setEnabled(False)
@@ -412,6 +420,9 @@ class VmfWorldStyleTabWidget(QWidget):
         self.face_pick_btn.setEnabled(True)
         self.auto_slope_apply_btn.setEnabled(bool(backend.base_data.stats.displacements > 0))
         self.atmosphere_panel.set_atmosphere(resolve_vmf_atmosphere(backend))
+        self.weather_drawer.sync_from_brush_entities(
+            backend.overlay.brush_entities, backend.overlay.convex_brushes, enabled=True
+        )
 
         counts = Counter(v.category for v in backend.inspection_volumes())
         active_checked = 0

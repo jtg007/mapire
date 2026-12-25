@@ -1043,3 +1043,80 @@ def test_vmf_minimap_snapshot_clips_water_to_submerged_terrain_only() -> None:
     assert dry_px[1] > dry_px[2] + 15.0, f"Dry hill was painted blue by buried water brush: {dry_px}"
     assert wet_px[2] > wet_px[1] + 15.0, f"Submerged riverbed did not receive water tint: {wet_px}"
 
+
+def test_vmf_compile_and_play_never_launches_untitled_or_stale_bsp(tmp_path: Path) -> None:
+    """Opening a VMF in a fresh 'untitled' Studio session must resolve the VMF's own map stem and recompile on Compile & Play."""
+    from dataclasses import replace
+
+    from PySide6.QtWidgets import QApplication
+    from core import ProjectState
+    from source.compiler import CompileResult, CompileStage
+    from ui.main_window import MainWindow
+    from ui.project_controller import ProjectController
+
+    app = QApplication.instance() or QApplication([])
+    # Build a fake Empires game_dir containing a stale 'untitled.bsp' (from prior procedural session)
+    game_dir = tmp_path / "Empires" / "empires"
+    maps_dir = game_dir / "maps"
+    maps_dir.mkdir(parents=True)
+    (game_dir / "gameinfo.txt").write_text(
+        '"GameInfo" { FileSystem { SearchPaths { game |gameinfo_path|. } } }\n',
+        encoding="utf-8",
+    )
+    (game_dir.parent / "hl2.exe").write_bytes(b"stub")
+    (maps_dir / "untitled.bsp").write_bytes(b"VBSP" + b"\x00" * 64)
+
+    vmf_path = _write_empires_test_vmf(tmp_path, name="emp_donmegel_test")
+    win = MainWindow(
+        ProjectController(ProjectState(map_name="untitled", map_width_hu=8192.0, map_height_hu=8192.0)),
+        game_dir=game_dir,
+        host_platform="Windows",
+    )
+    try:
+        pres = win._vmf_presenter
+        assert pres.open_vmf_scene(vmf_path, use_disk_cache=False) is True
+        pres.wait_for_io()
+        app.processEvents()
+
+        # 1) When only untitled.bsp exists on disk, VMF launch plan MUST NOT fall back to 'untitled'
+        assert win._workspace.current_empires_launch_plan() is None
+
+        # 2) Even if an old compiled BSP for this VMF already exists on disk, fresh-open Compile & Play
+        #    must resolve the VMF stem ('emp_donmegel_test_mapire'), show 'Compile && Play', and trigger compile!
+        stale_vmf_bsp = maps_dir / "emp_donmegel_test_mapire.bsp"
+        stale_vmf_bsp.write_bytes(b"VBSP" + b"\x00" * 64)
+        win._refresh()
+        plan = win._workspace.current_empires_launch_plan()
+        assert plan is not None and plan.available
+        assert plan.map_name == "emp_donmegel_test_mapire"
+        assert win._actions["compile_and_play"].text() == "Compile && Play"
+
+        compiled_called = []
+        launched_called = []
+        win._export_presenter.compile_vmf_scene = lambda: compiled_called.append(True)  # type: ignore[method-assign]
+        win._export_presenter.launch_map_in_empires = lambda: launched_called.append(True)  # type: ignore[method-assign]
+        win._export_presenter.compile_and_play()
+        assert compiled_called == [True]
+        assert launched_called == []
+
+        # 3) After an actual compile succeeds in this session (with no edits since), Compile & Play switches
+        #    to 'Play in Empires' and launches directly without recompiling!
+        ok_res = CompileResult(True, CompileStage.VRAD, 0, (), "", "", stale_vmf_bsp, 1.0, ())
+        win._workspace.session.update_artifacts(
+            replace(
+                win._workspace.session.artifacts,
+                starter_compile_result=ok_res,
+                deployed_bsp_path=stale_vmf_bsp,
+                compile_target="starter",
+            )
+        )
+        win._refresh()
+        assert win._actions["compile_and_play"].text() == "Play in Empires"
+        win._export_presenter.compile_and_play()
+        assert launched_called == [True]
+    finally:
+        win._vmf_presenter.shutdown()
+        win.close()
+        app.processEvents()
+
+

@@ -236,6 +236,9 @@ def _fix_symmetry_quad_xy(
             or (final_candidate.structures != state.structures)
             or (final_candidate.map_zones != state.map_zones)
             or (final_candidate.mprefab_instances != state.mprefab_instances)
+            or (final_candidate.convex_brushes != state.convex_brushes)
+            or (final_candidate.brush_entities != state.brush_entities)
+            or (final_candidate.added_entities != state.added_entities)
             or (final_candidate.starter_building_overrides != state.starter_building_overrides)
         )
         final_state = (
@@ -277,6 +280,9 @@ def _fix_symmetry_quad_xy(
             mprefabs_balanced=step1.report.mprefabs_balanced + step2.report.mprefabs_balanced,
             mprefabs_snapped_axis=step1.report.mprefabs_snapped_axis + step2.report.mprefabs_snapped_axis,
             mprefabs_mirrored=step1.report.mprefabs_mirrored + step2.report.mprefabs_mirrored,
+            convex_brushes_balanced=step1.report.convex_brushes_balanced + step2.report.convex_brushes_balanced,
+            convex_brushes_snapped_axis=step1.report.convex_brushes_snapped_axis + step2.report.convex_brushes_snapped_axis,
+            convex_brushes_mirrored=step1.report.convex_brushes_mirrored + step2.report.convex_brushes_mirrored,
             max_shift_hu=max(step1.report.max_shift_hu, step2.report.max_shift_hu),
             warnings=step1.report.warnings + step2.report.warnings,
         )
@@ -484,6 +490,9 @@ def _fix_symmetry_quad_xy(
         or (final_candidate.structures != state.structures)
         or (final_candidate.map_zones != state.map_zones)
         or (final_candidate.mprefab_instances != state.mprefab_instances)
+        or (final_candidate.convex_brushes != state.convex_brushes)
+        or (final_candidate.brush_entities != state.brush_entities)
+        or (final_candidate.added_entities != state.added_entities)
         or (final_candidate.starter_building_overrides != state.starter_building_overrides)
     )
     final_state = (
@@ -525,6 +534,9 @@ def _fix_symmetry_quad_xy(
         mprefabs_balanced=pass_x.report.mprefabs_balanced + pass_y.report.mprefabs_balanced,
         mprefabs_snapped_axis=pass_x.report.mprefabs_snapped_axis + pass_y.report.mprefabs_snapped_axis,
         mprefabs_mirrored=pass_x.report.mprefabs_mirrored + pass_y.report.mprefabs_mirrored,
+        convex_brushes_balanced=pass_x.report.convex_brushes_balanced + pass_y.report.convex_brushes_balanced,
+        convex_brushes_snapped_axis=pass_x.report.convex_brushes_snapped_axis + pass_y.report.convex_brushes_snapped_axis,
+        convex_brushes_mirrored=pass_x.report.convex_brushes_mirrored + pass_y.report.convex_brushes_mirrored,
         max_shift_hu=max(max_shift, pass_x.report.max_shift_hu, pass_y.report.max_shift_hu),
         warnings=tuple(dict.fromkeys((*pass_x.report.warnings, *pass_y.report.warnings))),
     )

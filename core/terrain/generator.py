@@ -12,6 +12,7 @@ from ..build_plots import resource_barracks_pads
 from ..errors import TerrainGenerationError
 from ..layout import Base, EndpointKind, Faction, Point2D, Route, RouteEndpoint
 from ..project_state import ProjectState
+from ..seamless_live_workflow import is_clean_canvas_profile
 from ..terrain_settings import ACTIVE_LANDSCAPE_STYLES, LAYOUT_SHAPED_STYLES, TerrainStyle, WalkabilityMode
 from ..validation import ensure_valid
 from .canyon import generate_canyon
@@ -24,6 +25,7 @@ from .highlands import generate_highlands
 from .hills import generate_hills
 from .islands import generate_islands
 from .mesa import generate_mesa
+from .mountain_fortress import generate_mountain_fortress
 from .ramps import DEFAULT_RAMP_MAX_SLOPE_DEG, carve_route_ramps
 from .results import TerrainMetadata, TerrainResult
 from .road import apply_element_floor_undulation, apply_element_height_variation, carve_protected_routes
@@ -56,7 +58,7 @@ def _power_of_two_cells(extent_hu: float, spacing_hu: float) -> int:
 
 
 def route_resolving_sampling(state: ProjectState) -> GridSampling:
-    """Grid fine enough for canyon routes and imported custom heightmaps within the displacement reserve.
+    """Grid fine enough for canyon routes, Mountain Fortress architecture, and custom heightmaps.
 
     Cell counts are powers of two (grid = cells + 1) so the aligned Source export (D-096)
     can use whole displacement tiles. The grid is capped at ``MAX_AUTO_GRID_CELL_COUNT``
@@ -64,11 +66,13 @@ def route_resolving_sampling(state: ProjectState) -> GridSampling:
     """
 
     hm_dims = probe_heightmap_dimensions(state.terrain_settings.heightmap_path)
+    is_clean_canvas = is_clean_canvas_profile(getattr(state.terrain_settings, "geology_profile", "default"))
+    is_mountain_fortress = state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS
     has_routes = state.terrain_settings.style in LAYOUT_SHAPED_STYLES and bool(state.routes)
-    if not has_routes and hm_dims is None:
+    if not has_routes and hm_dims is None and not is_mountain_fortress and not is_clean_canvas:
         return GridSampling()
-    cells_x = MIN_AUTO_GRID_CELLS
-    cells_y = MIN_AUTO_GRID_CELLS
+    cells_x = 256 if (is_mountain_fortress or is_clean_canvas) else MIN_AUTO_GRID_CELLS
+    cells_y = 256 if (is_mountain_fortress or is_clean_canvas) else MIN_AUTO_GRID_CELLS
     if has_routes:
         narrowest = min(float(route.width_hu) for route in state.routes)
         spacing = narrowest / ROUTE_CELLS_PER_WIDTH
@@ -285,7 +289,9 @@ def generate_terrain(
         endpoint_heights=ep_heights,
         symmetry_mode=state.symmetry_mode,
     )
-    if settings.style is TerrainStyle.FLAT:
+    if is_clean_canvas_profile(getattr(settings, "geology_profile", "default")):
+        values = generate_flat(settings, resolved_sampling)
+    elif settings.style is TerrainStyle.FLAT:
         values = generate_flat(settings, resolved_sampling)
     elif settings.style is TerrainStyle.HILLS:
         values = generate_hills(settings, state.seed, resolved_sampling)
@@ -337,6 +343,17 @@ def generate_terrain(
         )
     elif settings.style is TerrainStyle.MESA:
         values, intent_mask, water_level_hu, open_water_edges = generate_mesa(
+            settings,
+            style_routes,
+            state.seed,
+            state.map_width_hu,
+            state.map_height_hu,
+            resolved_sampling,
+            endpoint_points(state),
+            **layout_kwargs,
+        )
+    elif settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+        values, intent_mask, water_level_hu, open_water_edges = generate_mountain_fortress(
             settings,
             style_routes,
             state.seed,
@@ -445,11 +462,28 @@ def generate_terrain(
     ramp_landing_anchors: tuple[Point2D, ...] = ()
     if settings.style is not TerrainStyle.FLAT and state.routes:
         ramp_routes: tuple[Route, ...] = ()
+        eff_free = (
+            tuple(
+                r
+                for r in free_routes
+                if r.route_id
+                not in (
+                    "route_cross_north",
+                    "route_cross_south",
+                    "route_sw_glacier_connector",
+                    "route_ne_glacier_connector",
+                    "route_nw_summit_spur",
+                    "route_se_summit_spur",
+                )
+            )
+            if settings.style is TerrainStyle.MOUNTAIN_FORTRESS
+            else free_routes
+        )
         if settings.route_ramp_max_slope_deg is not None:
             ramp_routes = state.routes
             ramp_max_deg = float(settings.route_ramp_max_slope_deg)
-        elif free_routes or has_custom_node_heights:
-            ramp_routes = state.routes if has_custom_node_heights else free_routes
+        elif eff_free or has_custom_node_heights:
+            ramp_routes = state.routes if has_custom_node_heights else eff_free
             ramp_max_deg = DEFAULT_RAMP_MAX_SLOPE_DEG
         if ramp_routes:
             values, ramp_intent, ramp_landing_anchors = carve_route_ramps(
@@ -462,7 +496,7 @@ def generate_terrain(
                 water_level_hu=water_level_hu,
                 protected_pads=tuple(flat_protected_pads),
                 endpoint_radii=ep_radii,
-                force_ramp_route_ids=frozenset(r.route_id for r in free_routes),
+                force_ramp_route_ids=frozenset(r.route_id for r in eff_free),
             )
             if intent_mask is not None and bool(ramp_intent.any()):
                 intent_mask = np.asarray(intent_mask, dtype=bool) | ramp_intent
@@ -474,6 +508,7 @@ def generate_terrain(
         _relief_scales = {
             TerrainStyle.CANYON: 1.0,
             TerrainStyle.HIGHLANDS: 0.45,
+            TerrainStyle.MOUNTAIN_FORTRESS: 0.40,
             TerrainStyle.MESA: 0.40,
             TerrainStyle.COAST: 0.35,
             TerrainStyle.ISLANDS: 0.30,
@@ -547,10 +582,17 @@ def generate_terrain(
             route_widths_hu=tuple(float(route.width_hu) for route in state.routes),
         )
     unsculpted_values: np.ndarray | None = None
-    if settings.sculpt_strokes:
+    if settings.sculpt_strokes or settings.brush_foundations:
         unsculpted_values = np.array(values, dtype=np.float64, copy=True)
         unsculpted_values.setflags(write=False)
-        values = apply_sculpt_strokes(values, state.map_width_hu, state.map_height_hu, settings.sculpt_strokes)
+        if settings.sculpt_strokes:
+            values = apply_sculpt_strokes(values, state.map_width_hu, state.map_height_hu, settings.sculpt_strokes)
+        if settings.brush_foundations:
+            from ..brush_auto_foundation import apply_brush_foundations_to_grid
+
+            values = apply_brush_foundations_to_grid(
+                values, state.map_width_hu, state.map_height_hu, settings.brush_foundations  # type: ignore[arg-type]
+            )
     heightfield = HeightField(
         values=values,
         world_width_hu=state.map_width_hu,

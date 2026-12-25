@@ -1,0 +1,77 @@
+[
+  {
+    "cmd": "room",
+    "name": "room1",
+    "origin": [0, 0, 0],
+    "size": [384, 256, 160],
+    "wall_thickness": 16,
+    "wall_material": "DEV/DEV_MEASUREWALL01A",
+    "floor_material": "DEV/DEV_MEASUREGENERIC01B",
+    "ceiling_material": "DEV/DEV_MEASUREGENERIC01B"
+  },
+  {
+    "cmd": "set",
+    "target": "world",
+    "properties": {
+      "skyname": "sky_day01_01"
+    }
+  },
+  {
+    "cmd": "object",
+    "name": "room_light",
+    "classname": "light",
+    "origin": {
+      "anchor": "room1.center",
+      "offset": [0, 0, 48]
+    },
+    "properties": {
+      "_light": "255 245 220 300"
+    }
+  },
+  {
+    "cmd": "object",
+    "name": "inner_door",
+    "classname": "func_door",
+    "properties": {
+      "movedir": "0 0 0",
+      "speed": "100"
+    },
+    "blocks": [
+      {
+        "origin": [160, 120, 0],
+        "size": [64, 16, 112],
+        "material": "DEV/DEV_MEASUREWALL01A"
+      }
+    ]
+  },
+  {
+    "cmd": "block",
+    "name": "crate_annex",
+    "origin": "room1.east",
+    "size": [64, 64, 64],
+    "material": "DEV/DEV_MEASUREGENERIC01B"
+  },
+  {
+    "cmd": "texture",
+    "target": "room1.floor",
+    "material": "DEV/DEV_MEASUREGENERIC01B",
+    "face": "top"
+  },
+  {
+    "cmd": "move",
+    "target": "crate_annex",
+    "delta": [0, -32, -80]
+  },
+  {
+    "cmd": "rename",
+    "target": "crate_annex",
+    "new_name": "east_pillar"
+  },
+  {
+    "cmd": "set",
+    "target": "room_light",
+    "properties": {
+      "_light": "255 250 230 350"
+    }
+  }
+]

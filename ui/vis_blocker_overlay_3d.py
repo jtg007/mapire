@@ -241,7 +241,16 @@ class VisBlockerOverlayRenderer:
             len(state.structures),
             tuple((s.structure_id, s.x, s.y, s.height_hu, s.z_offset_hu) for s in state.structures),
             tuple(
-                (m.instance_id, m.asset_id, m.x, m.y, m.z_offset_hu, m.yaw_degrees, m.emit_vis_blockers)
+                (
+                    m.instance_id,
+                    m.asset_id,
+                    m.x,
+                    m.y,
+                    m.z_offset_hu,
+                    m.yaw_degrees,
+                    float(getattr(m, "scale", 1.0)),
+                    m.emit_vis_blockers,
+                )
                 for m in state.mprefab_instances
             ),
             tuple((d.asset_id, len(d.vis_blockers)) for d in state.mprefab_definitions),

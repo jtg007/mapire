@@ -6,6 +6,8 @@ import math
 from collections.abc import Sequence
 from numbers import Real
 
+from .brush_entities import BrushEntityRecord
+from .convex_brush import ConvexBrush
 from .errors import StateValidationError, ValidationIssue
 from .layout import (
     ALLOWED_SPAWN_PROP_KINDS,
@@ -37,6 +39,14 @@ from .project_state import (
 )
 from .map_zones import DEFAULT_HURT_DAMAGE, MAX_HURT_DAMAGE, MapZone, MapZoneKind, VALID_ZONE_TEAMS
 from .mprefab import MprefabDefinition, MprefabInstance
+from .mprefab_scaling import MPREFAB_SCALE_MAX, MPREFAB_SCALE_MIN
+from .stock_prop_scaling import (
+    STOCK_PROP_SCALE_MAX,
+    STOCK_PROP_SCALE_MIN,
+    StockPropScaleError,
+    is_baked_scaled_model_path,
+    validate_stock_prop_scale,
+)
 from .prop_zones import (
     FoliageEraseStroke,
     PROP_ZONE_DENSITY_RANGE,
@@ -61,12 +71,14 @@ from .texture_paint import (
 )
 from .texture_settings import (
     ALTITUDE_BLEND_RANGE,
+    CONCAVITY_SNOW_RANGE,
     GROUND_NOISE_RANGE,
     ROUTE_BASE_WEAR_RANGE,
     SEAMLESS_REPEAT_HU_RANGE,
     SLOPE_THRESHOLD_RANGE_DEG,
     TRACK_OVERLAY_MODES,
     TRACK_WIDTH_SCALE_RANGE,
+    WIND_LEE_SNOW_RANGE,
     BiomeAtmosphere,
     TextureBlendLook,
     TextureSettings,
@@ -203,6 +215,8 @@ def _is_valid_prop_model_path(value: object) -> bool:
     parts = clean.split("/")
     if any(part in ("", ".", "..") for part in parts):
         return False
+    if is_baked_scaled_model_path(clean):
+        return False
     if any(bad in clean for bad in _BANNED_MODEL_PATTERNS):
         return False
     return True
@@ -262,6 +276,16 @@ def _validate_manual_prop(prop: object, path: str, issues: list[ValidationIssue]
                 "invalid_model_id",
                 f"{path}.model_id",
                 f"invalid or banned prop model id {prop.model_id!r}",
+            )
+        )
+    try:
+        validate_stock_prop_scale(prop.scale, strict_grid=True)
+    except StockPropScaleError as exc:
+        issues.append(
+            ValidationIssue(
+                "invalid_prop_scale",
+                f"{path}.scale",
+                f"{exc.message} (expected 0.05 grid in [{STOCK_PROP_SCALE_MIN:.2f}, {STOCK_PROP_SCALE_MAX:.2f}])",
             )
         )
 
@@ -450,6 +474,18 @@ def _validate_mprefabs(
         inst_ids.add(item.instance_id)
         if not _is_finite_number(item.x) or not _is_finite_number(item.y):
             issues.append(ValidationIssue("invalid_coordinate", path, "x and y must be finite numbers"))
+        if (
+            not _is_finite_number(item.scale)
+            or float(item.scale) < MPREFAB_SCALE_MIN - 1e-6
+            or float(item.scale) > MPREFAB_SCALE_MAX + 1e-6
+        ):
+            issues.append(
+                ValidationIssue(
+                    "out_of_range",
+                    f"{path}.scale",
+                    f"scale must be between {MPREFAB_SCALE_MIN:.2f} and {MPREFAB_SCALE_MAX:.2f}",
+                )
+            )
 
 
 def _validate_manual_props(manual_props: object, issues: list[ValidationIssue]) -> None:
@@ -892,6 +928,52 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
     _validate_map_zones(state.map_zones, issues)
     _validate_structures(state.structures, issues)
     _validate_mprefabs(state.mprefab_definitions, state.mprefab_instances, issues)
+    if not isinstance(state.convex_brushes, Sequence) or isinstance(state.convex_brushes, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "convex_brushes", "expected a sequence of ConvexBrush"))
+    else:
+        seen_brush_ids: set[str] = set()
+        for idx, brush in enumerate(state.convex_brushes):
+            bpath = f"convex_brushes[{idx}]"
+            if not isinstance(brush, ConvexBrush):
+                issues.append(ValidationIssue("invalid_type", bpath, "expected a ConvexBrush"))
+                continue
+            if brush.brush_id in seen_brush_ids:
+                issues.append(ValidationIssue("duplicate_id", f"{bpath}.brush_id", f"duplicate brush_id {brush.brush_id!r}"))
+            else:
+                seen_brush_ids.add(brush.brush_id)
+    if not isinstance(state.brush_entities, Sequence) or isinstance(state.brush_entities, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "brush_entities", "expected a sequence of BrushEntityRecord"))
+    else:
+        seen_be_ids: set[str] = set()
+        for idx, rec in enumerate(state.brush_entities):
+            epath = f"brush_entities[{idx}]"
+            if not isinstance(rec, BrushEntityRecord):
+                issues.append(ValidationIssue("invalid_type", epath, "expected a BrushEntityRecord"))
+                continue
+            if rec.brush_entity_id in seen_be_ids:
+                issues.append(
+                    ValidationIssue("duplicate_id", f"{epath}.brush_entity_id", f"duplicate brush_entity_id {rec.brush_entity_id!r}")
+                )
+            else:
+                seen_be_ids.add(rec.brush_entity_id)
+    added_ents = getattr(state, "added_entities", ())
+    if not isinstance(added_ents, Sequence) or isinstance(added_ents, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "added_entities", "expected a sequence of AddedEntity"))
+    elif added_ents:
+        from .scene.overlay_types import AddedEntity
+
+        seen_ae_ids: set[str] = set()
+        for idx, ent in enumerate(added_ents):
+            apath = f"added_entities[{idx}]"
+            if not isinstance(ent, AddedEntity):
+                issues.append(ValidationIssue("invalid_type", apath, "expected an AddedEntity"))
+                continue
+            if ent.entity_id in seen_ae_ids:
+                issues.append(
+                    ValidationIssue("duplicate_id", f"{apath}.entity_id", f"duplicate entity_id {ent.entity_id!r}")
+                )
+            else:
+                seen_ae_ids.add(ent.entity_id)
     used_ids = set(resource_ids)
     _validate_routes(
         state.routes,
@@ -908,6 +990,10 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
     else:
         if not isinstance(settings.style, TerrainStyle):
             issues.append(ValidationIssue("invalid_enum", "terrain_settings.style", "unsupported terrain style"))
+        if not isinstance(settings.geology_profile, str) or not settings.geology_profile.strip():
+            issues.append(
+                ValidationIssue("invalid_geology_profile", "terrain_settings.geology_profile", "must be a non-empty string")
+            )
         if not _is_finite_number(settings.terrain_height_hu) or settings.terrain_height_hu < 0:
             issues.append(ValidationIssue("invalid_height", "terrain_settings.terrain_height_hu", "must be a finite number >= 0"))
         if not isinstance(settings.wall_shape, WallShape):
@@ -1214,6 +1300,8 @@ def _validate_textures(textures: object, issues: list[ValidationIssue]) -> None:
             ("altitude_blend_strength", ALTITUDE_BLEND_RANGE),
             ("route_base_wear", ROUTE_BASE_WEAR_RANGE),
             ("track_width_scale", TRACK_WIDTH_SCALE_RANGE),
+            ("concavity_snow_strength", CONCAVITY_SNOW_RANGE),
+            ("wind_lee_snow_strength", WIND_LEE_SNOW_RANGE),
         ):
             val = getattr(look, attr)
             if not _is_finite_number(val) or not (bounds[0] <= float(val) <= bounds[1]):

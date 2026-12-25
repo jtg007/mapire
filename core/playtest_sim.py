@@ -20,12 +20,14 @@ from typing import Callable, Sequence
 import numpy as np
 
 from .block_zones import ClipBox, resolve_clip_boxes_xy
+from .mprefab_geometry import PlaytestSolidObb, resolve_rotated_obbs_xy
 from .playtest_vehicle_physics import (
     VehicleGroundProbe as _VehicleGroundProbe,
     _forward_xy,
     _normalize_angle,
     _right_xy,
     probe_vehicle_ground as _probe_vehicle_ground,
+    resolve_surface_walls_xy as _resolve_surface_walls_xy,
     step_vehicle_vphysics as _step_tank,
 )
 from .playtest_vehicles import (
@@ -195,8 +197,16 @@ class PlaytestWorld:
         normal_step_hu: float = 48.0,
         structure_collision: StructureCollisionIndex | None = None,
         clip_boxes: Sequence[ClipBox] = (),
+        player_clip_boxes: Sequence[ClipBox] = (),
+        solid_obbs: Sequence[PlaytestSolidObb] = (),
+        brush_bvh: object | None = None,
+        solid_brushes: Sequence[object] = (),
+        sample_z_ref: Callable[[float, float, float | None], float] | None = None,
+        surface_raycast: Callable[[tuple[float, float, float], tuple[float, float, float], float], object] | None = None,
     ) -> None:
         self._sample_z = sample_z
+        self._sample_z_ref = sample_z_ref
+        self._surface_raycast = surface_raycast
         min_x, max_x, min_y, max_y = bounds_xy
         self.min_x = float(min_x)
         self.max_x = float(max_x)
@@ -215,6 +225,19 @@ class PlaytestWorld:
             (float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4]), float(b[5]))
             for b in clip_boxes
         )
+        self.player_clip_boxes: tuple[ClipBox, ...] = tuple(
+            (float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4]), float(b[5]))
+            for b in player_clip_boxes
+        )
+        self.brush_bvh = brush_bvh
+        self.solid_brushes: tuple[object, ...] = tuple(solid_brushes)
+        self.solid_obbs: tuple[PlaytestSolidObb, ...] = tuple(
+            (
+                float(o[0]), float(o[1]), float(o[2]), float(o[3]),
+                float(o[4]), float(o[5]), float(o[6]), float(o[7]),
+            )
+            for o in solid_obbs
+        )
 
     @classmethod
     def from_heightfield(
@@ -226,6 +249,11 @@ class PlaytestWorld:
         border_margin_hu: float = DEFAULT_BORDER_MARGIN_HU,
         structures: Sequence = (),
         clip_boxes: Sequence[ClipBox] = (),
+        player_clip_boxes: Sequence[ClipBox] = (),
+        solid_obbs: Sequence[PlaytestSolidObb] = (),
+        brush_bvh: object | None = None,
+        solid_brushes: Sequence[object] = (),
+        surface_raycast: Callable[[tuple[float, float, float], tuple[float, float, float], float], object] | None = None,
     ) -> "PlaytestWorld":
         half_w = float(field.world_width_hu) * 0.5
         half_h = float(field.world_height_hu) * 0.5
@@ -256,14 +284,24 @@ class PlaytestWorld:
             normal_step_hu=step,
             structure_collision=struct_col,
             clip_boxes=clip_boxes,
+            player_clip_boxes=player_clip_boxes,
+            solid_obbs=solid_obbs,
+            brush_bvh=brush_bvh,
+            solid_brushes=solid_brushes,
+            surface_raycast=surface_raycast,
         )
 
     def sample_z(self, x: float, y: float, *, ref_z: float | None = None) -> float:
         cx = max(self.min_x, min(self.max_x, float(x)))
         cy = max(self.min_y, min(self.max_y, float(y)))
-        tz = float(self._sample_z(cx, cy))
+        tz = float(self._sample_z_ref(cx, cy, ref_z)) if self._sample_z_ref is not None else float(self._sample_z(cx, cy))
         if self.structure_collision is not None and not self.structure_collision.empty:
             tz, _on_struct = self.structure_collision.sample_surface_z(cx, cy, tz, ref_z=ref_z)
+        if self.brush_bvh is not None:
+            bhit = self.brush_bvh.sample_ground(cx, cy, ref_z=ref_z)  # type: ignore[attr-defined]
+            if bhit is not None and float(bhit.z) > tz:
+                if ref_z is None or float(bhit.z) <= float(ref_z) + 128.0:
+                    tz = float(bhit.z)
         return tz
 
     def sample_ground(self, x: float, y: float, *, ref_z: float | None = None) -> GroundSample:
@@ -308,6 +346,8 @@ class PlaytestWorld:
         *,
         z: float | None = None,
         agent_height_hu: float = 72.0,
+        is_infantry: bool = False,
+        prev_xy: tuple[float, float] | None = None,
     ) -> tuple[float, float]:
         px, py = float(x), float(y)
         ar = max(0.0, float(agent_radius_hu))
@@ -338,6 +378,38 @@ class PlaytestWorld:
         if self.clip_boxes:
             ref_z = float(z) if z is not None else self.sample_z(px, py)
             px, py = resolve_clip_boxes_xy(px, py, ref_z, ar, agent_height_hu, self.clip_boxes)
+        if is_infantry and self.player_clip_boxes:
+            ref_z = float(z) if z is not None else self.sample_z(px, py)
+            px, py = resolve_clip_boxes_xy(px, py, ref_z, ar, agent_height_hu, self.player_clip_boxes)
+        if self.solid_obbs:
+            ref_z = float(z) if z is not None else self.sample_z(px, py)
+            px, py = resolve_rotated_obbs_xy(px, py, ref_z, ar, agent_height_hu, self.solid_obbs)
+        if self._surface_raycast is not None and prev_xy is not None:
+            ref_z = float(z) if z is not None else self.sample_z(prev_xy[0], prev_xy[1])
+            px, py = _resolve_surface_walls_xy(
+                self._surface_raycast,
+                prev_xy[0],
+                prev_xy[1],
+                px,
+                py,
+                ar,
+                z=ref_z,
+                agent_height_hu=agent_height_hu,
+                step_height_hu=18.0 if is_infantry else 36.0,
+            )
+        if self.solid_brushes:
+            from .convex_brush_csg_safe import resolve_convex_brushes_obstacles_xy
+
+            ref_z = float(z) if z is not None else self.sample_z(px, py)
+            px, py = resolve_convex_brushes_obstacles_xy(
+                self.solid_brushes,  # type: ignore[arg-type]
+                px,
+                py,
+                ar,
+                z=ref_z,
+                agent_height_hu=agent_height_hu,
+                step_height_hu=18.0 if is_infantry else 36.0,
+            )
         return px, py
 
 
@@ -491,7 +563,7 @@ def _step_walk(state: PlaytestState, world: PlaytestWorld, inp: PlaytestInput, d
     vy = wish_y * target_speed
     vz = state.vz
 
-    ground_now = world.sample_ground(state.x, state.y)
+    ground_now = world.sample_ground(state.x, state.y, ref_z=state.z)
     # Steep slope sliding when grounded on >45 deg rock faces
     sliding = state.grounded and not state.submerged and ground_now.slope_deg > INFANTRY_MAX_SLOPE_DEG
     if sliding:
@@ -510,7 +582,7 @@ def _step_walk(state: PlaytestState, world: PlaytestWorld, inp: PlaytestInput, d
     cand_x = state.x + vx * dt
     cand_y = state.y + vy * dt
     cand_x, cand_y = world.resolve_obstacles_xy(
-        cand_x, cand_y, INFANTRY_RADIUS_HU, z=state.z, agent_height_hu=72.0
+        cand_x, cand_y, INFANTRY_RADIUS_HU, z=state.z, agent_height_hu=72.0, is_infantry=True, prev_xy=(state.x, state.y)
     )
     cand_x, cand_y, hit_border = world.clamp_world_xy(cand_x, cand_y, INFANTRY_RADIUS_HU)
     ground_next = world.sample_ground(cand_x, cand_y, ref_z=state.z)

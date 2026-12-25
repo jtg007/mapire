@@ -15,14 +15,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 import math
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING, Mapping, Sequence
 
 from ..mprefab import (
     MprefabDefinition,
     VmfMprefabInstance,
     extract_vmf_mprefabs,
     next_vmf_mprefab_id,
+    quantize_mprefab_scale,
     resolve_mprefab_counterpart_asset_id,
+    scale_bounds_hu,
     upsert_vmf_mprefab,
 )
 from ..terrain.prefab_pocket import PrefabPocketSpec
@@ -46,6 +48,7 @@ def place_vmf_mprefab_in_overlay(
     *,
     yaw_degrees: float = 0.0,
     z_offset_hu: float = 0.0,
+    scale: float = 1.0,
     ground_snap: bool = True,
     mirror_axis: VmfMirrorAxis | None = None,
     definitions_by_id: Mapping[str, MprefabDefinition] | None = None,
@@ -61,11 +64,13 @@ def place_vmf_mprefab_in_overlay(
 
     doc = backend.overlay
     yaw = float(yaw_degrees) % 360.0
+    q_scale = quantize_mprefab_scale(scale)
     primary = VmfMprefabInstance.from_definition(
         next_vmf_mprefab_id(doc),
         definition,
         origin,
         yaw_degrees=yaw,
+        scale=q_scale,
         skin=skin,
     )
     doc = upsert_vmf_mprefab(doc, primary)
@@ -91,6 +96,7 @@ def place_vmf_mprefab_in_overlay(
                     partner_def,
                     (mgx, mgy, mgz + float(z_offset_hu)),
                     yaw_degrees=mang[1],
+                    scale=q_scale,
                     skin=skin,
                 ),
                 angles=mang,
@@ -99,6 +105,27 @@ def place_vmf_mprefab_in_overlay(
             placed.append(partner)
 
     return doc, tuple(placed)
+
+
+def scale_vmf_mprefabs_in_overlay(
+    overlay: VmfOverlayDocument,
+    instance_ids: Sequence[str],
+    scale: float,
+) -> tuple[VmfOverlayDocument, tuple[VmfMprefabInstance, ...]]:
+    """Quantize and apply *scale* to one or more placed ``VmfMprefabInstance`` entries."""
+    wanted = {str(iid) for iid in instance_ids if iid}
+    if not wanted:
+        return overlay, ()
+    q_scale = quantize_mprefab_scale(scale)
+    doc = overlay
+    updated: list[VmfMprefabInstance] = []
+    for mp in extract_vmf_mprefabs(overlay):
+        if mp.instance_id not in wanted:
+            continue
+        nxt = replace(mp, scale=q_scale)
+        doc = upsert_vmf_mprefab(doc, nxt)
+        updated.append(nxt)
+    return doc, tuple(updated)
 
 
 def rotate_vmf_mprefab_in_overlay(
@@ -163,11 +190,11 @@ def build_vmf_mprefab_pocket_spec(
     back_wall_run_hu: float | None = None,
 ) -> PrefabPocketSpec:
     """Construct a deterministic :class:`PrefabPocketSpec` anchored to a placed VMF ``.mprefab``."""
-    bmin = instance.bounds_min_hu
-    bmax = instance.bounds_max_hu
-    margin = max(0.0, float(pad_margin_hu))
-    half_len = max(32.0, 0.5 * (float(bmax[0]) - float(bmin[0])) + margin)
-    half_wid = max(32.0, 0.5 * (float(bmax[1]) - float(bmin[1])) + margin)
+    sc = float(getattr(instance, "scale", 1.0))
+    bmin, bmax = scale_bounds_hu(instance.bounds_min_hu, instance.bounds_max_hu, sc)
+    margin = max(0.0, float(pad_margin_hu) * sc)
+    half_len = max(32.0 * min(1.0, sc), 0.5 * (float(bmax[0]) - float(bmin[0])) + margin)
+    half_wid = max(32.0 * min(1.0, sc), 0.5 * (float(bmax[1]) - float(bmin[1])) + margin)
     rad = math.radians(float(instance.angles[1]) % 360.0)
     c, s = math.cos(rad), math.sin(rad)
     lcx = 0.5 * (float(bmin[0]) + float(bmax[0]))
@@ -176,9 +203,9 @@ def build_vmf_mprefab_pocket_spec(
     cy = float(instance.origin[1]) + lcx * s + lcy * c
     floor_z = float(instance.origin[2]) + min(0.0, float(bmin[2]))
     span = max(half_len, half_wid)
-    eff_skirt = max(160.0, float(skirt_hu)) if skirt_hu is not None else max(224.0, min(512.0, span * 0.95))
-    eff_front = max(eff_skirt, float(front_apron_hu)) if front_apron_hu is not None else max(eff_skirt * 1.15, 288.0)
-    eff_back = max(112.0, float(back_wall_run_hu)) if back_wall_run_hu is not None else max(128.0, eff_skirt * 0.72)
+    eff_skirt = max(128.0, float(skirt_hu)) if skirt_hu is not None else max(128.0, min(1024.0, span * 0.95))
+    eff_front = max(eff_skirt, float(front_apron_hu)) if front_apron_hu is not None else max(eff_skirt * 1.15, 224.0 * min(1.0, sc))
+    eff_back = max(96.0, float(back_wall_run_hu)) if back_wall_run_hu is not None else max(96.0, eff_skirt * 0.72)
     return PrefabPocketSpec(
         center_x=cx,
         center_y=cy,
@@ -216,4 +243,5 @@ __all__ = [
     "refresh_vmf_mprefabs_from_definition",
     "refresh_vmf_mprefabs_in_backend",
     "rotate_vmf_mprefab_in_overlay",
+    "scale_vmf_mprefabs_in_overlay",
 ]

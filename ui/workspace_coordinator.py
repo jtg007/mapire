@@ -26,9 +26,9 @@ from source.compiler import (
     LightingCompileService, VBSPCompileService,
 )
 from source.export_and_compile_service import (
-    CompilePreparationResult, ExecutedCompileJobResult, ExportAndCompileService, MinimapExportRequest,
-    MinimapExportResult, PreparedCompileJob, StarterVmfExportRequest, StarterVmfExportResult,
-    TerrainVmfExportRequest, TerrainVmfExportResult, format_compile_failure,
+    CompilePreparationResult, ExecutedCompileJobResult, ExportAndCompileService,
+    MinimapExportResult, PreparedCompileJob, StarterVmfExportResult,
+    TerrainVmfExportResult, format_compile_failure,
 )
 from source.minimap_overview import ClientDeployResult
 from source.qa_scenarios import QAScenarioDefinition
@@ -37,13 +37,16 @@ from source.vmf_scene_io_service import (
     VmfSidecarApplyResult, VmfSkyboxPatchServiceResult,
 )
 
+from core.chalk_annotations import ChalkAnnotationStore
 from .editor_session import ArtifactState, EditorMode, EditorSession
 from .project_controller import ProjectController, new_project_state
 from .scene_controller import SceneController
+from .session_chalk_sync import SessionChalkSync
 from .vmf_editing_service import VmfEditingService
 from .workspace_compile_service import (
     CompileOutcomeSummary,
     WorkspaceActionState,
+    WorkspaceCompileDelegateMixin,
     WorkspaceCompileService,
     WorkspaceSaveResult,
 )
@@ -52,7 +55,8 @@ from .workspace_io_types import (
     WorkspaceCloseVmfPlan,
     WorkspaceFileKind,
     WorkspaceOpenPlan,
-    classify_workspace_file,
+    build_workspace_close_vmf_plan,
+    build_workspace_open_plan,
     select_first_supported_workspace_file,
 )
 
@@ -60,7 +64,7 @@ if TYPE_CHECKING:
     from source.vmf_scene import VmfPreviewPackage
 
 
-class WorkspaceCoordinator:
+class WorkspaceCoordinator(WorkspaceCompileDelegateMixin):
     """Qt-widget-free coordinator over :class:`EditorSession` and the two ``source`` services."""
 
     def __init__(
@@ -126,8 +130,10 @@ class WorkspaceCoordinator:
             self._vmf_editing,
             flush_pending_map_config=self.flush_pending_map_config,
         )
+        self._chalk_sync = SessionChalkSync(self._session)
 
     def dispose(self) -> None:
+        self._chalk_sync.dispose()
         self._session.dispose()
 
     # ------------------------------------------------------------------ Core Properties
@@ -155,6 +161,14 @@ class WorkspaceCoordinator:
     @property
     def vmf_editing(self) -> VmfEditingService:
         return self._vmf_editing
+
+    @property
+    def chalk_annotations(self) -> ChalkAnnotationStore:
+        return self._chalk_sync.store
+
+    @property
+    def chalk_sync(self) -> SessionChalkSync:
+        return self._chalk_sync
 
     @property
     def mode(self) -> EditorMode:
@@ -282,60 +296,15 @@ class WorkspaceCoordinator:
 
     def plan_open_file(self, path: str | Path, *, check_exists: bool = True) -> WorkspaceOpenPlan:
         """Headless format detection, dirty-state check, and mode-switch routing for unified Open / Drop."""
-        target = Path(path)
-        kind = classify_workspace_file(target)
-        if self._session.compile_state.running:
-            return WorkspaceOpenPlan(
-                path=target,
-                kind=kind,
-                supported=False,
-                error_message="Cannot open a file while a map compile is running.",
-            )
-        if kind == "unsupported":
-            return WorkspaceOpenPlan(
-                path=target,
-                kind=kind,
-                supported=False,
-                error_message=f"Unsupported file type '{target.suffix or target.name}'. Expected .json, .vmf, or .bsp.",
-            )
-        if check_exists and not target.is_file():
-            return WorkspaceOpenPlan(
-                path=target,
-                kind=kind,
-                supported=False,
-                error_message=f"File does not exist: {target}",
-            )
-        if kind == "sidecar_json" and not self._session.is_vmf_overlay_mode:
-            return WorkspaceOpenPlan(
-                path=target,
-                kind=kind,
-                supported=False,
-                error_message="Overlay sidecars (*.mapire.json) require an open VMF scene — open the base .vmf first.",
-            )
-
-        in_vmf = self._session.is_vmf_overlay_mode
-        vmf_dirty = in_vmf and self._session.is_vmf_overlay_dirty
-        proc_dirty = self.project_controller.dirty
-        dirty_mode: str | None = None
-        if kind == "project_json":
-            if vmf_dirty:
-                dirty_mode = EditorMode.VMF_OVERLAY.value
-            elif proc_dirty:
-                dirty_mode = EditorMode.PROCEDURAL.value
-        elif kind in ("vmf_scene", "bsp_scene", "sidecar_json"):
-            if vmf_dirty:
-                dirty_mode = EditorMode.VMF_OVERLAY.value
-
-        requires_switch = (kind == "project_json" and in_vmf) or (
-            kind in ("vmf_scene", "bsp_scene") and not in_vmf
-        )
-        return WorkspaceOpenPlan(
-            path=target,
-            kind=kind,
-            supported=True,
-            requires_dirty_confirmation=dirty_mode is not None,
-            dirty_mode_value=dirty_mode,
-            requires_mode_switch=requires_switch,
+        return build_workspace_open_plan(
+            path,
+            compile_running=self._session.compile_state.running,
+            is_vmf_overlay_mode=self._session.is_vmf_overlay_mode,
+            is_vmf_overlay_dirty=self._session.is_vmf_overlay_dirty,
+            is_procedural_dirty=self.project_controller.dirty,
+            vmf_mode_value=EditorMode.VMF_OVERLAY.value,
+            procedural_mode_value=EditorMode.PROCEDURAL.value,
+            check_exists=check_exists,
         )
 
     def list_qa_scenarios(self) -> tuple[tuple[str, str], ...]:
@@ -350,20 +319,19 @@ class WorkspaceCoordinator:
     def open_vmf_scene(self, vmf_path: str | Path, **kwargs: Any) -> VmfSceneLoadResult:
         return self._vmf_editing.open_scene(vmf_path, **kwargs)
 
+    def create_blank_vmf_file(self, target_path: str | Path, **kwargs: Any):
+        return self._vmf_editing.create_blank_vmf_file(target_path, **kwargs)
+
+    def create_blank_vmf_scene(self, target_path: str | Path, **kwargs: Any) -> VmfSceneLoadResult:
+        return self._vmf_editing.create_blank_scene(target_path, **kwargs)
+
     def plan_close_vmf_scene(self) -> WorkspaceCloseVmfPlan:
         """Headless compile-busy and dirty-state plan for closing the active VMF overlay scene."""
-        if not self._session.is_vmf_overlay_mode:
-            return WorkspaceCloseVmfPlan(allowed=False)
-        if self._session.compile_state.running:
-            return WorkspaceCloseVmfPlan(
-                allowed=False,
-                error_message="Cannot close the VMF scene while a map compile is running.",
-            )
-        vmf_dirty = bool(self._session.is_vmf_overlay_dirty)
-        return WorkspaceCloseVmfPlan(
-            allowed=True,
-            requires_dirty_confirmation=vmf_dirty,
-            dirty_mode_value=EditorMode.VMF_OVERLAY.value if vmf_dirty else None,
+        return build_workspace_close_vmf_plan(
+            is_vmf_overlay_mode=self._session.is_vmf_overlay_mode,
+            compile_running=self._session.compile_state.running,
+            is_vmf_overlay_dirty=self._session.is_vmf_overlay_dirty,
+            vmf_mode_value=EditorMode.VMF_OVERLAY.value,
         )
 
     def close_vmf_scene(self) -> None:
@@ -450,162 +418,17 @@ class WorkspaceCoordinator:
 
     # ------------------------------------------------------------------ Exports & Skybox Patching
 
-    def _require_fresh_procedural_terrain(self):
-        if self._session.is_vmf_overlay_mode:
-            raise ValueError("Procedural exports are unavailable while a VMF overlay scene is active.")
-        if self.project_controller.terrain_generation_pending:
-            raise ValueError("Terrain settings changed — generate again before exporting.")
-        terrain = self.project_controller.terrain_result
-        if terrain is None:
-            raise ValueError("No terrain generated.")
-        self.project_controller.flush_pending_terrain_views()
-        return terrain
-
-    def export_terrain_vmf(
-        self, output_path: str | Path, *, catalog: object | None = None, overwrite: bool = True
-    ) -> TerrainVmfExportResult:
-        terrain = self._require_fresh_procedural_terrain()
-        res = self._export_svc.export_terrain_vmf(
-            TerrainVmfExportRequest(
-                state=self.project_controller.state, terrain=terrain, output_path=Path(output_path),
-                game_dir=self._session.game_dir, catalog=catalog, overwrite=overwrite,
-            )
-        )
-        self._session.bind_terrain_vmf_export(res.document, res.output_path, vis_status_text=res.vis_status_text)
-        return res
-
-    def export_starter_vmf(
-        self, output_path: str | Path, *, catalog: object | None = None, overwrite: bool = True
-    ) -> StarterVmfExportResult:
-        terrain = self._require_fresh_procedural_terrain()
-        self.flush_pending_map_config()
-        res = self._export_svc.export_starter_vmf(
-            StarterVmfExportRequest(
-                state=self.project_controller.state, terrain=terrain, output_path=Path(output_path),
-                game_dir=self._session.game_dir, compile_profile=self._session.compile_profile,
-                catalog=catalog, appearance_rgb=self._session.cached_appearance_rgb_for(terrain), overwrite=overwrite,
-            )
-        )
-        self._session.bind_starter_vmf_export(
-            res.document, res.output_path, deployed_minimap_path=res.overview_txt_path,
-            deployed_map_cfg_path=res.deployed_map_cfg_path, vis_status_text=res.vis_status_text,
-            cubemap_status_text=res.cubemap_status_text,
-        )
-        return res
-
-    def export_minimap(
-        self,
-        output_path: str | Path,
-        *,
-        include_overlays: bool = True,
-        rendered_rgb_override: np.ndarray | None = None,
-        size_px: int | None = None,
-    ) -> MinimapExportResult:
-        terrain = self._require_fresh_procedural_terrain()
-        res = self._export_svc.export_minimap(
-            MinimapExportRequest(
-                state=self.project_controller.state, terrain=terrain, output_path=Path(output_path),
-                game_dir=self._session.game_dir, appearance_rgb=self._session.cached_appearance_rgb_for(terrain),
-                rendered_rgb_override=rendered_rgb_override, include_overlays=include_overlays, size_px=size_px,
-            )
-        )
-        self._session.bind_minimap_export(res.output_path)
-        return res
-
     def export_vmf_scene(self, output_path: str | Path | None = None) -> VmfSceneExportResult:
         return self._vmf_editing.export_scene(output_path)
 
     def patch_vmf_skybox(self, vmf_path: str | Path, **kwargs: Any) -> VmfSkyboxPatchServiceResult:
         return self._vmf_editing.patch_skybox(vmf_path, **kwargs)
 
-    # ------------------------------------------------------------------ Compile Preparation, Execution & Recording
-
-    def record_compile_preflight_unavailable(
-        self, compiler_path: str | Path, code: str, message: str,
-    ) -> ArtifactState:
-        return self._compile.record_compile_preflight_unavailable(compiler_path, code, message)
-
-    def prepare_compile(
-        self,
-        *,
-        starter: bool = False,
-        compiler_executable: str | Path,
-        game_dir: str | Path | None = None,
-        catalog: object | None = None,
-        staging_base_dir: str | Path | None = None,
-    ) -> CompilePreparationResult:
-        return self._compile.prepare_compile(
-            starter=starter,
-            compiler_executable=compiler_executable,
-            game_dir=game_dir,
-            catalog=catalog,
-            staging_base_dir=staging_base_dir,
-        )
-
-    def record_compile_started(self, job: PreparedCompileJob) -> ArtifactState:
-        return self._compile.record_compile_started(job)
-
-    def record_compile_outcome(
-        self,
-        result: CompileResult,
-        *,
-        deployed_bundle: ClientDeployResult | None = None,
-        deployed_map_cfg_path: Path | None = None,
-        fallback_cubemaps_added: tuple[str, ...] = (),
-    ) -> CompileOutcomeSummary:
-        return self._compile.record_compile_outcome(
-            result,
-            deployed_bundle=deployed_bundle,
-            deployed_map_cfg_path=deployed_map_cfg_path,
-            fallback_cubemaps_added=fallback_cubemaps_added,
-        )
-
-    def record_compile_worker_failure(self, message: str) -> ArtifactState:
-        return self._compile.record_compile_worker_failure(message)
-
-    def record_compile_finished(self) -> None:
-        self._compile.record_compile_finished()
-
-    def execute_compile_job(
-        self,
-        job: PreparedCompileJob,
-        *,
-        vbsp_service: VBSPCompileService | None = None,
-        lighting_service: LightingCompileService | None = None,
-        cancel_event: Event | None = None,
-        progress_callback: Callable[[int, str], None] | None = None,
-    ) -> tuple[ExecutedCompileJobResult, CompileOutcomeSummary]:
-        return self._compile.execute_compile_job(
-            job,
-            vbsp_service=vbsp_service,
-            lighting_service=lighting_service,
-            cancel_event=cancel_event,
-            progress_callback=progress_callback,
-        )
-
     @staticmethod
     def format_compile_failure(result: CompileResult) -> tuple[str, str]:
         return format_compile_failure(result)
 
-    # ------------------------------------------------------------------ Launch, Cubemaps & Action State
-
-    def current_empires_launch_plan(self) -> GameLaunchPlan | None:
-        return self._compile.current_empires_launch_plan()
-
-    def launch_map_in_empires(self, *, popen_fn: Callable[..., Any] | None = None) -> GameLaunchResult:
-        return self._compile.launch_map_in_empires(popen_fn=popen_fn)
-
-    def current_cubemap_build_plan(self) -> CubemapBuildPlan | None:
-        return self._compile.current_cubemap_build_plan()
-
-    def record_cubemap_build_started(self, map_name: str) -> ArtifactState:
-        return self._compile.record_cubemap_build_started(map_name)
-
-    def record_cubemap_build_completed(self, result: CubemapBuildResult) -> str:
-        return self._compile.record_cubemap_build_completed(result)
-
-    def record_cubemap_build_failed(self, message: str) -> ArtifactState:
-        return self._compile.record_cubemap_build_failed(message)
+    # ------------------------------------------------------------------ Analysis & Session Caches
 
     def cached_rush_timing(self) -> tuple[bool, RushTimingResult | None]:
         return self._session.cached_rush_timing()
@@ -618,21 +441,6 @@ class WorkspaceCoordinator:
 
     def scene_analysis(self) -> SceneAnalysisReport | None:
         return self._session.scene_analysis()
-
-    def action_state(
-        self,
-        *,
-        generation_running: bool = False,
-        cubemap_running: bool = False,
-        io_running: bool = False,
-        product_name: str = "Mapire",
-    ) -> WorkspaceActionState:
-        return self._compile.action_state(
-            generation_running=generation_running,
-            cubemap_running=cubemap_running,
-            io_running=io_running,
-            product_name=product_name,
-        )
 
 
 __all__ = [

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from core import HeightField
 from core.layout import (
@@ -21,6 +21,11 @@ from core.layout import (
 )
 from core.project_state import CURRENT_PROP_CATALOG_VERSION
 from core.props import PROP_KINDS, PropPlacement
+from core.stock_prop_scaling import (
+    is_identity_prop_scale,
+    normalize_canonical_prop_model_path,
+    quantize_stock_prop_scale,
+)
 
 from .vmf.document import VMFEntity
 from .vmf.ids import DeterministicIdAllocator
@@ -896,6 +901,7 @@ def resolve_prop_model_or_none(
     category_models: PropCategoryModels | None = None,
     allowed_spawn_models: AllowedSpawnModels | None = None,
     catalog_version: int = CURRENT_PROP_CATALOG_VERSION,
+    zone: str | None = None,
 ) -> PropModel | None:
     """Resolve :class:`PropModel`, returning ``None`` cleanly when ``allowed_spawn_models`` disables ``kind_id``.
 
@@ -933,6 +939,10 @@ def resolve_prop_model_or_none(
             true_cliffs = true_cliff_rock_models_for_ecology(ecology)
             by_slot, slot_modulus = _slotted_ring(true_cliffs, slot_limit=len(true_cliffs))
             return _resolve_from_slot_ring(by_slot, slot_modulus, int(variant))
+    if zone == "cliff_mask" and kind_id == "cliff_rock":
+        true_cliffs = true_cliff_rock_models_for_ecology(ecology)
+        by_slot, slot_modulus = _slotted_ring(true_cliffs, slot_limit=len(true_cliffs))
+        return _resolve_from_slot_ring(by_slot, slot_modulus, int(variant))
     if category_models is not None:
         raw_list = category_models.models_for_kind(kind_id)
         if raw_list:
@@ -1161,6 +1171,7 @@ def _safe_lighting_origin(
     gx: float,
     gy: float,
     kind_id: str,
+    scale: float = 1.0,
 ) -> tuple[float, float, float]:
     """Return a sunlit air-space ``info_lighting`` coordinate strictly outside terrain & prop hulls.
 
@@ -1177,12 +1188,15 @@ def _safe_lighting_origin(
     nx, ny = -gx * inv_n, -gy * inv_n
     # Push further outward along the downhill normal for large cliff/talus boulders so the sample
     # sits cleanly in open daylight outside both the displacement and the rock's own collision hull.
-    outward = 136.0 if kind_id == "cliff_rock" else (88.0 if kind_id == "rock_large" else (52.0 if kind_id == "rock_medium" else 28.0))
+    scale_mult = max(1.0, float(scale))
+    outward = (
+        136.0 if kind_id == "cliff_rock" else (88.0 if kind_id == "rock_large" else (52.0 if kind_id == "rock_medium" else 28.0))
+    ) * scale_mult
     lx = max(-half_w + 64.0, min(half_w - 64.0, x + nx * outward))
     ly = max(-half_h + 64.0, min(half_h - 64.0, y + ny * outward))
     local_ground = field.sample_world(lx, ly)
-    min_lift = 72.0 if kind_id in ("cliff_rock", "rock_large") else 48.0
-    lz = max(local_ground + min_lift, ground + min_lift, prop_z + 96.0)
+    min_lift = (72.0 if kind_id in ("cliff_rock", "rock_large") else 48.0) * scale_mult
+    lz = max(local_ground + min_lift, ground + min_lift, prop_z + 96.0 * scale_mult)
     return lx, ly, lz
 
 
@@ -1304,6 +1318,7 @@ def build_prop_entities(
     catalog_version: int = CURRENT_PROP_CATALOG_VERSION,
     fog_end_hu: float | None = None,
     fog_max_density: float = 0.82,
+    scaled_prop_models: Mapping[tuple[str, float], str] | None = None,
 ) -> tuple[VMFEntity, ...]:
     """Emit ``prop_static`` entities plus sunlit ``info_lighting`` anchors for sunken/embedded props."""
 
@@ -1344,6 +1359,7 @@ def build_prop_entities(
                 category_models=category_models,
                 allowed_spawn_models=eff_allowed,
                 catalog_version=catalog_version,
+                zone=placement.zone,
             )
         if entry is None:
             continue
@@ -1363,17 +1379,27 @@ def build_prop_entities(
             allowed_spawn_models=eff_allowed,
             catalog_version=catalog_version,
         )
+        prop_scale = float(getattr(placement, "scale", 1.0))
+        scaled_footprint = float(_FOOTPRINT.get(placement.kind_id, 100.0)) * prop_scale
         z, yaw, pitch, roll, _sink = compute_prop_grounding_transform(
             placement.kind_id,
             placement.variant,
             placement.yaw_degrees,
             placement.z_offset_hu,
-            entry.z_offset_hu,
+            float(entry.z_offset_hu) * prop_scale,
             ground,
             gx,
             gy,
             is_manual=(placement.zone == "manual"),
+            footprint_hu=scaled_footprint,
         )
+        export_model = entry.model
+        if scaled_prop_models and not is_identity_prop_scale(prop_scale):
+            canon_key = (
+                normalize_canonical_prop_model_path(entry.model),
+                quantize_stock_prop_scale(prop_scale),
+            )
+            export_model = scaled_prop_models.get(canon_key, entry.model)
         prop_id = ids.allocate()
         solid_mode = solid_for_prop_placement(
             entry.model,
@@ -1382,7 +1408,7 @@ def build_prop_entities(
             zone=placement.zone,
         )
         properties = [
-            ("model", entry.model),
+            ("model", export_model),
             ("origin", f"{format_float(placement.x)} {format_float(placement.y)} {format_float(z)}"),
             ("angles", f"{format_float(pitch)} {format_float(yaw)} {format_float(roll)}"),
             ("skin", str(int(entry.skin))),
@@ -1399,7 +1425,7 @@ def build_prop_entities(
             light_id = ids.allocate()
             light_name = f"tg_plight_{prop_id}"
             lx, ly, lz = _safe_lighting_origin(
-                field, placement.x, placement.y, ground, z, gx, gy, placement.kind_id
+                field, placement.x, placement.y, ground, z, gx, gy, placement.kind_id, scale=prop_scale
             )
             properties.append(("lightingorigin", light_name))
             entities.append(

@@ -39,6 +39,7 @@ class SymmetryFixOptions:
     include_walkability_overrides: bool = True
     include_map_zones: bool = True
     include_mprefabs: bool = True
+    include_convex_brushes: bool = True
     snap_axis_tolerance_hu: float | None = None
     pair_tolerance_hu: float | None = None
 
@@ -76,6 +77,10 @@ class SymmetryMeasurement:
     max_mprefab_yaw_error_deg: float = 0.0
     unmatched_mprefabs: int = 0
     mprefab_counterpart_mismatches: int = 0
+    max_convex_brush_error_hu: float = 0.0
+    unmatched_convex_brushes: int = 0
+    max_added_entity_error_hu: float = 0.0
+    unmatched_added_entities: int = 0
 
     @property
     def max_position_error_hu(self) -> float:
@@ -90,6 +95,8 @@ class SymmetryMeasurement:
             self.max_structure_error_hu,
             self.max_map_zone_error_hu,
             self.max_mprefab_error_hu,
+            self.max_convex_brush_error_hu,
+            self.max_added_entity_error_hu,
         ]
         if self.base_error_hu is not None:
             values.append(self.base_error_hu)
@@ -109,6 +116,8 @@ class SymmetryMeasurement:
             + self.unmatched_structures
             + self.unmatched_map_zones
             + self.unmatched_mprefabs
+            + self.unmatched_convex_brushes
+            + self.unmatched_added_entities
         )
 
     @property
@@ -161,6 +170,9 @@ class SymmetryFixReport:
     mprefabs_balanced: int = 0
     mprefabs_snapped_axis: int = 0
     mprefabs_mirrored: int = 0
+    convex_brushes_balanced: int = 0
+    convex_brushes_snapped_axis: int = 0
+    convex_brushes_mirrored: int = 0
     max_shift_hu: float = 0.0
     warnings: tuple[str, ...] = ()
 

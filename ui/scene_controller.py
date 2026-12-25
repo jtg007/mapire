@@ -32,6 +32,7 @@ from core.scene import (
     reset_object_kv,
     reset_world_overrides,
 )
+from core.scene.overlay_history import checkpoint_sidecar_path, validate_checkpoint_label
 from core.terrain.results import TerrainResult
 from source.vmf_scene_io_service import (
     VmfSceneExportResult,
@@ -68,6 +69,7 @@ class SceneController(SceneControllerVmfOpsMixin):
         self._selected_refs: tuple[VmfSelectionRef, ...] = ()
         self._entity_catalog: EntityMetadataCatalog = default_entity_metadata_catalog()
         self._sidecar_path: Path | None = None
+        self._last_saved_revision: int | None = None
         self._last_export_report = None
         self._active_leak_pointfile: VmfLeakPointfile | None = None
         self._last_reground_result: VmfRegroundResult = VmfRegroundResult()
@@ -151,6 +153,18 @@ class SceneController(SceneControllerVmfOpsMixin):
     @property
     def sidecar_path(self) -> Path | None:
         return self._sidecar_path
+
+    @property
+    def scene_revision(self) -> int:
+        """Monotonic integer revision of the active VMF overlay or procedural project."""
+        if self._vmf_backend is not None:
+            return int(self._vmf_backend.objects.overlay_revision)
+        return int(self._project_controller.state_revision)
+
+    @property
+    def last_saved_revision(self) -> int | None:
+        """Scene revision recorded at the most recent sidecar save/load (``None`` if never saved)."""
+        return self._last_saved_revision
 
     @property
     def last_export_report(self):
@@ -263,6 +277,9 @@ class SceneController(SceneControllerVmfOpsMixin):
         self._last_export_report = None
         self._active_leak_pointfile = None
         self._sidecar_path = loaded.sidecar_path
+        self._last_saved_revision = (
+            int(loaded.backend.objects.overlay_revision) if loaded.sidecar_path is not None else None
+        )
         self._notify()
         return loaded
 
@@ -331,6 +348,7 @@ class SceneController(SceneControllerVmfOpsMixin):
         self._last_reground_result = VmfRegroundResult()
         self._entity_catalog = default_entity_metadata_catalog()
         self._sidecar_path = None
+        self._last_saved_revision = None
         self._last_export_report = None
         self._active_leak_pointfile = None
         self._notify()
@@ -681,14 +699,49 @@ class SceneController(SceneControllerVmfOpsMixin):
         )
         self._sidecar_path = res.saved_path
         self._vmf_backend.mark_sidecar_saved()
+        self._last_saved_revision = int(self._vmf_backend.objects.overlay_revision)
         self._notify()
         return res.saved_path
+
+    def save_checkpoint(
+        self,
+        *,
+        path: str | Path | None = None,
+        checkpoint_label: str | None = None,
+    ) -> dict[str, object]:
+        """Atomically persist the active ``.mapire.json`` overlay plus optional named snapshot."""
+        if self._vmf_backend is None:
+            raise ValueError("No VMF scene is currently open")
+        clean_label = validate_checkpoint_label(checkpoint_label) if checkpoint_label else None
+        main_saved = self.save_sidecar(path)
+        checkpoint_saved: Path | None = None
+        if clean_label is not None:
+            snap_target = checkpoint_sidecar_path(main_saved, clean_label)
+            snap_res = self._vmf_io_service.save_sidecar(
+                VmfSidecarSaveRequest(
+                    overlay=self._vmf_backend.overlay,
+                    source_vmf_path=Path(self._vmf_backend.base_data.source_vmf_path),
+                    target_path=snap_target,
+                )
+            )
+            checkpoint_saved = snap_res.saved_path
+        return {
+            "ok": True,
+            "workflow": "vmf_overlay",
+            "overlay_path": str(main_saved),
+            "checkpoint_path": str(checkpoint_saved) if checkpoint_saved is not None else None,
+            "checkpoint_label": clean_label,
+            "scene_revision": self.scene_revision,
+            "last_saved_revision": self._last_saved_revision,
+            "has_unsaved_changes": bool(self.is_overlay_dirty),
+        }
 
     def load_sidecar(self, path: str | Path) -> OverlayReconciliation:
         if self._vmf_backend is None:
             raise ValueError("No VMF scene is currently open")
         applied = self._vmf_io_service.apply_sidecar(self._vmf_backend, path, reset_history=True)
         self._sidecar_path = applied.sidecar_path
+        self._last_saved_revision = int(self._vmf_backend.objects.overlay_revision)
         self._selected_refs = ()
         self._notify_overlay_mutated()
         return applied.reconciliation

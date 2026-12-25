@@ -586,11 +586,13 @@ class GhostGizmoController3D:
         z_offset_hu: float,
         model_path: str | None,
         symmetry_mode: SymmetryMode,
+        scale: float = 1.0,
         tint_rgb: tuple[float, float, float] = _PROP_GHOST_RGB,
         line_thickness_hu: float = 7.0,
     ) -> ColoredMesh | None:
         """Populate active StudioMDL prop ghosts; return wireframe BBox only while mesh is unavailable."""
 
+        sc = max(0.25, float(scale))
         ctx = viewport._ghost_prefetcher.resolve_ghost_context(
             viewport.controller.draft_state,
             field,
@@ -609,9 +611,10 @@ class GhostGizmoController3D:
             z_offset_hu,
             field,
             symmetry_mode=symmetry_mode,
-            half_length_hu=hl,
-            half_width_hu=hw,
-            height_hu=h,
+            half_length_hu=hl * sc,
+            half_width_hu=hw * sc,
+            height_hu=h * sc,
+            scale=sc,
             skin=ctx.skin,
             tint_rgb=tint_rgb,
             grounding_fn=ctx.grounding_fn,

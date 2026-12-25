@@ -18,6 +18,7 @@ from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
 from .vmf_collision_ghost_3d import refresh_vmf_tool_options_preview_3d
 from .vmf_live_lights_3d import sync_vmf_live_lights_3d
+from . import vmf_mprefab_presenter_ops as _mp_ops
 from .workspace_coordinator import WorkspaceCoordinator
 
 if TYPE_CHECKING:
@@ -79,6 +80,14 @@ class VmfSelectionPresenter(QObject):
         p.create_center_zone_requested.connect(self.on_create_center_zone)
         p.zone_upserted.connect(self.on_zone_upserted)
         p.zone_delete_requested.connect(self.on_zone_deleted)
+        p.mprefab_scale_previewed.connect(self.on_mprefab_scale_previewed)
+        p.mprefab_scale_committed.connect(self.on_mprefab_scale_committed)
+        p.mprefab_scale_cancelled.connect(self.on_mprefab_scale_cancelled)
+        p.entity_prop_scale_previewed.connect(self.on_vmf_prop_scale_previewed)
+        p.entity_prop_scale_committed.connect(self.on_vmf_prop_scale_committed)
+        p.entity_prop_scale_cancelled.connect(self.on_vmf_prop_scale_cancelled)
+        p.mprefab_carve_pocket_requested.connect(lambda: self.on_carve_mprefab_cliff_pocket())
+        p.mprefab_delete_requested.connect(self.on_delete_active_selection)
 
         ed = self._map_editor
         ed.vmf_object_selected.connect(self.on_object_selected)
@@ -103,6 +112,9 @@ class VmfSelectionPresenter(QObject):
         ed.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
         self._connect_vmf_options_strip(ed.tool_options_bar.vmf_options_strip)
         self._inspector.scene_tab.catalog_combo.currentIndexChanged.connect(self._on_inspector_catalog_changed)
+        from .brush_entity_studio_ops import wire_brush_entity_card_signals
+
+        wire_brush_entity_card_signals(self._inspector.scene_tab.brush_entity_card, self._window)
         self.sync_catalog_to_strips()
 
     def connect_viewport_3d(self, vp: TerrainViewport3D) -> None:
@@ -141,6 +153,7 @@ class VmfSelectionPresenter(QObject):
         )
         strip.gizmo_mode_changed.connect(self._on_gizmo_mode_changed)
         strip.normal_snap_toggled.connect(self._on_normal_snap_toggled)
+        strip.mprefab_scale_changed.connect(self._on_vmf_strip_mprefab_scale_changed)
         strip.options_changed.connect(lambda _s=strip: self._on_vmf_strip_options_changed(_s))
 
     def _on_vmf_strip_options_changed(self, source_strip: object) -> None:
@@ -256,6 +269,20 @@ class VmfSelectionPresenter(QObject):
             self._inspector.scene_tab.procedural_zones_drawer.set_expanded(True, persist=False, emit=False)
         elif ref is not None and ref.kind == "entity":
             self._inspector.scene_tab.set_scene_view_mode("inspector")
+        elif ref is not None and ref.kind == "mprefab":
+            be = self._workspace.scene_controller.vmf_backend
+            if be is not None:
+                selected_ids = {r.item_id for r in self._workspace.vmf_editing.selection.active_selection_refs() if r.kind == "mprefab"}
+                selected_ids.add(ref.item_id)
+                mps = tuple(m for m in be.overlay.mprefab_instances() if m.instance_id in selected_ids)
+                if mps:
+                    self._inspector.scene_tab.mprefab_card.set_mprefabs(mps)
+                    self._inspector.scene_tab.set_context_mode("mprefab")
+                    self._inspector.scene_tab.set_scene_view_mode("inspector")
+        elif ref is not None and ref.kind == "convex_brush":
+            from .brush_entity_studio_ops import sync_brush_entity_inspector_for_window
+
+            sync_brush_entity_inspector_for_window(self._window)
 
     def on_vmf_ref_selected(self, kind: object, item_id: object) -> None:
         be = self._workspace.scene_controller.vmf_backend
@@ -657,8 +684,13 @@ class VmfSelectionPresenter(QObject):
                 radius_hu=strip.spray_radius_hu,
                 count=strip.spray_count,
                 z_offset_hu=strip.prop_z_offset_hu,
+                scale=strip.prop_scale,
             )
             if created_many:
+                be = self._workspace.scene_controller.vmf_backend
+                _mp_ops.prewarm_vmf_stock_prop_scales(
+                    self._window, created_many, source_vmf_path=be.base_data.source_vmf_path if be is not None else None
+                )
                 self._sync_views(True)
                 self._window.statusBar().showMessage(
                     f"Sprayed {len(created_many)}× {entry.label} cluster in 1 Undo step"
@@ -671,8 +703,13 @@ class VmfSelectionPresenter(QObject):
             z=z,
             yaw_deg=strip.prop_yaw_degrees,
             z_offset_hu=strip.prop_z_offset_hu,
+            scale=strip.prop_scale,
         )
         if created is not None:
+            be = self._workspace.scene_controller.vmf_backend
+            _mp_ops.prewarm_vmf_stock_prop_scales(
+                self._window, (created,), source_vmf_path=be.base_data.source_vmf_path if be is not None else None
+            )
             self._sync_views(True)
             where = "on 3D mesh" if z is not None else f"at ({created.origin[0]:.0f}, {created.origin[1]:.0f}, {created.origin[2]:.0f})"
             self._window.statusBar().showMessage(
@@ -807,103 +844,59 @@ class VmfSelectionPresenter(QObject):
     # ------------------------------------------------------------------ Blender .mprefab in VMF Mode
 
     def _mprefab_definitions_map(self) -> dict[str, object]:
-        state = self._workspace.project_controller.draft_state
-        return {d.asset_id: d for d in state.mprefab_definitions}
+        return _mp_ops.mprefab_definitions_map(self)
 
     def _prefetch_vmf_mprefabs_for_window(self) -> None:
-        prefetcher = getattr(self._window, "_mprefab_prefetcher", None)
-        be = self._workspace.scene_controller.vmf_backend
-        if prefetcher is None or be is None:
-            return
-        from .vmf_mprefab_bridge import prefetch_vmf_mprefabs
+        _mp_ops.prefetch_vmf_mprefabs_for_window(self)
 
-        vp = self._get_viewport_3d()
-        prefetch_vmf_mprefabs(
-            prefetcher,
-            be,
-            self._workspace.project_controller.draft_state.mprefab_definitions,
-            canvas=vp.canvas if vp is not None else None,
-        )
+    def _active_vmf_mprefab_placement_scale(self) -> float:
+        return _mp_ops.active_vmf_mprefab_placement_scale(self)
+
+    def _on_vmf_strip_mprefab_scale_changed(self, scale: float) -> None:
+        _mp_ops.on_vmf_strip_mprefab_scale_changed(self, scale)
+
+    def _prewarm_scaled_vmf_mprefabs(self, instances: object) -> None:
+        _mp_ops.prewarm_scaled_vmf_mprefabs(self, instances)
+
+    def _selected_vmf_mprefab_ids(self) -> tuple[str, ...]:
+        return _mp_ops.selected_vmf_mprefab_ids(self)
+
+    def on_mprefab_scale_previewed(self, scale: float) -> None:
+        _mp_ops.on_mprefab_scale_previewed(self, scale)
+
+    def on_mprefab_scale_committed(self, scale: float) -> None:
+        _mp_ops.on_mprefab_scale_committed(self, scale)
+
+    def on_mprefab_scale_cancelled(self) -> None:
+        _mp_ops.on_mprefab_scale_cancelled(self)
+
+    def on_vmf_prop_scale_previewed(self, scale: float) -> None:
+        _mp_ops.on_vmf_prop_scale_previewed(self, scale)
+
+    def on_vmf_prop_scale_committed(self, scale: float) -> None:
+        _mp_ops.on_vmf_prop_scale_committed(self, scale)
+
+    def on_vmf_prop_scale_cancelled(self) -> None:
+        _mp_ops.on_vmf_prop_scale_cancelled(self)
 
     def on_mprefab_place_2d(
         self, asset_id: str, x: float, y: float, yaw_deg: float, z_offset_hu: float
     ) -> None:
-        def_map = self._mprefab_definitions_map()
-        defn = def_map.get(asset_id)
-        if defn is None:
-            return
-        placed = self._workspace.vmf_editing.selection.place_mprefab(
-            defn,  # type: ignore[arg-type]
-            (float(x), float(y), 0.0),
-            yaw_degrees=float(yaw_deg),
-            z_offset_hu=float(z_offset_hu),
-            ground_snap=True,
-            definitions_by_id=def_map,  # type: ignore[arg-type]
-        )
-        if not placed:
-            return
-        self._sync_unified_ref_panels(VmfSelectionRef("mprefab", placed[0].instance_id))
-        self._prefetch_vmf_mprefabs_for_window()
-        self._sync_views(True)
-        extra = f" + {len(placed) - 1} mirrored" if len(placed) > 1 else ""
-        self._window.statusBar().showMessage(
-            f"Placed Blender .mprefab '{asset_id}'{extra} in VMF scene (Ctrl+Z to undo)."
-        )
+        _mp_ops.on_mprefab_place_2d(self, asset_id, x, y, yaw_deg, z_offset_hu)
 
     def on_mprefab_place_3d(
         self, asset_id: str, x: float, y: float, z: float, yaw_deg: float, z_offset_hu: float
     ) -> None:
-        def_map = self._mprefab_definitions_map()
-        defn = def_map.get(asset_id)
-        if defn is None:
-            return
-        placed = self._workspace.vmf_editing.selection.place_mprefab(
-            defn,  # type: ignore[arg-type]
-            (float(x), float(y), float(z)),
-            yaw_degrees=float(yaw_deg),
-            z_offset_hu=float(z_offset_hu),
-            ground_snap=False,
-            definitions_by_id=def_map,  # type: ignore[arg-type]
-        )
-        if not placed:
-            return
-        self._sync_unified_ref_panels(VmfSelectionRef("mprefab", placed[0].instance_id))
-        self._prefetch_vmf_mprefabs_for_window()
-        self._sync_views(True)
-        extra = f" + {len(placed) - 1} mirrored" if len(placed) > 1 else ""
-        self._window.statusBar().showMessage(
-            f"Placed Blender .mprefab '{asset_id}'{extra} on 3D mesh (Ctrl+Z to undo)."
-        )
+        _mp_ops.on_mprefab_place_3d(self, asset_id, x, y, z, yaw_deg, z_offset_hu)
 
     def on_mprefab_rotate(self, instance_id: str, delta_yaw_deg: float) -> None:
-        updated = self._workspace.vmf_editing.selection.rotate_mprefab(instance_id, delta_yaw_deg)
-        if updated is not None:
-            self._sync_views(True)
-            self._window.statusBar().showMessage(
-                f"Rotated VMF .mprefab '{updated.asset_id}' to {updated.angles[1]:.0f}° (Ctrl+Z to undo)."
-            )
+        _mp_ops.on_mprefab_rotate(self, instance_id, delta_yaw_deg)
 
     def on_mprefab_definition_reloaded(self, definition: object) -> None:
-        count = self._workspace.vmf_editing.selection.refresh_mprefabs_for_definition(definition)  # type: ignore[arg-type]
-        self._prefetch_vmf_mprefabs_for_window()
-        if count > 0:
-            self._sync_views(True)
-            self._window.statusBar().showMessage(
-                f"Hot-reloaded {count} placed VMF .mprefab instance{'s' if count != 1 else ''}."
-            )
+        _mp_ops.on_mprefab_definition_reloaded(self, definition)
 
     def on_carve_mprefab_cliff_pocket(self, instance_id: str | None = None) -> int:
-        updated_verts = self._workspace.vmf_editing.selection.carve_mprefab_cliff_pocket(instance_id)
-        if updated_verts > 0:
-            self._sync_views(True)
-            self._window.statusBar().showMessage(
-                f"Carved cliff pocket & flattened Z=0 pad on VMF displacements ({updated_verts} verts · Ctrl+Z to undo)."
-            )
-        else:
-            self._window.statusBar().showMessage(
-                "No VMF displacement vertices affected by cliff pocket (ensure .mprefab sits on VMF displacements)."
-            )
-        return updated_verts
+        return _mp_ops.on_carve_mprefab_cliff_pocket(self, instance_id)
 
 
 __all__ = ["VmfSelectionPresenter"]

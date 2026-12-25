@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as np
 
+from ..convex_brush_uv import is_clip_tool_material
 from ..mprefab import extract_vmf_mprefabs, upsert_vmf_mprefab
 from .transform_gizmo import GizmoHandle
 from .vmf_backend_ops import build_move_object_overlay
@@ -195,8 +196,15 @@ def describe_vmf_object(
         if mp is None:
             return None
         ox, oy, oz = float(mp.origin[0]), float(mp.origin[1]), float(mp.origin[2])
-        hx = max(24.0, 0.5 * (float(mp.bounds_max_hu[0]) - float(mp.bounds_min_hu[0])))
-        hy = max(24.0, 0.5 * (float(mp.bounds_max_hu[1]) - float(mp.bounds_min_hu[1])))
+        bmin = mp.scaled_bounds_min_hu
+        bmax = mp.scaled_bounds_max_hu
+        lcx = 0.5 * (float(bmin[0]) + float(bmax[0]))
+        lcy = 0.5 * (float(bmin[1]) + float(bmax[1]))
+        rad = math.radians(float(mp.angles[1]))
+        cx = ox + lcx * math.cos(rad) - lcy * math.sin(rad)
+        cy = oy + lcx * math.sin(rad) + lcy * math.cos(rad)
+        hx = max(24.0, 0.5 * (float(bmax[0]) - float(bmin[0])))
+        hy = max(24.0, 0.5 * (float(bmax[1]) - float(bmin[1])))
         r = max(hx, hy)
         return VmfObjectDescriptor(
             ref=ref,
@@ -204,8 +212,33 @@ def describe_vmf_object(
             origin=(ox, oy, oz),
             angles=(float(mp.angles[0]), float(mp.angles[1]), float(mp.angles[2])),
             classname="mprefab",
-            bounds_min=(ox - r, oy - r, oz + float(mp.bounds_min_hu[2])),
-            bounds_max=(ox + r, oy + r, oz + float(mp.bounds_max_hu[2])),
+            bounds_min=(cx - r, cy - r, oz + float(bmin[2])),
+            bounds_max=(cx + r, cy + r, oz + float(bmax[2])),
+            allowed_gizmo_handles=FULL_ROTATE_GIZMO_HANDLES,
+            can_rotate_3d=True,
+            can_rotate_yaw=True,
+            can_normal_snap=False,
+        )
+
+    if ref.kind == "convex_brush":
+        brush = next((b for b in ov.convex_brushes if b.brush_id == ref.item_id), None)
+        if brush is None:
+            return None
+        bent = ov.brush_entity_by_id(brush.brush_entity_id) if brush.brush_entity_id and hasattr(ov, "brush_entity_by_id") else None
+        eff_cls = bent.classname if bent is not None else brush.target_class
+        eff_lbl = (
+            f"{bent.targetname or bent.classname} ({brush.brush_id})"
+            if bent is not None
+            else f"Brush {brush.label or brush.target_class} ({brush.brush_id})"
+        )
+        return VmfObjectDescriptor(
+            ref=ref,
+            label=eff_lbl,
+            origin=brush.origin,
+            angles=(0.0, 0.0, 0.0),
+            classname=eff_cls,
+            bounds_min=brush.bounds_min,
+            bounds_max=brush.bounds_max,
             allowed_gizmo_handles=FULL_ROTATE_GIZMO_HANDLES,
             can_rotate_3d=True,
             can_rotate_yaw=True,
@@ -304,6 +337,8 @@ def iter_all_vmf_selection_refs(
         out.append(VmfSelectionRef("overlay_route", rt.route_id))
     for pz in ov.procedural_zones:
         out.append(VmfSelectionRef("procedural_zone", pz.zone_id))
+    for brush in ov.convex_brushes:
+        out.append(VmfSelectionRef("convex_brush", brush.brush_id))
     return tuple(out)
 
 
@@ -424,6 +459,7 @@ def translate_vmf_refs_in_overlay(
     vols_by_id = {v.volume_id: v for v in doc.block_volumes()}
     routes_by_id = {r.route_id: r for r in doc.routes}
     pzones_by_id = {z.zone_id: z for z in doc.procedural_zones}
+    brushes_by_id = {b.brush_id: b for b in doc.convex_brushes}
     moved_any = False
     seen: set["VmfSelectionRef"] = set()
 
@@ -496,6 +532,21 @@ def translate_vmf_refs_in_overlay(
                     replace(pz, polygon=tuple((p[0] + dx, p[1] + dy) for p in pz.polygon))
                 )
                 moved_any = True
+        elif ref.kind == "convex_brush":
+            brush = brushes_by_id.get(ref.item_id)
+            if brush is not None:
+                doc = doc.with_convex_brush(brush.translated(dx, dy, dz, texture_lock=True))
+                moved_any = True
+
+    moved_brush_ids = [ref.item_id for ref in refs if ref.kind == "convex_brush" and ref.item_id in brushes_by_id]
+    if moved_brush_ids and doc.brush_entities:
+        from ..brush_entities import translate_brush_entities_for_moved_brushes
+
+        nxt_bents = translate_brush_entities_for_moved_brushes(
+            moved_brush_ids, doc.convex_brushes, doc.brush_entities, dx, dy, dz
+        )
+        if nxt_bents != doc.brush_entities:
+            doc = replace(doc, brush_entities=nxt_bents)
 
     if not moved_any and not (record_history and backend.history.has_active_preview):
         return False
@@ -579,6 +630,45 @@ def apply_vmf_gizmo_transform_in_overlay(
         )
         doc = upsert_vmf_mprefab(ov, replace(mp, origin=new_orig, angles=new_ang))
         backend.apply_overlay(doc, record_history=record_history, preview_key=pkey)
+        return True
+    if ref.kind == "convex_brush":
+        brush = next((b for b in ov.convex_brushes if b.brush_id == ref.item_id), None)
+        if brush is None:
+            return False
+        updated_brush = brush
+        if angles is not None and (abs(float(angles[0])) > 1e-6 or abs(float(angles[1])) > 1e-6 or abs(float(angles[2])) > 1e-6):
+            updated_brush = updated_brush.rotated(angles, pivot=brush.origin, texture_lock=True)
+        if origin is not None:
+            cur_o = updated_brush.origin
+            updated_brush = updated_brush.translated(
+                float(origin[0]) - cur_o[0],
+                float(origin[1]) - cur_o[1],
+                float(origin[2]) - cur_o[2],
+                texture_lock=True,
+            )
+        elif abs(float(delta_xyz[0])) > 1e-9 or abs(float(delta_xyz[1])) > 1e-9 or abs(float(delta_xyz[2])) > 1e-9:
+            updated_brush = updated_brush.translated(
+                float(delta_xyz[0]), float(delta_xyz[1]), float(delta_xyz[2]), texture_lock=True
+            )
+        nxt_doc = ov.with_convex_brush(updated_brush)
+        move_delta = (
+            updated_brush.origin[0] - brush.origin[0],
+            updated_brush.origin[1] - brush.origin[1],
+            updated_brush.origin[2] - brush.origin[2],
+        )
+        if ov.brush_entities and any(abs(c) > 1e-9 for c in move_delta):
+            from ..brush_entities import translate_brush_entities_for_moved_brushes
+
+            nxt_bents = translate_brush_entities_for_moved_brushes(
+                (brush.brush_id,), ov.convex_brushes, ov.brush_entities, *move_delta
+            )
+            if nxt_bents != nxt_doc.brush_entities:
+                nxt_doc = replace(nxt_doc, brush_entities=nxt_bents)
+        backend.apply_overlay(
+            nxt_doc,
+            record_history=record_history,
+            preview_key=pkey,
+        )
         return True
     if origin is not None:
         desc = describe_vmf_object(backend, ref)
@@ -682,6 +772,7 @@ def resolve_vmf_refs_in_world_box_2d(
     *,
     include_props: bool = True,
     max_z: float | None = None,
+    hide_clip_volumes: bool = False,
 ) -> tuple["VmfSelectionRef", ...]:
     """Return ALL visible VMF selection refs (all 7 types) whose XY center falls inside ``[x0..x1, y0..y1]``."""
     from .vmf_query import vmf_objects_in_world_box
@@ -691,6 +782,15 @@ def resolve_vmf_refs_in_world_box_2d(
     min_y, max_y = min(float(y0), float(y1)), max(float(y0), float(y1))
     cut_z = float(max_z) if max_z is not None else None
     qh = getattr(backend, "quick_hide_state", None)
+    hidden_clip_brushes = (
+        frozenset(
+            br.brush_id
+            for br in backend.overlay.convex_brushes
+            if all(is_clip_tool_material(f.material) for f in br.faces)
+        )
+        if hide_clip_volumes
+        else frozenset()
+    )
 
     hits: list[VmfSelectionRef] = [
         VmfSelectionRef("entity", oid)
@@ -700,6 +800,8 @@ def resolve_vmf_refs_in_world_box_2d(
     ]
     for ref in iter_all_vmf_selection_refs(backend, include_entities=False):
         if qh is not None and qh.is_ref_hidden(ref):
+            continue
+        if ref.kind == "convex_brush" and ref.item_id in hidden_clip_brushes:
             continue
         desc = describe_vmf_object(backend, ref)
         if desc is None:

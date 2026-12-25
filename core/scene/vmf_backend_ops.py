@@ -7,6 +7,7 @@ both modules strictly below 1,000 lines with zero Qt, OpenGL, ``srctools``,
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any, Callable, Mapping, Sequence
 
@@ -39,6 +40,7 @@ from ..map_zones import (
 )
 from .interfaces import SceneAnchor, SceneAnchors, SceneObject
 from .overlay import AddedEntity, VmfOverlayDocument
+from .vmf_math import parse_vec3_opt
 
 
 def compute_analysis_anchors(
@@ -418,20 +420,52 @@ def build_set_object_kv_overlay(
     values: Mapping[str, str],
 ) -> VmfOverlayDocument | None:
     """Build updated overlay document for editing keyvalues on *cur*."""
+    new_origin: tuple[float, float, float] | None = None
+    new_angles: tuple[float, float, float] | None = None
+    non_transform_kvs: dict[str, str] = {}
+    for k, v in values.items():
+        kl = str(k).strip().lower()
+        if kl == "origin":
+            parsed = parse_vec3_opt(str(v))
+            if parsed is not None:
+                new_origin = parsed
+                continue
+        elif kl == "angles":
+            parsed = parse_vec3_opt(str(v))
+            if parsed is not None:
+                new_angles = parsed
+                continue
+        non_transform_kvs[str(k)] = str(v)
+
     if cur.hammer_id is not None:
-        return doc.with_entity_set_kv(cur.hammer_id, dict(values))
+        nxt = doc
+        if new_origin is not None or new_angles is not None:
+            nxt = nxt.with_entity_move(
+                cur.hammer_id,
+                origin=new_origin if new_origin is not None else cur.origin,
+                angles=new_angles if new_angles is not None else cur.angles,
+            )
+        if non_transform_kvs:
+            nxt = nxt.with_entity_set_kv(cur.hammer_id, non_transform_kvs)
+        return nxt
     existing = next((e for e in doc.added_entities if e.entity_id == cur.object_id), None)
     if existing is None:
         return None
     merged = existing.keyvalues_dict()
     new_model = existing.model
-    for k, v in values.items():
+    for k, v in non_transform_kvs.items():
         if str(k).lower() == "model":
             new_model = str(v)
         else:
             merged[str(k)] = str(v)
     return doc.with_added_entity(
-        replace(existing, model=new_model, keyvalues=tuple(sorted(merged.items())))
+        replace(
+            existing,
+            origin=new_origin if new_origin is not None else existing.origin,
+            angles=new_angles if new_angles is not None else existing.angles,
+            model=new_model,
+            keyvalues=tuple(sorted(merged.items())),
+        )
     )
 
 
@@ -515,7 +549,300 @@ def build_place_faction_commander_overlay(
     return doc.with_added_entity(ent), eid
 
 
+class VmfBackendWave3OpsMixin:
+    """Behavior-neutral Wave-3 displacement, route, commander, resource, and block-volume operations."""
+
+    def preview_displacement_brush(
+        self,
+        mode: str,
+        x: float,
+        y: float,
+        *,
+        radius_hu: float,
+        strength: float,
+        target_z: float | None = None,
+        falloff: str = "soft",
+    ) -> bool:
+        """Fast in-place displacement brush dab for 60 FPS live 3D sculpting (does not push undo)."""
+        if not self._disp_engine.has_displacements:
+            return False
+        changed = self._disp_engine.apply_brush(
+            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
+        )
+        if changed:
+            self._live_disp_revision += 1
+        return changed
+
+    def commit_displacement_preview(self, *, reground_objects: bool = True) -> bool:
+        """Commit live displacement edits (+ optional auto-reground) in one atomic Undo step."""
+        from .vmf_reground import commit_displacement_preview_with_reground
+
+        committed, _res = commit_displacement_preview_with_reground(self, reground_objects=reground_objects)
+        return committed
+
+    def cancel_displacement_preview(self) -> None:
+        """Discard uncommitted live displacement drag dabs and restore last committed deltas."""
+        self._disp_engine.load_overlay_deltas(self._applied_disp_deltas)
+        self._live_disp_revision += 1
+
+    def apply_displacement_stroke(
+        self,
+        mode: str,
+        points: tuple[tuple[float, float], ...],
+        *,
+        radius_hu: float,
+        strength: float,
+        target_z: float | None = None,
+        falloff: str = "soft",
+        reground_objects: bool = True,
+    ) -> bool:
+        """Apply a full displacement sculpt/alpha/ramp/cliff/roughen stroke as one atomic Undo step."""
+        if not self._disp_engine.has_displacements or not points:
+            return False
+        if not self._disp_engine.apply_stroke_points(
+            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
+        ):
+            return False
+        return self.commit_displacement_preview(reground_objects=reground_objects)
+
+    def clear_displacement_deltas(self) -> bool:
+        """Revert all non-destructive displacement sculpt/alpha deltas back to base VMF."""
+        if not self.overlay.displacement_deltas:
+            return False
+        self.apply_overlay(self.overlay.with_displacement_deltas(()), record_history=True)
+        return True
+
+    def apply_auto_slope_alpha(
+        self,
+        *,
+        slope_start_deg: float = 22.0,
+        slope_full_deg: float = 42.0,
+        min_z_hu: float | None = None,
+        max_z_hu: float | None = None,
+        invert: bool = False,
+    ) -> int:
+        """Compute displacement blend alpha from slope/altitude and commit as one atomic Undo step."""
+        if not self._disp_engine.has_displacements:
+            return 0
+        updated = self._disp_engine.apply_auto_slope_alpha(
+            slope_start_deg=slope_start_deg,
+            slope_full_deg=slope_full_deg,
+            min_z_hu=min_z_hu,
+            max_z_hu=max_z_hu,
+            invert=invert,
+        )
+        if updated > 0:
+            self.commit_displacement_preview()
+        return updated
+
+    def carve_cliff_pocket(self, spec: Any, *, record_history: bool = True) -> int:
+        """Carve a flat Z=0 pad + U-shaped cliff pocket into VMF displacements in 1 atomic Undo step."""
+        if not self._disp_engine.has_displacements:
+            return 0
+        updated = self._disp_engine.apply_cliff_pocket(spec)
+        if updated > 0:
+            deltas = self._disp_engine.to_overlay_deltas()
+            self.apply_overlay(self.overlay.with_displacement_deltas(deltas), record_history=record_history)
+        return updated
+
+    def add_overlay_route(
+        self,
+        points: tuple[tuple[float, float], ...],
+        *,
+        width_hu: float = 512.0,
+        add_decal: bool = True,
+        paint_blend_alpha: bool = True,
+        overlay_material: str = "",
+    ) -> VmfOverlayRoute:
+        """Record a non-destructive route polyline (optionally painting blend alpha) as one Undo step."""
+        new_doc, route = build_add_overlay_route(
+            self.overlay, self._disp_engine, points,
+            width_hu=width_hu, add_decal=add_decal,
+            paint_blend_alpha=paint_blend_alpha, overlay_material=overlay_material,
+        )
+        self.apply_overlay(new_doc, record_history=True)
+        return route
+
+    def place_faction_commander(self, faction: str, x: float, y: float, *, z: float | None = None) -> SceneObject:
+        """Move existing BE/NF commander or create one with safe Empires ground clearance."""
+        nxt, oid = build_place_faction_commander_overlay(
+            self.overlay, self._objects.active_objects(kind="commander"),
+            self._base_by_hammer_id, self._surface, faction, x, y, z=z,
+        )
+        self.apply_overlay(nxt, record_history=True)
+        obj = self._objects.get(oid)
+        assert obj is not None
+        return obj
+
+    def add_resource_node(
+        self, x: float, y: float, *, z: float | None = None, rate_per_second: float = 2.0,
+        prop_model: str = "models/props_wasteland/rockcliff01b.mdl",
+    ) -> tuple[SceneObject, SceneObject]:
+        """Add a linked ``emp_resource_point`` + ``emp_resource_point_prop`` pair as one Undo step."""
+        doc3, pt_id, prop_id = build_resource_node_overlay(
+            self.overlay, self._surface, x, y, z=z, rate_per_second=rate_per_second, prop_model=prop_model,
+        )
+        self.apply_overlay(doc3, record_history=True)
+        pt_obj = self._objects.get(pt_id)
+        prop_obj = self._objects.get(prop_id)
+        assert pt_obj is not None and prop_obj is not None
+        return pt_obj, prop_obj
+
+    def add_block_volume_box(
+        self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        *,
+        ref_z: float | None = None,
+        full_height: bool = False,
+        material: str = CLIP_MATERIAL_ALL,
+        height_hu: float | None = None,
+        label: str | None = None,
+        zone_kind: MapZoneKind | str | None = None,
+        team: str = "ALL",
+        damage: int = DEFAULT_HURT_DAMAGE,
+        nav_tags: str = "",
+        points_xy: Sequence[tuple[float, float]] = (),
+    ) -> VmfBlockVolume:
+        """Add one non-destructive zone volume (clip, Empires rule, or bot nav) in 1 Undo step."""
+        doc = self.overlay
+        vol = build_block_volume_box(
+            doc, self._surface, x0, y0, x1, y1,
+            ref_z=ref_z, full_height=full_height, material=material, height_hu=height_hu,
+            label=label, zone_kind=zone_kind, team=team, damage=damage, nav_tags=nav_tags, points_xy=points_xy,
+        )
+        self.apply_overlay(doc.with_block_volumes((vol,)), record_history=True)
+        return vol
+
+    def add_block_volume_polygon(
+        self, points_xy: Sequence[tuple[float, float]], *, ref_z: float | None = None, full_height: bool = False,
+        material: str = CLIP_MATERIAL_ALL, height_hu: float | None = None, label: str | None = None,
+        zone_kind: MapZoneKind | str | None = None, team: str = "ALL", damage: int = DEFAULT_HURT_DAMAGE, nav_tags: str = "",
+    ) -> VmfBlockVolume:
+        """Add one polygon-footprint non-destructive zone volume to the VMF overlay (1 Undo step)."""
+        if len(points_xy) < 3:
+            raise ValueError("Polygon zone requires at least 3 vertices")
+        xs, ys = [float(p[0]) for p in points_xy], [float(p[1]) for p in points_xy]
+        return self.add_block_volume_box(
+            min(xs), min(ys), max(xs), max(ys), ref_z=ref_z, full_height=full_height, material=material,
+            height_hu=height_hu, label=label, zone_kind=zone_kind, team=team, damage=damage, nav_tags=nav_tags, points_xy=points_xy,
+        )
+
+    def remove_block_volumes_at(
+        self, x: float, y: float, *, radius_hu: float = 0.0, z: float | None = None, max_z: float | None = None
+    ) -> int:
+        """Remove visible Mapire-created block volumes intersecting ``(x, y)`` (optionally filtered by ``z``/``max_z``)."""
+        hits = find_block_volume_ids_at(
+            self.overlay, x, y, radius_hu=radius_hu, z=z, max_z=max_z, quick_hide=self._quick_hide
+        )
+        if not hits:
+            return 0
+        self.apply_overlay(self.overlay.without_block_volumes(hits), record_history=True)
+        return len(hits)
+
+    def clear_block_volumes(self) -> int:
+        """Remove all Mapire-created block volumes in one Undo step."""
+        count = len(self.overlay.block_volumes())
+        if count == 0:
+            return 0
+        self.apply_overlay(self.overlay.without_all_block_volumes(), record_history=True)
+        return count
+
+    def thaw_base_solid(
+        self,
+        solid_id: int,
+        *,
+        allow_sealer_override: bool = False,
+        tie_to_classname: str | None = None,
+        record_history: bool = True,
+    ) -> Any:
+        """Non-destructively thaw a base VMF solid into an editable overlay brush (1 atomic Undo step)."""
+        from .vmf_world_brush_thaw import thaw_base_vmf_solid
+
+        res = thaw_base_vmf_solid(
+            self,
+            int(solid_id),
+            allow_sealer_override=allow_sealer_override,
+            tie_to_classname=tie_to_classname,
+        )
+        self.apply_overlay(res.doc, record_history=record_history)
+        return res
+
+    def reset_thawed_solid(
+        self,
+        *,
+        solid_id: int | None = None,
+        brush_id: str | None = None,
+        record_history: bool = True,
+    ) -> Any:
+        """Remove derived overlay brushes for a thawed solid and restore the base VMF solid (1 Undo step)."""
+        from .vmf_world_brush_thaw import reset_thawed_solid_to_base
+
+        res = reset_thawed_solid_to_base(self.overlay, solid_id=solid_id, brush_id=brush_id)
+        self.apply_overlay(res.doc, record_history=record_history)
+        return res
+
+    @contextmanager
+    def overlay_dry_run_scope(self, cand_doc: VmfOverlayDocument):
+        """Transactionally evaluate *cand_doc* and guarantee 100% zero-residue rollback."""
+        saved_objects = self._objects
+        saved_surface = self._surface
+        saved_disp_deltas = self._applied_disp_deltas
+        saved_face_mat = self._applied_face_mat_overrides
+        saved_brushes = self._applied_convex_brushes
+        saved_bents = self._applied_brush_entities
+        saved_mprefabs = self._applied_mprefabs
+        saved_replaced = self._applied_replaced_solid_ids
+        saved_replaced_sides = self._replaced_side_ids
+        saved_revs = (
+            self._live_disp_revision,
+            self._material_revision,
+            self._convex_brush_revision,
+            self._visgroup_revision,
+        )
+        saved_reconcil = self._reconciliation
+        saved_proc_objs = self._procedural_objects
+        saved_zone_cache = dict(self._zone_cache)
+        saved_quick_hide = self._quick_hide
+        dt = self._domain_tracker
+        saved_domain = (dt.last_doc, dt.last_mask, dt.revisions, dt.solid_vis_sig, dt.solid_visibility_revision)
+        saved_disp_dirty_all = bool(self._disp_engine._dirty_all_sides)
+        saved_disp_dirty_sides = set(self._disp_engine._dirty_side_ids)
+        self.apply_overlay(cand_doc, record_history=False, preview_key="mcp_batch_dry_run")
+        try:
+            yield self
+        finally:
+            self._history.cancel_preview()
+            if self._applied_disp_deltas != saved_disp_deltas:
+                self._disp_engine.load_overlay_deltas(saved_disp_deltas)
+            self._disp_engine._dirty_all_sides = saved_disp_dirty_all
+            self._disp_engine._dirty_side_ids = saved_disp_dirty_sides
+            self._objects = saved_objects
+            self._surface = saved_surface
+            self._applied_disp_deltas = saved_disp_deltas
+            self._applied_face_mat_overrides = saved_face_mat
+            self._applied_convex_brushes = saved_brushes
+            self._applied_brush_entities = saved_bents
+            self._applied_mprefabs = saved_mprefabs
+            self._applied_replaced_solid_ids = saved_replaced
+            self._replaced_side_ids = saved_replaced_sides
+            (
+                self._live_disp_revision,
+                self._material_revision,
+                self._convex_brush_revision,
+                self._visgroup_revision,
+            ) = saved_revs
+            self._reconciliation = saved_reconcil
+            self._procedural_objects = saved_proc_objs
+            self._zone_cache = saved_zone_cache
+            self._quick_hide = saved_quick_hide
+            (dt.last_doc, dt.last_mask, dt.revisions, dt.solid_vis_sig, dt.solid_visibility_revision) = saved_domain
+
+
 __all__ = [
+    "VmfBackendWave3OpsMixin",
     "build_add_overlay_route",
     "build_block_volume_box",
     "build_move_object_overlay",

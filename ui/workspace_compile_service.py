@@ -11,7 +11,10 @@ from pathlib import Path
 from threading import Event
 from typing import Any, Callable
 
+import numpy as np
+
 from source.compiler import (
+    CompileProfile,
     CompileResult,
     CubemapBuildPlan,
     CubemapBuildResult,
@@ -28,9 +31,15 @@ from source.export_and_compile_service import (
     EmpiresLaunchPlanRequest,
     ExecutedCompileJobResult,
     ExportAndCompileService,
+    MinimapExportRequest,
+    MinimapExportResult,
     PreparedCompileJob,
     StarterCompilePrepRequest,
+    StarterVmfExportRequest,
+    StarterVmfExportResult,
     TerrainCompilePrepRequest,
+    TerrainVmfExportRequest,
+    TerrainVmfExportResult,
     format_compile_failure,
 )
 from source.minimap_overview import ClientDeployResult
@@ -106,6 +115,98 @@ class WorkspaceCompileService:
         self._export_svc = export_service
         self._vmf_editing = vmf_editing
         self._flush_pending_map_config = flush_pending_map_config
+
+    def require_fresh_procedural_terrain(self):
+        if self._session.is_vmf_overlay_mode:
+            raise ValueError("Procedural exports are unavailable while a VMF overlay scene is active.")
+        ctrl = self._session.project_controller
+        if ctrl.terrain_generation_pending:
+            raise ValueError("Terrain settings changed — generate again before exporting.")
+        terrain = ctrl.terrain_result
+        if terrain is None:
+            raise ValueError("No terrain generated.")
+        ctrl.flush_pending_terrain_views()
+        return terrain
+
+    def export_terrain_vmf(
+        self,
+        output_path: str | Path,
+        *,
+        catalog: object | None = None,
+        overwrite: bool = True,
+    ) -> TerrainVmfExportResult:
+        terrain = self.require_fresh_procedural_terrain()
+        res = self._export_svc.export_terrain_vmf(
+            TerrainVmfExportRequest(
+                state=self._session.project_controller.state,
+                terrain=terrain,
+                output_path=Path(output_path),
+                game_dir=self._session.game_dir,
+                catalog=catalog,
+                overwrite=overwrite,
+            )
+        )
+        self._session.bind_terrain_vmf_export(res.document, res.output_path, vis_status_text=res.vis_status_text)
+        return res
+
+    def export_starter_vmf(
+        self,
+        output_path: str | Path,
+        *,
+        catalog: object | None = None,
+        overwrite: bool = True,
+        populate_structures: bool = True,
+        stage_game_assets: bool = True,
+    ) -> StarterVmfExportResult:
+        terrain = self.require_fresh_procedural_terrain()
+        self._flush_pending_map_config()
+        res = self._export_svc.export_starter_vmf(
+            StarterVmfExportRequest(
+                state=self._session.project_controller.state,
+                terrain=terrain,
+                output_path=Path(output_path),
+                game_dir=self._session.game_dir,
+                compile_profile=self._session.compile_profile,
+                catalog=catalog,
+                appearance_rgb=self._session.cached_appearance_rgb_for(terrain),
+                overwrite=overwrite,
+                populate_structures=bool(populate_structures),
+                stage_game_assets=bool(stage_game_assets),
+            )
+        )
+        self._session.bind_starter_vmf_export(
+            res.document,
+            res.output_path,
+            deployed_minimap_path=res.overview_txt_path,
+            deployed_map_cfg_path=res.deployed_map_cfg_path,
+            vis_status_text=res.vis_status_text,
+            cubemap_status_text=res.cubemap_status_text,
+        )
+        return res
+
+    def export_minimap(
+        self,
+        output_path: str | Path,
+        *,
+        include_overlays: bool = True,
+        rendered_rgb_override: np.ndarray | None = None,
+        size_px: int | None = None,
+    ) -> MinimapExportResult:
+        terrain = self.require_fresh_procedural_terrain()
+        res = self._export_svc.export_minimap(
+            MinimapExportRequest(
+                state=self._session.project_controller.state,
+                terrain=terrain,
+                output_path=Path(output_path),
+                game_dir=self._session.game_dir,
+                appearance_rgb=self._session.cached_appearance_rgb_for(terrain),
+                rendered_rgb_override=rendered_rgb_override,
+                include_overlays=include_overlays,
+                size_px=size_px,
+            )
+        )
+        self._session.bind_minimap_export(res.output_path)
+        return res
 
     def record_compile_preflight_unavailable(
         self,
@@ -380,6 +481,28 @@ class WorkspaceCompileService:
 
     def current_empires_launch_plan(self) -> GameLaunchPlan | None:
         ctrl = self._session.project_controller
+        if self._session.is_vmf_overlay_mode:
+            be = self._session.scene_controller.vmf_backend
+            if be is None:
+                return None
+            use_cordon = (
+                self._session.compile_profile is CompileProfile.FAST_REGION_CORDON
+                and be.overlay.cordon is not None
+                and be.overlay.cordon.enabled
+            )
+            vmf_map_name = f"{be.scene_name}{'_cordon' if use_cordon else '_mapire'}"
+            return self._export_svc.resolve_empires_launch_plan(
+                EmpiresLaunchPlanRequest(
+                    game_dir=self._session.game_dir,
+                    map_name=vmf_map_name,
+                    deployed_bsp_path=self._session.artifacts.deployed_bsp_path,
+                    starter_vmf_path=None,
+                    project_path=None,
+                    host_platform=self._session.host_platform,
+                    wine_executable=self._session.wine_executable,
+                    options=self._session.launch_options,
+                )
+            )
         return self._export_svc.resolve_empires_launch_plan(
             EmpiresLaunchPlanRequest(
                 game_dir=self._session.game_dir,
@@ -479,15 +602,16 @@ class WorkspaceCompileService:
 
         launch_plan = self.current_empires_launch_plan()
         launch_ok = (
-            proc_ok
+            (proc_ok or vmf_active)
             and not compile_running
             and not generation_running
+            and not io_running
             and launch_plan is not None
             and launch_plan.available
         )
         stale_note = (
             " (Project has uncompiled changes — recompile to test latest edits.)"
-            if (terrain_stale or self._session.is_procedural_dirty)
+            if (terrain_stale or self._session.is_dirty)
             else ""
         )
         launch_tip = (
@@ -502,9 +626,10 @@ class WorkspaceCompileService:
 
         cubemap_plan = self.current_cubemap_build_plan()
         cubemap_ok = (
-            proc_ok
+            (proc_ok or vmf_active)
             and not compile_running
             and not generation_running
+            and not io_running
             and not cubemap_running
             and cubemap_plan is not None
             and cubemap_plan.available
@@ -552,9 +677,152 @@ class WorkspaceCompileService:
         )
 
 
+class WorkspaceCompileDelegateMixin:
+    """Thin Qt-free forwarding mixin connecting ``WorkspaceCoordinator`` to ``self._compile``."""
+
+    _compile: WorkspaceCompileService
+
+    def _require_fresh_procedural_terrain(self):
+        return self._compile.require_fresh_procedural_terrain()
+
+    def export_terrain_vmf(
+        self, output_path: str | Path, *, catalog: object | None = None, overwrite: bool = True
+    ) -> TerrainVmfExportResult:
+        return self._compile.export_terrain_vmf(output_path, catalog=catalog, overwrite=overwrite)
+
+    def export_starter_vmf(
+        self,
+        output_path: str | Path,
+        *,
+        catalog: object | None = None,
+        overwrite: bool = True,
+        populate_structures: bool = True,
+        stage_game_assets: bool = True,
+    ) -> StarterVmfExportResult:
+        return self._compile.export_starter_vmf(
+            output_path,
+            catalog=catalog,
+            overwrite=overwrite,
+            populate_structures=populate_structures,
+            stage_game_assets=stage_game_assets,
+        )
+
+    def export_minimap(
+        self,
+        output_path: str | Path,
+        *,
+        include_overlays: bool = True,
+        rendered_rgb_override: np.ndarray | None = None,
+        size_px: int | None = None,
+    ) -> MinimapExportResult:
+        return self._compile.export_minimap(
+            output_path,
+            include_overlays=include_overlays,
+            rendered_rgb_override=rendered_rgb_override,
+            size_px=size_px,
+        )
+
+    def record_compile_preflight_unavailable(
+        self, compiler_path: str | Path, code: str, message: str,
+    ) -> ArtifactState:
+        return self._compile.record_compile_preflight_unavailable(compiler_path, code, message)
+
+    def prepare_compile(
+        self,
+        *,
+        starter: bool = False,
+        compiler_executable: str | Path,
+        game_dir: str | Path | None = None,
+        catalog: object | None = None,
+        staging_base_dir: str | Path | None = None,
+    ) -> CompilePreparationResult:
+        return self._compile.prepare_compile(
+            starter=starter,
+            compiler_executable=compiler_executable,
+            game_dir=game_dir,
+            catalog=catalog,
+            staging_base_dir=staging_base_dir,
+        )
+
+    def record_compile_started(self, job: PreparedCompileJob) -> ArtifactState:
+        return self._compile.record_compile_started(job)
+
+    def record_compile_outcome(
+        self,
+        result: CompileResult,
+        *,
+        deployed_bundle: ClientDeployResult | None = None,
+        deployed_map_cfg_path: Path | None = None,
+        fallback_cubemaps_added: tuple[str, ...] = (),
+    ) -> CompileOutcomeSummary:
+        return self._compile.record_compile_outcome(
+            result,
+            deployed_bundle=deployed_bundle,
+            deployed_map_cfg_path=deployed_map_cfg_path,
+            fallback_cubemaps_added=fallback_cubemaps_added,
+        )
+
+    def record_compile_worker_failure(self, message: str) -> ArtifactState:
+        return self._compile.record_compile_worker_failure(message)
+
+    def record_compile_finished(self) -> None:
+        self._compile.record_compile_finished()
+
+    def execute_compile_job(
+        self,
+        job: PreparedCompileJob,
+        *,
+        vbsp_service: VBSPCompileService | None = None,
+        lighting_service: LightingCompileService | None = None,
+        cancel_event: Event | None = None,
+        progress_callback: Callable[[int, str], None] | None = None,
+    ) -> tuple[ExecutedCompileJobResult, CompileOutcomeSummary]:
+        return self._compile.execute_compile_job(
+            job,
+            vbsp_service=vbsp_service,
+            lighting_service=lighting_service,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+        )
+
+    def current_empires_launch_plan(self) -> GameLaunchPlan | None:
+        return self._compile.current_empires_launch_plan()
+
+    def launch_map_in_empires(self, *, popen_fn: Callable[..., Any] | None = None) -> GameLaunchResult:
+        return self._compile.launch_map_in_empires(popen_fn=popen_fn)
+
+    def current_cubemap_build_plan(self) -> CubemapBuildPlan | None:
+        return self._compile.current_cubemap_build_plan()
+
+    def record_cubemap_build_started(self, map_name: str) -> ArtifactState:
+        return self._compile.record_cubemap_build_started(map_name)
+
+    def record_cubemap_build_completed(self, result: CubemapBuildResult) -> str:
+        return self._compile.record_cubemap_build_completed(result)
+
+    def record_cubemap_build_failed(self, message: str) -> ArtifactState:
+        return self._compile.record_cubemap_build_failed(message)
+
+    def action_state(
+        self,
+        *,
+        generation_running: bool = False,
+        cubemap_running: bool = False,
+        io_running: bool = False,
+        product_name: str = "Mapire",
+    ) -> WorkspaceActionState:
+        return self._compile.action_state(
+            generation_running=generation_running,
+            cubemap_running=cubemap_running,
+            io_running=io_running,
+            product_name=product_name,
+        )
+
+
 __all__ = [
     "CompileOutcomeSummary",
     "WorkspaceActionState",
+    "WorkspaceCompileDelegateMixin",
     "WorkspaceCompileService",
     "WorkspaceSaveResult",
 ]

@@ -27,8 +27,9 @@ from tests.digests import rounded_sha256
 
 EXAMPLE_PATH = Path("examples/canyon_paths.project.json")
 EXPECTED_PROPS_COUNT = 600
-# Updated after decoupling prop passes with world-coordinate spatial hashing & track-shoulder clearance.
-EXPECTED_PROPS_SHA256 = "4dd3fec2f0f9e4cd2d1b31b08aba9ed281b56f8eb7ed27cb76b651271b6fc9f1"
+# Updated after adding PropPlacement.scale (default 1.0) in Etappe 2C; non-scale fields remain bit-identical to LEGACY_PROPS_SHA256.
+LEGACY_PROPS_SHA256 = "4dd3fec2f0f9e4cd2d1b31b08aba9ed281b56f8eb7ed27cb76b651271b6fc9f1"
+EXPECTED_PROPS_SHA256 = "14189f1ccf51c33ce65496dcd516068c699ddaebf798a2293db5dac6b7db236a"
 EXPECTED_FP_ALL_SHA256 = "0ed45cd1efe8d7ef8fd77c50d102cf7fb0cfc493bd2a7b848adbfbb9b1de1a8f"
 EXPECTED_FP_ALL_OBS_SHA256 = "0ed45cd1efe8d7ef8fd77c50d102cf7fb0cfc493bd2a7b848adbfbb9b1de1a8f"
 EXPECTED_FP_BASES_SHA256 = "746b2ace9d5a4becf84e7289f2fda8d05d7f5752d3dc63bc138fc6cc0147d459"
@@ -50,10 +51,21 @@ def canyon_fixture():
 
 
 def test_canyon_props_reference_digest(canyon_fixture):
+    from dataclasses import fields
+    import hashlib
+    from tests.digests import _rounded
+
     state, field, settings = canyon_fixture
     props = propose_props(state, field, settings)
     assert len(props) == EXPECTED_PROPS_COUNT
+    assert all(p.scale == 1.0 for p in props)
     assert rounded_sha256(props) == EXPECTED_PROPS_SHA256
+    # Verify non-scale fields are 100% bit-identical to the pre-Etappe-2C legacy digest.
+    legacy_view = tuple(
+        tuple((f.name, _rounded(getattr(p, f.name))) for f in fields(p) if f.name != "scale")
+        for p in props
+    )
+    assert hashlib.sha256(repr(legacy_view).encode("utf-8")).hexdigest() == LEGACY_PROPS_SHA256
 
     resolved = all_prop_placements(state, field, settings)
     assert len(resolved) == EXPECTED_PROPS_COUNT

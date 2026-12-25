@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Mapire
+GenericName=Empires Map Editor
+GenericName[de]=Empires-Karteneditor
+Comment=Build and compile maps for Empires
+Comment[de]=Karten für Empires bauen und kompilieren
+Exec=mapire %f
+Icon=mapire
+Terminal=false
+Categories=Graphics;3DGraphics;
+Keywords=Empires;Source;VMF;BSP;Hammer;Map;
+StartupWMClass=mapire

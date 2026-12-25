@@ -37,6 +37,7 @@ from PySide6.QtOpenGL import (
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QWidget
 
+from .cloud_sea_3d import cleanup_canvas_cloud_sea_gpu_cache
 from .gl_buffer_streaming import upload_buffer_zero_copy
 from .gl_scene_3d import (
     COLOR_FRAG,
@@ -342,6 +343,7 @@ def destroy_canvas_gl_resources_in_context(canvas: Any) -> None:
         if tex is not None:
             tex.destroy()
             setattr(canvas, tex_attr, None)
+    cleanup_canvas_cloud_sea_gpu_cache(canvas)
     if hasattr(canvas, "_vao_cache"):
         canvas._vao_cache.destroy_all()
     if hasattr(canvas, "_prog_cache"):
@@ -365,6 +367,10 @@ def destroy_canvas_gl_resources_in_context(canvas: Any) -> None:
         canvas._collision_ghost_3d, canvas._transform_gizmo_3d,
     ):
         overlay.destroy()
+    for brush_attr in ("_brush_renderer", "_brush_subobj", "_brush_clip", "_clearance_gauge_3d", "_source_details_3d", "_collab_overlay_3d"):
+        obj = getattr(canvas, brush_attr, None)
+        if obj is not None:
+            obj.destroy_gl()
     for buf_attr in (
         "_terrain_vbo", "_terrain_ibo", "_sky_vbo", "_horizon_vbo",
         "_water_vbo", "_skybox_bounds_vbo", "_grass_vbo", "_vao",

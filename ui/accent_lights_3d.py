@@ -1,17 +1,26 @@
-"""OpenGL 3.3 live accent-light renderer & GPU terrain uniform helper.
+"""OpenGL 3.3 live warm amber accent-light renderer & GPU terrain uniform helper.
 
-Uploads up to 64 camera-nearest live ``light_spot`` / ``light`` entities per frame
-within OpenGL 3.3 Core's guaranteed uniform budget (used by Live VMF Lights).
+Mirrors the exact 0-edict static ``light_spot`` / ``light`` placement planned by
+:mod:`core.accent_lights` (from read-only ``fortress_lights.json`` + base/citadel floods)
+directly in the live 3D viewport (``Preview = Export``), dynamically uploading up to
+64 camera-nearest spotlights per frame within OpenGL 3.3 Core's guaranteed uniform budget.
 
 Boundary rules: zero ``source.*`` imports, zero ``tools.*`` imports, strictly ``< 1,000`` lines.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import math
+from pathlib import Path
 from typing import Any
 
-from core.accent_lights import StaticAccentLight
+from core.accent_lights import (
+    FortressLightSocket,
+    StaticAccentLight,
+    load_fortress_light_sockets_json,
+    plan_fortress_accent_lights,
+)
 
 MAX_GL_ACCENT_LIGHTS: int = 64
 
@@ -54,12 +63,46 @@ vec3 evalAccentLights(vec3 wp, vec3 n) {
 """
 
 
+def _light_sphere_intersects_frustum(
+    planes: Sequence[tuple[float, float, float, float]],
+    x: float,
+    y: float,
+    z: float,
+    radius: float,
+) -> bool:
+    neg_r = -radius
+    for a, b, c, d in planes:
+        if a * x + b * y + c * z + d < neg_r:
+            return False
+    return True
+
+
+def _discover_fortress_lights_json(state: Any) -> Path | None:
+    """Locate read-only ``fortress_lights.json`` without importing ``source.*``."""
+
+    if state is not None:
+        for defn in getattr(state, "mprefab_definitions", ()):
+            bp = getattr(defn, "bundle_path", None)
+            if not bp:
+                continue
+            cand = Path(bp).resolve().parent / "alpine_moon_env" / "fortress_lights.json"
+            if cand.is_file():
+                return cand
+    repo_root = Path(__file__).resolve().parents[1]
+    for base in (repo_root.parent / "mapire-asset-forge" / "dist", repo_root / "assets" / "alpine"):
+        cand = base / "alpine_moon_env" / "fortress_lights.json"
+        if cand.is_file():
+            return cand
+    return None
+
+
 class AccentLights3DState:
-    """Packs & uploads up to 64 camera-nearest live accent lights to GLSL 330 programs."""
+    """Packs & uploads up to 64 camera-nearest static accent lights to GLSL 330 programs."""
 
     def __init__(self) -> None:
         self._lights: tuple[StaticAccentLight, ...] = ()
         self._priority_ids: frozenset[str] = frozenset()
+        self._socket_cache: dict[tuple[str, int], dict[str, tuple[FortressLightSocket, ...]]] = {}
         self._loc_cache: dict[int, tuple[int, list[tuple[int, int, int]]]] = {}
 
     @property
@@ -95,8 +138,9 @@ class AccentLights3DState:
         z_scale: float = 1.0,
         focus_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
         max_lights: int = MAX_GL_ACCENT_LIGHTS,
+        frustum_planes: Sequence[tuple[float, float, float, float]] = (),
     ) -> tuple[StaticAccentLight, ...]:
-        """Deterministic Top-K selection where priority (selected) lights ALWAYS come first."""
+        """Deterministic Top-K selection: selected priority -> in-frustum -> nearest to camera."""
         cap = max(0, int(max_lights))
         if cap <= 0 or not self._lights:
             return ()
@@ -105,10 +149,23 @@ class AccentLights3DState:
         fx, fy, fz = float(focus_xyz[0]), float(focus_xyz[1]), float(focus_xyz[2])
         zs = float(z_scale)
         prio = self._priority_ids
+        has_frustum = bool(frustum_planes)
         ordered = sorted(
             self._lights,
             key=lambda lt: (
                 0 if lt.light_id in prio else 1,
+                0
+                if (
+                    not has_frustum
+                    or _light_sphere_intersects_frustum(
+                        frustum_planes,
+                        float(lt.x),
+                        float(lt.y),
+                        float(lt.z) * zs,
+                        max(float(lt.zero_percent_distance), 64.0) * 1.15,
+                    )
+                )
+                else 1,
                 round((lt.x - fx) ** 2 + (lt.y - fy) ** 2 + (lt.z * zs - fz) ** 2, 3),
                 lt.light_id,
             ),
@@ -121,13 +178,37 @@ class AccentLights3DState:
         if loc_cnt >= 0:
             gl.glUniform1i(loc_cnt, 0)
 
-    def sync_scene(self, state: Any, field: Any) -> int:
-        """Reset procedural accent lights when switching back from a live-light VMF scene."""
+    def _load_sockets(self, state: Any) -> dict[str, tuple[FortressLightSocket, ...]]:
+        path = _discover_fortress_lights_json(state)
+        if path is None:
+            return {}
+        try:
+            mtime = int(path.stat().st_mtime_ns)
+        except OSError:
+            return {}
+        key = (str(path), mtime)
+        cached = self._socket_cache.get(key)
+        if cached is not None:
+            return cached
+        loaded = load_fortress_light_sockets_json(path)
+        self._socket_cache[key] = loaded
+        return loaded
 
-        del state, field
-        self._lights = ()
+    def sync_scene(self, state: Any, field: Any) -> int:
+        """Rebuild world-space accent lights from ``state`` and ``field``."""
+
         self._priority_ids = frozenset()
-        return 0
+        if state is None or field is None:
+            self._lights = ()
+            return 0
+        sockets = self._load_sockets(state)
+        self._lights = plan_fortress_accent_lights(
+            state,
+            field,
+            sockets_by_asset=sockets,
+            include_tactical_beacons=True,
+        )
+        return len(self._lights)
 
     def _get_locs(self, prog: Any) -> tuple[int, list[tuple[int, int, int]]]:
         pid = int(prog.programId()) if hasattr(prog, "programId") else 0
@@ -161,8 +242,9 @@ class AccentLights3DState:
         *,
         z_scale: float = 1.0,
         focus_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        frustum_planes: Sequence[tuple[float, float, float, float]] = (),
     ) -> None:
-        """Upload up to 64 camera-nearest live accent lights into ``prog``."""
+        """Upload up to 64 frustum-prioritized camera-nearest accent lights into ``prog``."""
 
         loc_cnt, locs = self._get_locs(prog)
         if loc_cnt < 0:
@@ -171,7 +253,12 @@ class AccentLights3DState:
             gl.glUniform1i(loc_cnt, 0)
             return
 
-        selected = self.select_budgeted_lights(z_scale=z_scale, focus_xyz=focus_xyz, max_lights=MAX_GL_ACCENT_LIGHTS)
+        selected = self.select_budgeted_lights(
+            z_scale=z_scale,
+            focus_xyz=focus_xyz,
+            max_lights=MAX_GL_ACCENT_LIGHTS,
+            frustum_planes=frustum_planes,
+        )
 
         count = len(selected)
         gl.glUniform1i(loc_cnt, count)
@@ -192,7 +279,7 @@ class AccentLights3DState:
                 cos_inner = math.cos(math.radians(float(lt.inner_cone)))
                 if cos_inner <= cos_outer + 1e-4:
                     cos_inner = min(0.9999, cos_outer + 0.02)
-            # Calibrated gain for live Source point/spot lights.
+            # Calibrated gain for both procedural sodium-vapor pools and VMF live lights.
             gain = max(0.25, min(2.8, (float(lt.intensity) / 300.0) * 1.88))
             cr = (float(lt.color_rgb[0]) / 255.0) * gain
             cg = (float(lt.color_rgb[1]) / 255.0) * gain

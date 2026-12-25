@@ -642,3 +642,37 @@ def test_3d_view_keeps_water_and_updates_trees_after_a_prop_slider(app, monkeypa
     finally:
         controller._saved_state = controller.document_state  # no save question on close
         window.close()
+
+
+def test_mountain_fortress_is_hidden_behind_disabled_work_in_progress_ui_items(app):
+    controller, panel = _panel(app)
+    simple = panel.simple_panel
+    expert = panel.settings_panel
+
+    # Simple Mode dropdown: Mountain Fortress is hidden behind disabled "Work in Progress".
+    mf_simple_idx = simple.look_combo.findData("mountain_fortress")
+    assert mf_simple_idx >= 0
+    assert simple.look_combo.itemText(mf_simple_idx) == "Work in Progress"
+    assert "Mountain Fortress" not in simple.look_combo.itemText(mf_simple_idx)
+    simple_item = simple.look_combo.model().item(mf_simple_idx)
+    assert simple_item is not None and not simple_item.isEnabled()
+
+    # Selecting it via user handler must not change the active style.
+    before_style = controller.draft_state.terrain_settings.style
+    simple._look_chosen(mf_simple_idx)
+    assert controller.draft_state.terrain_settings.style is before_style
+
+    # Expert Mode dropdown: MOUNTAIN_FORTRESS is hidden behind disabled "Work in Progress".
+    mf_expert_idx = expert.style_combo.findData(TerrainStyle.MOUNTAIN_FORTRESS)
+    assert mf_expert_idx >= 0
+    assert expert.style_combo.itemText(mf_expert_idx) == "Work in Progress"
+    assert "MOUNTAIN_FORTRESS" not in expert.style_combo.itemText(mf_expert_idx)
+    expert_item = expert.style_combo.model().item(mf_expert_idx)
+    assert expert_item is not None and not expert_item.isEnabled()
+
+    # The 5 public archetypes remain enabled and selectable.
+    for key in ("canyon", "coast", "islands", "highlands", "mesa"):
+        idx = simple.look_combo.findData(key)
+        assert idx >= 0
+        item = simple.look_combo.model().item(idx)
+        assert item is not None and item.isEnabled()

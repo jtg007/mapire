@@ -82,9 +82,11 @@ class SourceExportSettings:
     # Optional max terrain slope (degrees) for switching a tile to ``path_material`` so
     # steep canyon walls touching a base/road tile keep the rock blend instead of turning to dirt.
     path_max_slope_degrees: float | None = None
-    # Optional underwater seabed blend used for tiles whose maximum vertex sits below ``seabed_max_z_hu``.
+    # Optional underwater seabed or glacier-floor blend used for tiles in ``[seabed_min_z_hu, seabed_max_z_hu]``.
     seabed_material: str | None = None
     seabed_max_z_hu: float | None = None
+    seabed_min_z_hu: float | None = None
+    seabed_use_median: bool = False
     compensate_slope_texture: bool = True
     # Export-only vertical world shift (HU) to keep playable roads clear of world origin (0, 0, 0).
     # Defaults to 0.0 when constructed directly so low-level tests keep raw 0-offset geometry;
@@ -357,20 +359,59 @@ def build_vmf_export(
     world_id = ids.allocate()
     shared_slopes = _shared_tile_vertex_slopes(tiles)
     tile_mats = classify_terrain_tile_materials(tiles, settings, path_mask, shared_slopes=shared_slopes)
-    active_tiles = [
-        (
-            path_tiles[index]
-            if path_tiles is not None and settings.path_material is not None and tile_mats[index] == settings.path_material
-            else tile
+    mat_low = settings.material.lower()
+    path_mat_low = (settings.path_material or "").lower()
+    is_alpine_road_slate_pair = (
+        path_tiles is not None
+        and settings.path_material is not None
+        and (
+            (
+                mat_low.endswith("blend_alpine_snow_slate_01")
+                and path_mat_low.endswith("blend_alpine_snow_road_01")
+            )
+            or (
+                mat_low.endswith("blend_alpine_snow_rock_seamless")
+                and path_mat_low.endswith("blend_alpine_snow_road_seamless")
+            )
         )
-        for index, tile in enumerate(tiles)
-    ]
+    )
+    road_alpha_by_xy: dict[tuple[int, int], np.ndarray] | None = (
+        {
+            (int(pt.tile_x), int(pt.tile_y)): np.asarray(pt.alpha_0_255, dtype=np.uint8)
+            for pt in path_tiles
+            if pt.alpha_0_255 is not None
+        }
+        if is_alpine_road_slate_pair and path_tiles is not None
+        else None
+    )
+    active_tiles = []
+    for index, tile in enumerate(tiles):
+        if (
+            is_alpine_road_slate_pair
+            and path_tiles is not None
+            and tile.alpha_0_255 is not None
+            and path_tiles[index].alpha_0_255 is not None
+            and (settings.seabed_material is None or tile_mats[index] != settings.seabed_material)
+        ):
+            # Alpine snow/road and snow/slate blends share identical Layer 0 snow and tone/scale/phase-matched
+            # Layer 1 slate/road + normal map. Merge cliff & road alpha symmetrically on BOTH tile materials so
+            # every shared displacement tile edge has exact 0.0 alpha mismatch and zero rectangular cutoffs!
+            merged = np.maximum(
+                np.asarray(tile.alpha_0_255, dtype=tile.alpha_0_255.dtype),
+                np.asarray(path_tiles[index].alpha_0_255, dtype=tile.alpha_0_255.dtype),
+            )
+            active_tiles.append(replace(tile, alpha_0_255=merged))
+        elif path_tiles is not None and settings.path_material is not None and tile_mats[index] == settings.path_material:
+            active_tiles.append(path_tiles[index])
+        else:
+            active_tiles.append(tile)
     if path_tiles is not None and settings.path_material is not None:
         active_tiles = _stitch_dual_blend_seams(
             active_tiles,
             tile_mats,
             path_material=settings.path_material,
             vertex_slopes_by_xy=shared_slopes,
+            road_alpha_by_xy=road_alpha_by_xy,
         )
     water_level_hu = terrain.water_level_hu if isinstance(terrain, TerrainResult) else None
     field_min_z = float(heightfield.values.min())
@@ -628,6 +669,7 @@ def _stitch_dual_blend_seams(
     path_material: str | None = None,
     steep_cliff_slope_degrees: float = 34.0,
     vertex_slopes_by_xy: dict[tuple[int, int], np.ndarray] | None = None,
+    road_alpha_by_xy: dict[tuple[int, int], np.ndarray] | None = None,
 ) -> list:
     """Guarantee seamless alpha=0 grass transitions where flat/gentle tiles switch material without clobbering cliffs.
 
@@ -678,6 +720,13 @@ def _stitch_dual_blend_seams(
             boundary[-1, 0] = True
         if diff_ne:
             boundary[-1, -1] = True
+
+        if road_alpha_by_xy is not None:
+            # Alpine snow/road and snow/slate blends share both Layer 0 snow and tone/scale/phase-matched
+            # Layer 1 slate/tarmac with symmetrically merged alpha across all tiles; keep boundary alphas
+            # intact on BOTH sides so shared tile edges have 0.0 alpha mismatch and zero 90° cutoffs.
+            stitched.append(replace(tile, alpha_0_255=arr))
+            continue
 
         # Preserve steep rock cliff vertices on non-path (rock-blend) tiles so canyon walls
         # bordering a road/path tile never get forced to alpha=0 (stretched green grass).
@@ -731,19 +780,29 @@ def _tile_material(
     *,
     vertex_slopes: np.ndarray | None = None,
 ) -> str:
-    if settings.seabed_material is not None and settings.seabed_max_z_hu is not None:
-        if float(np.asarray(tile.absolute_z_hu, dtype=np.float64).max()) <= float(settings.seabed_max_z_hu):
+    tile_z = np.asarray(tile.absolute_z_hu, dtype=np.float64)
+    if settings.seabed_material is not None and settings.seabed_max_z_hu is not None and not settings.seabed_use_median:
+        if float(tile_z.max()) <= float(settings.seabed_max_z_hu):
+            return settings.seabed_material
+    dim = int(tile.sample_dimension)
+    peak = 0.0
+    mean_path = 0.0
+    if path_mask is not None and (settings.path_material is not None or settings.seabed_use_median):
+        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, dim)
+        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, dim)
+        pvals = np.array(
+            [[float(path_mask.sample_world(float(x), float(y))) for x in xs] for y in ys],
+            dtype=np.float64,
+        )
+        if pvals.size:
+            peak = float(pvals.max())
+            mean_path = float(pvals.mean())
+    if settings.seabed_material is not None and settings.seabed_max_z_hu is not None and settings.seabed_use_median:
+        min_ok = settings.seabed_min_z_hu is None or float(tile_z.min()) >= float(settings.seabed_min_z_hu)
+        if min_ok and float(np.median(tile_z)) <= float(settings.seabed_max_z_hu) and mean_path < 0.45:
             return settings.seabed_material
     if path_mask is None or settings.path_material is None:
         return settings.material
-    dim = int(tile.sample_dimension)
-    xs = np.linspace(tile.min_x_hu, tile.max_x_hu, dim)
-    ys = np.linspace(tile.min_y_hu, tile.max_y_hu, dim)
-    pvals = np.array(
-        [[float(path_mask.sample_world(float(x), float(y))) for x in xs] for y in ys],
-        dtype=np.float64,
-    )
-    peak = float(pvals.max()) if pvals.size else 0.0
     if peak < 0.08:
         return settings.material
     if settings.path_max_slope_degrees is not None and dim > 1:

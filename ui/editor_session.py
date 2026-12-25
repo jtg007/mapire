@@ -32,6 +32,7 @@ from source.vmf_scene_io_service import VmfSceneExportResult
 
 from .project_controller import ProjectController
 from .scene_controller import SceneController
+from .session_probe_cache import SessionSpatialProbeSync
 from .tools import EditorTool
 from .workspace_io_snapshots import (
     ObjectIdentity as _ObjectIdentity,
@@ -170,11 +171,13 @@ class EditorSession:
         self._last_vmf_token = self._current_vmf_revision_token()
 
         self._listeners: list[SessionListener] = []
+        self._probe_cache_sync = SessionSpatialProbeSync(self)
         self._project_controller.subscribe(self._on_project_changed)
         self._scene_controller.subscribe(self._on_scene_changed)
 
     def dispose(self) -> None:
         """Detach listeners from underlying controllers."""
+        self._probe_cache_sync.invalidate_all("session_disposed")
         self._project_controller.unsubscribe(self._on_project_changed)
         self._scene_controller.unsubscribe(self._on_scene_changed)
         self._listeners.clear()
@@ -227,6 +230,28 @@ class EditorSession:
     @property
     def session_revision(self) -> int:
         return self._session_revision
+
+    @property
+    def scene_revision(self) -> int:
+        """Monotonic integer scene revision for the active VMF overlay or procedural project."""
+        return self._scene_controller.scene_revision
+
+    @property
+    def last_saved_revision(self) -> int | None:
+        """Scene revision of the latest persisted overlay/project save, or ``None``."""
+        if self.is_vmf_overlay_mode:
+            return self._scene_controller.last_saved_revision
+        return self._project_controller.last_saved_revision
+
+    @property
+    def overlay_path(self) -> Path | None:
+        """Active ``.mapire.json`` sidecar path (VMF mode) or ``.json`` project path (procedural)."""
+        return self.active_save_target_path
+
+    @property
+    def spatial_probe_cache(self):
+        """3D Dirty-Box spatial probe cache synchronized with session mutations and Undo/Redo."""
+        return self._probe_cache_sync.prepare()
 
     @property
     def active_revision_token(self) -> tuple[object, ...]:
@@ -778,10 +803,12 @@ class EditorSession:
                 disp_tools.add(EditorTool.TEXTURE_PAINT)
             if caps.supports_brush_groups:
                 disp_tools.add(EditorTool.STRUCTURE)
+                disp_tools.add(EditorTool.BRUSH_BLOCKOUT)
             return frozenset(entity_tools | disp_tools)
         if caps.supports_entity_kv_edit:
             if caps.supports_brush_groups:
                 entity_tools.add(EditorTool.STRUCTURE)
+                entity_tools.add(EditorTool.BRUSH_BLOCKOUT)
             return frozenset(entity_tools)
         return frozenset(base_tools)
 

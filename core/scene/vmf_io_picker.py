@@ -45,11 +45,23 @@ _FGD_INPUTS_EXACT: dict[str, tuple[str, ...]] = {
     ),
     "emp_resource_point": ("Enable", "Disable", "Toggle", "Kill"),
     "emp_resource_point_prop": ("Enable", "Disable", "Toggle", "Kill"),
+    "emp_logic_playercount_listener": ("Enable", "Disable", "Toggle", "Kill"),
+    "emp_logic_resource_listener": ("Enable", "Disable", "Toggle", "Kill"),
+    "emp_logic_ticket_listener": ("Enable", "Disable", "Toggle", "Kill"),
+    "emp_logic_research_listener": ("Enable", "Disable", "Toggle", "Kill"),
+    "logic_compare": ("SetValue", "SetValueCompare", "SetCompareValue", "Compare", "Kill"),
+    "game_zone_player": ("CountPlayersInZone", "Kill"),
     "light": ("TurnOn", "TurnOff", "Toggle", "SetPattern", "FadeToPattern", "Kill"),
     "light_spot": ("TurnOn", "TurnOff", "Toggle", "SetPattern", "FadeToPattern", "Kill"),
     "light_dynamic": ("TurnOn", "TurnOff", "Toggle", "Color", "Brightness", "Distance", "Kill"),
     "func_door": ("Open", "Close", "Toggle", "Lock", "Unlock", "SetSpeed", "Kill"),
     "func_door_rotating": ("Open", "Close", "Toggle", "Lock", "Unlock", "SetSpeed", "Kill"),
+    "func_movelinear": ("Open", "Close", "SetPosition", "SetSpeed", "Kill"),
+    "func_rotating": ("Start", "Stop", "Reverse", "SetSpeed", "Toggle", "Kill"),
+    "func_breakable": ("Break", "SetHealth", "AddHealth", "RemoveHealth", "Kill"),
+    "func_physbox": ("EnableMotion", "DisableMotion", "Wake", "Sleep", "Break", "Kill"),
+    "func_areaportal": ("Open", "Close", "Toggle"),
+    "func_precipitation": ("Alpha", "Kill"),
     "prop_door_rotating": ("Open", "Close", "Toggle", "Lock", "Unlock", "Kill"),
     "func_brush": ("Enable", "Disable", "Toggle", "Kill"),
     "func_wall_toggle": ("Toggle", "Kill"),
@@ -63,6 +75,8 @@ _FGD_INPUTS_EXACT: dict[str, tuple[str, ...]] = {
     "env_spark": ("SparkOnce", "StartSpark", "StopSpark", "ToggleSpark", "Kill"),
     "env_shake": ("StartShake", "StopShake", "Amplitude", "Kill"),
     "env_fade": ("Fade", "Kill"),
+    "env_sprite": ("ShowSprite", "HideSprite", "ToggleSprite", "Color", "Alpha", "SetScale", "Kill"),
+    "env_sprite_oriented": ("ShowSprite", "HideSprite", "ToggleSprite", "Color", "Alpha", "SetScale", "Kill"),
     "point_template": ("ForceSpawn", "Kill"),
     "game_text": ("Display", "SetText", "Kill"),
 }
@@ -80,8 +94,17 @@ _FGD_OUTPUTS_EXACT: dict[str, tuple[str, ...]] = {
     "emp_cap_point": ("OnNFCap", "OnImpCap", "OnNeutral", "OnNFTeamCap", "OnImpTeamCap"),
     "emp_info_params": ("OnGameEnd", "OnNFWin", "OnBEWin"),
     "emp_resource_point": ("OnBuilt", "OnDestroyed"),
+    "emp_logic_playercount_listener": ("OutValue",),
+    "emp_logic_resource_listener": ("OutValue",),
+    "emp_logic_ticket_listener": ("OutValue",),
+    "emp_logic_research_listener": ("OnResearchCompleted", "OnResearchCancelled", "OnResearchBegun", "OnResearchPaused"),
+    "logic_compare": ("OnLessThan", "OnEqualTo", "OnNotEqualTo", "OnGreaterThan"),
+    "game_zone_player": ("PlayersInCount", "PlayersOutCount", "OnPlayerInZone", "OnPlayerOutZone"),
     "func_door": ("OnOpen", "OnClose", "OnFullyOpen", "OnFullyClosed", "OnBlockedOpening"),
     "func_door_rotating": ("OnOpen", "OnClose", "OnFullyOpen", "OnFullyClosed"),
+    "func_movelinear": ("OnFullyOpen", "OnFullyClosed"),
+    "func_breakable": ("OnBreak", "OnHealthChanged", "OnTakeDamage"),
+    "func_physbox": ("OnBreak", "OnDamaged", "OnPlayerUse"),
     "func_button": ("OnPressed", "OnIn", "OnOut", "OnDamaged"),
     "logic_relay": ("OnTrigger", "OnSpawn"),
     "logic_timer": ("OnTimer", "OnTimerHigh", "OnTimerLow"),
@@ -151,6 +174,9 @@ def generate_unique_targetname(backend: "VmfOverlaySceneBackend", obj: "SceneObj
         for k, v in ent.kv:
             if k.lower() == "targetname" and v.strip():
                 existing.add(v.strip().lower())
+    for bent in getattr(backend.overlay, "brush_entities", ()):
+        if bent.targetname:
+            existing.add(bent.targetname.lower())
     base = _classname_base_slug(obj.classname)
     idx = 1
     while f"{base}_{idx:02d}".lower() in existing:
@@ -164,14 +190,53 @@ def resolve_io_picked_target(
     *,
     auto_assign_targetname: bool = True,
 ) -> tuple[IoPickedTargetResult | None, "VmfOverlayDocument | None"]:
-    """Resolve clicked entity *object_id* into a targetname + FGD inputs (optionally auto-naming).
+    """Resolve clicked entity or brush-entity *object_id* into a targetname + FGD inputs (optionally auto-naming).
 
+    Accepts regular ``SceneObject`` IDs, ``BrushEntityRecord.brush_entity_id``, or a member
+    ``ConvexBrush.brush_id`` belonging to a brush entity.
     Returns ``(result, updated_overlay_or_None)``. When ``updated_overlay`` is non-None, the caller
     should apply it with ``record_history=True`` so auto-naming is cleanly 1 Undo step.
     """
     if backend is None or not object_id:
         return None, None
-    obj = backend.objects.get(str(object_id))
+    doc = backend.overlay
+    raw_id = str(object_id)
+
+    # Check if raw_id addresses a BrushEntityRecord directly OR via one of its member ConvexBrushes.
+    bent = doc.brush_entity_by_id(raw_id) if hasattr(doc, "brush_entity_by_id") else None
+    if bent is None and getattr(doc, "convex_brushes", ()):
+        br = next((b for b in doc.convex_brushes if b.brush_id == raw_id), None)
+        if br is not None and br.brush_entity_id and hasattr(doc, "brush_entity_by_id"):
+            bent = doc.brush_entity_by_id(br.brush_entity_id)
+    if bent is not None:
+        from ..brush_entities import brush_entity_to_virtual_scene_object, member_brushes_for_entity
+
+        members = member_brushes_for_entity(doc.convex_brushes, bent.brush_entity_id)
+        vobj = brush_entity_to_virtual_scene_object(bent, members)
+        existing_tn = bent.targetname
+        auto_named = False
+        updated_doc: Any = None
+        if existing_tn:
+            targetname = existing_tn
+        elif auto_assign_targetname:
+            targetname = generate_unique_targetname(backend, vobj)
+            auto_named = True
+            updated_doc = doc.with_brush_entity(bent.with_properties({"targetname": targetname}))
+        else:
+            targetname = ""
+        return (
+            IoPickedTargetResult(
+                object_id=bent.brush_entity_id,
+                classname=bent.classname,
+                targetname=targetname,
+                auto_named=auto_named,
+                suggested_inputs=suggest_fgd_inputs_for_classname(bent.classname),
+                suggested_outputs=suggest_fgd_outputs_for_classname(bent.classname),
+            ),
+            updated_doc,
+        )
+
+    obj = backend.objects.get(raw_id)
     if obj is None:
         return None, None
 

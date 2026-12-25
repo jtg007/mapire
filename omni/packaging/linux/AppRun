@@ -1,0 +1,10 @@
+#!/bin/sh
+# Starts the editor. With arguments of the command line tool it runs that instead, for example
+# "Mapire.AppImage export map.mapire map.vmf".
+set -eu
+HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+case "${1:-}" in
+    run | status | export | import | mcp | -h | --help | -V | --version)
+        exec "$HERE/usr/bin/mapire-cli" "$@" ;;
+esac
+exec "$HERE/usr/bin/mapire" "$@"

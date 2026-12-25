@@ -1,0 +1,196 @@
+name: Mapire 3 (omni)
+
+on:
+  push:
+    branches: [main, master]
+    paths: ['omni/**', '.github/workflows/omni.yml']
+    tags: ['v3.*']
+  pull_request:
+    branches: [main, master]
+    paths: ['omni/**', '.github/workflows/omni.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: omni
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: omni
+      # Software graphics driver: the runner has no graphics card. Windows brings its own (WARP).
+      - name: Install a software Vulkan driver
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libxkbcommon0 libwayland-client0
+      - name: Architecture, line limits, format, lints
+        run: cargo xtask quick -p xtask
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # "ci": Empires is not installed here, tests that need the game show up as "ignored", and time
+      # limits are off. "cargo xtask check" on a computer with the game runs everything.
+      - name: Tests
+        env:
+          RUSTFLAGS: '--cfg ci'
+        run: cargo test --workspace --locked
+
+  package:
+    name: Package (${{ matrix.system }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 is the oldest supported system (glibc 2.35).
+          - { os: ubuntu-22.04, system: linux }
+          - { os: windows-latest, system: windows }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: omni
+      - name: Build the folder that is shipped
+        run: cargo xtask dist
+      - name: Read the version
+        id: meta
+        shell: bash
+        run: |
+          folder="$(basename "$(ls -d target/dist/Mapire-*-${{ matrix.system }}-x64)")"
+          version="${folder#Mapire-}"
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+          echo "version=${version%-${{ matrix.system }}-x64}" >> "$GITHUB_OUTPUT"
+      - name: Install a software Vulkan driver
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils file mesa-vulkan-drivers libxkbcommon0 libwayland-client0
+
+      # The shipped programs themselves: command line, a new map, export, reading it back, a picture.
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="target/dist/${{ steps.meta.outputs.folder }}"
+          work="$(mktemp -d)"
+          "$bin/mapire-cli" --version
+          "$bin/mapire-cli" run packaging/smoke.json --out "$work/smoke.mapire" --export-vmf "$work/smoke.vmf"
+          "$bin/mapire-cli" status "$work/smoke.mapire" --json
+          "$bin/mapire-cli" import "$work/smoke.vmf" "$work/again.mapire"
+          "$bin/mapire-cli" export "$work/again.mapire" "$work/again.vmf"
+          test "$(grep -c '^\s*solid' "$work/smoke.vmf")" -ge 6
+          test "$(grep -c '^\s*solid' "$work/again.vmf")" = "$(grep -c '^\s*solid' "$work/smoke.vmf")"
+          "$bin/mapire-cli" edit --new-empires=highlands:small --headless-screenshot "$work/smoke.png"
+          test -s "$work/smoke.png"
+
+      - name: Portable ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "target/dist/${{ steps.meta.outputs.folder }}" -DestinationPath "target/dist/${{ steps.meta.outputs.folder }}-portable.zip"
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          $source = Resolve-Path "target/dist/${{ steps.meta.outputs.folder }}"
+          $output = Resolve-Path "target/dist"
+          & $iscc "/DAppVersion=${{ steps.meta.outputs.version }}" "/DSourceDir=$source" "/DOutputDir=$output" "packaging\windows\mapire.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install, start and remove it again
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = "target/dist/Mapire-${{ steps.meta.outputs.version }}-windows-x64-setup.exe"
+          $dir = Join-Path $env:RUNNER_TEMP "MapireInstalled"
+          Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/DIR=$dir" -Wait
+          & "$dir\mapire-cli.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+
+      - name: Check the oldest supported glibc (2.35)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          for exe in mapire mapire-cli; do
+            newest="$(readelf -V "target/dist/${{ steps.meta.outputs.folder }}/$exe" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)"
+            echo "$exe newest symbol: $newest"
+            test "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -n 1)" = GLIBC_2.35
+          done
+      - name: AppImage and tar.gz
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          ARCH: x86_64
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/appimagetool"
+          curl -fsSL -o "$tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$tool"
+          sh packaging/linux/make_appdir.sh "target/dist/${{ steps.meta.outputs.folder }}" "$RUNNER_TEMP/Mapire.AppDir"
+          image="target/dist/Mapire-${{ steps.meta.outputs.version }}-linux-x86_64.AppImage"
+          "$tool" "$RUNNER_TEMP/Mapire.AppDir" "$image"
+          "$image" --version
+          tar -C target/dist -czf "target/dist/${{ steps.meta.outputs.folder }}.tar.gz" "${{ steps.meta.outputs.folder }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Mapire-${{ steps.meta.outputs.version }}-${{ matrix.system }}
+          if-no-files-found: error
+          path: |
+            omni/target/dist/*.zip
+            omni/target/dist/*-setup.exe
+            omni/target/dist/*.AppImage
+            omni/target/dist/*.tar.gz
+
+  # A tag like v3.0.0 prepares a release. It stays a draft until someone publishes it on GitHub.
+  release:
+    name: Draft release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v3.')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: files
+          merge-multiple: true
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd files
+          sha256sum * > SHA256SUMS.txt
+          prerelease_flag=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft "${prerelease_flag[@]}" --title "Mapire ${GITHUB_REF_NAME#v}" --generate-notes ./*

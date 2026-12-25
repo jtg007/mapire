@@ -196,6 +196,12 @@ def _selection_point_and_span(
             defn = next((d for d in controller.draft_state.mprefab_definitions if d.asset_id == inst.asset_id), None)
             span = max(720.0, float(defn.footprint_radius_hu) * 2.4) if defn is not None else 900.0
             return (float(inst.x), float(inst.y), span)
+        if sel.kind is SelectionKind.CONVEX_BRUSH:
+            br = next(b for b in controller.draft_state.convex_brushes if b.brush_id == sel.object_id)
+            cx, cy, _cz = br.center_xyz
+            bmin, bmax = br.bounds_min, br.bounds_max
+            span = max(640.0, float(bmax[0] - bmin[0]), float(bmax[1] - bmin[1])) * 1.6
+            return (float(cx), float(cy), span)
         if sel.kind is SelectionKind.STARTER_BUILDING:
             box = starter_building_boxes.get(sel.object_id) if starter_building_boxes else None
             if box is not None:
@@ -1069,6 +1075,9 @@ class SelectionContextBar(QWidget):
 
     mprefab_yaw_changed = Signal(float)
     mprefab_z_offset_changed = Signal(float)
+    mprefab_scale_previewed = Signal(float)
+    mprefab_scale_committed = Signal(float)
+    mprefab_scale_cancelled = Signal()
     mprefab_solid_toggled = Signal(bool)
     mprefab_vis_toggled = Signal(bool)
     mprefab_zones_toggled = Signal(bool)
@@ -1161,6 +1170,9 @@ class SelectionContextBar(QWidget):
         self.map_zone_editor.zone_updated.connect(self.map_zone_updated)
         self.mprefab_editor.yaw_changed.connect(self.mprefab_yaw_changed)
         self.mprefab_editor.z_offset_changed.connect(self.mprefab_z_offset_changed)
+        self.mprefab_editor.scale_previewed.connect(self.mprefab_scale_previewed)
+        self.mprefab_editor.scale_committed.connect(self.mprefab_scale_committed)
+        self.mprefab_editor.scale_cancelled.connect(self.mprefab_scale_cancelled)
         self.mprefab_editor.solid_toggled.connect(self.mprefab_solid_toggled)
         self.mprefab_editor.vis_toggled.connect(self.mprefab_vis_toggled)
         self.mprefab_editor.zones_toggled.connect(self.mprefab_zones_toggled)

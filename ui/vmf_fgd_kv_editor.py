@@ -65,6 +65,9 @@ class VmfFgdKvEditor(QWidget):
 
     transform_changed = Signal(str, object, object, bool, bool)  # (object_id, origin, angles, ground_snap, record_history)
     kv_changed = Signal(str, object, bool)                       # (object_id, dict[str, str], record_history)
+    prop_scale_previewed = Signal(float)
+    prop_scale_committed = Signal(float)
+    prop_scale_cancelled = Signal()
     kv_reset_requested = Signal(str, str)                        # (object_id, key)
     focus_requested = Signal(str)                                # object_id
     duplicate_requested = Signal(str)                            # object_id
@@ -218,6 +221,9 @@ class VmfFgdKvEditor(QWidget):
         # ---- 3) Context-Aware Smart Essential Controls Card
         self.essential_card = VmfEntityEssentialCard(self)
         self.essential_card.kv_changed.connect(self.kv_changed.emit)
+        self.essential_card.prop_scale_previewed.connect(self.prop_scale_previewed.emit)
+        self.essential_card.prop_scale_committed.connect(self.prop_scale_committed.emit)
+        self.essential_card.prop_scale_cancelled.connect(self.prop_scale_cancelled.emit)
         root.addWidget(self.essential_card)
 
         # ---- 4) Collapsible Spawnflags Card

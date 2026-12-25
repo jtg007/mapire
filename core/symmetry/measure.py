@@ -18,6 +18,8 @@ from .geometry import (
     symmetric_yaw,
     transform_point,
 )
+from .added_entities import AddedEntitySymmetryMetrics, measure_added_entities_symmetry
+from .convex_brushes import ConvexBrushSymmetryMetrics, measure_convex_brushes_symmetry
 from .map_zones import MapZoneSymmetryMetrics, measure_map_zones_symmetry
 from .mprefabs import MprefabSymmetryMetrics, measure_mprefabs_symmetry
 from .matching import (
@@ -97,6 +99,10 @@ def measure_symmetry(
             max_mprefab_yaw_error_deg=max(mx.max_mprefab_yaw_error_deg, my.max_mprefab_yaw_error_deg),
             unmatched_mprefabs=max(mx.unmatched_mprefabs, my.unmatched_mprefabs),
             mprefab_counterpart_mismatches=max(mx.mprefab_counterpart_mismatches, my.mprefab_counterpart_mismatches),
+            max_convex_brush_error_hu=max(mx.max_convex_brush_error_hu, my.max_convex_brush_error_hu),
+            unmatched_convex_brushes=max(mx.unmatched_convex_brushes, my.unmatched_convex_brushes),
+            max_added_entity_error_hu=max(mx.max_added_entity_error_hu, my.max_added_entity_error_hu),
+            unmatched_added_entities=max(mx.unmatched_added_entities, my.unmatched_added_entities),
         )
     axis_tol, pair_tol = _default_tolerances(state, opts)
     degree, base_adj = _node_topology_signature(state)
@@ -253,7 +259,7 @@ def measure_symmetry(
                 expected_yaw_b = symmetric_yaw(pa.yaw_degrees, resolved)
                 diff_yaw = abs((float(pb.yaw_degrees) - expected_yaw_b + 180.0) % 360.0 - 180.0)
                 max_prop_yaw_err = max(max_prop_yaw_err, 0.5 * diff_yaw)
-                if pa.variant != pb.variant:
+                if pa.variant != pb.variant or abs(float(pa.scale) - float(pb.scale)) > 1e-4:
                     max_prop_yaw_err = max(max_prop_yaw_err, 1.0)
             for i in pm.axis_indices:
                 max_prop_err = max(max_prop_err, axis_distance(Point2D(kind_props[i].x, kind_props[i].y), resolved))
@@ -370,6 +376,29 @@ def measure_symmetry(
         else MprefabSymmetryMetrics()
     )
 
+    cb_metrics = (
+        measure_convex_brushes_symmetry(
+            state.convex_brushes,
+            resolved,
+            axis_tol=axis_tol,
+            pair_tol=pair_tol,
+            brush_entities=state.brush_entities,
+        )
+        if (opts.include_convex_brushes and state.convex_brushes)
+        else ConvexBrushSymmetryMetrics()
+    )
+
+    ae_metrics = (
+        measure_added_entities_symmetry(
+            state.added_entities,
+            resolved,
+            axis_tol=axis_tol,
+            pair_tol=pair_tol,
+        )
+        if state.added_entities
+        else AddedEntitySymmetryMetrics()
+    )
+
     return SymmetryMeasurement(
         mode=resolved,
         base_error_hu=base_error_hu,
@@ -400,6 +429,10 @@ def measure_symmetry(
         max_mprefab_yaw_error_deg=mp_metrics.max_yaw_error_deg,
         unmatched_mprefabs=mp_metrics.unmatched,
         mprefab_counterpart_mismatches=mp_metrics.counterpart_mismatches,
+        max_convex_brush_error_hu=cb_metrics.max_error_hu,
+        unmatched_convex_brushes=cb_metrics.unmatched,
+        max_added_entity_error_hu=ae_metrics.max_error_hu,
+        unmatched_added_entities=ae_metrics.unmatched,
     )
 
 

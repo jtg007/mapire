@@ -228,6 +228,7 @@ class ManualProp:
     z_offset_hu: float = 0.0
     model_path: str | None = None
     model_id: str | None = None
+    scale: float = 1.0
 
     def __post_init__(self) -> None:
         if isinstance(self.model_path, str):

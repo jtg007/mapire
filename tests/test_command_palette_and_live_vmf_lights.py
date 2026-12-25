@@ -420,13 +420,13 @@ def test_qt_command_palette_procedural_startup_terrain_and_ux_guards() -> None:
     finally:
         win2.close()
 
-    # 9) Implicit biome preset (Highlands) materials also surface without explicit overrides.
-    hl_base = new_project_state()
-    hl_state = replace(
-        hl_base,
-        terrain_settings=replace(hl_base.terrain_settings, style=TerrainStyle.HIGHLANDS),
+    # 9) Implicit biome preset (Mountain Fortress) materials also surface without explicit overrides.
+    mf_base = new_project_state()
+    mf_state = replace(
+        mf_base,
+        terrain_settings=replace(mf_base.terrain_settings, style=TerrainStyle.MOUNTAIN_FORTRESS),
     )
-    win3 = MainWindow(ProjectController(hl_state), settings=None)
+    win3 = MainWindow(ProjectController(mf_state), settings=None)
     try:
         popup3 = win3.open_command_palette("alpine_snow")
         app.processEvents()

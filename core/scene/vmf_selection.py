@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import numpy as np
 
+from ..convex_brush_uv import is_clip_tool_material
 from ..mprefab import (
     VmfMprefabInstance,
     extract_vmf_mprefabs,
@@ -29,6 +30,7 @@ from ..mprefab import (
 )
 from .overlay import ProceduralZone, VmfBlockVolume, VmfOverlayDocument, VmfOverlayRoute
 from .vmf_clipboard import (
+    VmfClipboardConvexBrushItem,
     VmfClipboardEntityItem,
     VmfClipboardInstanceItem,
     VmfClipboardMprefabItem,
@@ -71,6 +73,7 @@ VmfSelectionKind = Literal[
     "structure",
     "instance",
     "mprefab",
+    "convex_brush",
 ]
 
 PICKABLE_VMF_ENTITY_KINDS: frozenset[str] = frozenset(
@@ -130,9 +133,17 @@ def hit_test_vmf_mprefab_2d(
 ) -> VmfMprefabInstance | None:
     """Return the topmost ``VmfMprefabInstance`` whose oriented 2D footprint contains ``(x, y)``."""
     for mp in reversed(mprefabs):
-        hx = max(24.0, 0.5 * (float(mp.bounds_max_hu[0]) - float(mp.bounds_min_hu[0])))
-        hy = max(24.0, 0.5 * (float(mp.bounds_max_hu[1]) - float(mp.bounds_min_hu[1])))
-        if _point_in_oriented_rect_2d(x, y, mp.origin[0], mp.origin[1], hx, hy, mp.angles[1], margin_hu):
+        bmin = mp.scaled_bounds_min_hu
+        bmax = mp.scaled_bounds_max_hu
+        yaw = float(mp.angles[1])
+        lcx = 0.5 * (float(bmin[0]) + float(bmax[0]))
+        lcy = 0.5 * (float(bmin[1]) + float(bmax[1]))
+        rad = math.radians(yaw)
+        cx = float(mp.origin[0]) + lcx * math.cos(rad) - lcy * math.sin(rad)
+        cy = float(mp.origin[1]) + lcx * math.sin(rad) + lcy * math.cos(rad)
+        hx = max(24.0, 0.5 * (float(bmax[0]) - float(bmin[0])))
+        hy = max(24.0, 0.5 * (float(bmax[1]) - float(bmin[1])))
+        if _point_in_oriented_rect_2d(x, y, cx, cy, hx, hy, yaw, margin_hu):
             return mp
     return None
 
@@ -354,18 +365,26 @@ def hit_test_vmf_mprefab_ray_3d(
     for mp in mprefabs:
         if _is_ref_hidden(quick_hide, "mprefab", mp.instance_id):
             continue
-        hx = max(24.0, 0.5 * (float(mp.bounds_max_hu[0]) - float(mp.bounds_min_hu[0])))
-        hy = max(24.0, 0.5 * (float(mp.bounds_max_hu[1]) - float(mp.bounds_min_hu[1])))
-        z_lo = min(-8.0, float(mp.bounds_min_hu[2]) - 8.0)
-        z_hi = max(48.0, float(mp.bounds_max_hu[2]) + 12.0)
+        bmin = mp.scaled_bounds_min_hu
+        bmax = mp.scaled_bounds_max_hu
+        yaw = float(mp.angles[1])
+        lcx = 0.5 * (float(bmin[0]) + float(bmax[0]))
+        lcy = 0.5 * (float(bmin[1]) + float(bmax[1]))
+        rad = math.radians(yaw)
+        cx = float(mp.origin[0]) + lcx * math.cos(rad) - lcy * math.sin(rad)
+        cy = float(mp.origin[1]) + lcx * math.sin(rad) + lcy * math.cos(rad)
+        hx = max(24.0, 0.5 * (float(bmax[0]) - float(bmin[0])))
+        hy = max(24.0, 0.5 * (float(bmax[1]) - float(bmin[1])))
+        z_lo = min(-8.0, float(bmin[2]) - 8.0)
+        z_hi = max(48.0, float(bmax[2]) + 12.0)
         if cut_z is not None:
             z_base = float(mp.origin[2])
-            if z_base + float(mp.bounds_min_hu[2]) > cut_z and z_base > cut_z:
+            if z_base + float(bmin[2]) > cut_z and z_base > cut_z:
                 continue
             z_hi = min(z_hi, cut_z - z_base)
             if z_hi < z_lo:
                 continue
-        t = _ray_obb_z_yaw_intersect(ro, rd, mp.origin, mp.angles[1], hx + 12.0, hy + 12.0, z_lo, z_hi)
+        t = _ray_obb_z_yaw_intersect(ro, rd, (cx, cy, float(mp.origin[2])), yaw, hx + 12.0, hy + 12.0, z_lo, z_hi)
         if t is not None and (best is None or t < best[1]):
             best = (mp, t)
     return best
@@ -408,6 +427,7 @@ def hit_test_vmf_non_entity_2d(
     max_z: float | None = None,
     quick_hide: "VmfQuickHideState | None" = None,
     surface: Any = None,
+    hide_clip_volumes: bool = False,
 ) -> VmfSelectionRef | None:
     """Unified 2D pick order for visible non-entity VMF items: structure -> instance -> mprefab -> route -> zone -> foliage."""
     cut_z = float(max_z) if max_z is not None else None
@@ -436,11 +456,38 @@ def hit_test_vmf_non_entity_2d(
         m
         for m in extract_vmf_mprefabs(overlay)
         if not _is_ref_hidden(quick_hide, "mprefab", m.instance_id)
-        and (cut_z is None or min(float(m.origin[2]), float(m.origin[2]) + float(m.bounds_min_hu[2])) <= cut_z)
+        and (
+            cut_z is None
+            or min(float(m.origin[2]), float(m.origin[2]) + float(m.scaled_bounds_min_hu[2])) <= cut_z
+        )
     ]
     mp = hit_test_vmf_mprefab_2d(mps, x, y)
     if mp is not None:
         return VmfSelectionRef("mprefab", mp.instance_id)
+
+    if overlay.convex_brushes:
+        best_brush_id: str | None = None
+        best_brush_z = -1e18
+        for brush in overlay.convex_brushes:
+            if _is_ref_hidden(quick_hide, "convex_brush", brush.brush_id):
+                continue
+            if hide_clip_volumes and all(is_clip_tool_material(f.material) for f in brush.faces):
+                continue
+            bmin, bmax = brush.bounds_min, brush.bounds_max
+            if cut_z is not None and float(bmin[2]) > cut_z:
+                continue
+            if x < float(bmin[0]) - 2.0 or x > float(bmax[0]) + 2.0 or y < float(bmin[1]) - 2.0 or y > float(bmax[1]) + 2.0:
+                continue
+            hit = brush.raycast_face((float(x), float(y), float(bmax[2]) + 64.0), (0.0, 0.0, -1.0))
+            if hit is not None:
+                hz = float(bmax[2]) + 64.0 - float(hit[0])
+                if cut_z is not None and hz > cut_z + 1e-2:
+                    continue
+                if hz > best_brush_z:
+                    best_brush_z = hz
+                    best_brush_id = brush.brush_id
+        if best_brush_id is not None:
+            return VmfSelectionRef("convex_brush", best_brush_id)
 
     if overlay.routes:
         rts = [r for r in overlay.routes if not _is_ref_hidden(quick_hide, "overlay_route", r.route_id)]
@@ -482,6 +529,7 @@ def hit_test_vmf_non_entity_3d(
     *,
     max_z: float | None = None,
     quick_hide: "VmfQuickHideState | None" = None,
+    hide_clip_volumes: bool = False,
 ) -> VmfSelectionRef | None:
     """Unified 3D ray pick for visible structures, instances, mprefabs, routes, block volumes, and procedural zones."""
     if not (
@@ -490,6 +538,7 @@ def hit_test_vmf_non_entity_3d(
         or overlay.routes
         or overlay.helper_volumes
         or overlay.procedural_zones
+        or overlay.convex_brushes
     ):
         return None
     from .vmf_non_entity_pick_index import get_non_entity_pick_index_3d
@@ -500,6 +549,7 @@ def hit_test_vmf_non_entity_3d(
         surface_hit_xyz=surface_hit_xyz,
         max_z=max_z,
         quick_hide=quick_hide,
+        hide_clip_volumes=hide_clip_volumes,
     )
 
 
@@ -589,6 +639,27 @@ def move_vmf_selection_ref(
         nxt = upsert_vmf_mprefab(ov, replace(mp, origin=origin))
         backend.apply_overlay(nxt, record_history=record_history, preview_key=f"mprefab:{mp.instance_id}")
         return True
+    if ref.kind == "convex_brush":
+        brush = next((b for b in ov.convex_brushes if b.brush_id == ref.item_id), None)
+        if brush is None:
+            return False
+        cx, cy, cz = brush.origin
+        dx, dy = tx - cx, ty - cy
+        if ground_snap:
+            hit = backend.surface.sample_ground(tx, ty, ref_z=cz)
+            if hit is not None:
+                dz = float(hit.z) - float(brush.bounds_min[2])
+            else:
+                dz = tz - cz
+        else:
+            dz = tz - cz
+        moved_brush = brush.translated(dx, dy, dz, texture_lock=True)
+        backend.apply_overlay(
+            ov.with_convex_brush(moved_brush),
+            record_history=record_history,
+            preview_key=f"convex_brush:{brush.brush_id}",
+        )
+        return True
     if ref.kind == "block_volume":
         vol = next((v for v in ov.block_volumes() if v.volume_id == ref.item_id), None)
         if vol is None:
@@ -665,6 +736,7 @@ def delete_vmf_selection_refs(
     inst_ids: list[str] = []
     vol_ids: list[str] = []
     mprefab_ids: list[str] = []
+    brush_ids: list[str] = []
 
     for ref in refs:
         if ref.kind == "entity":
@@ -694,6 +766,8 @@ def delete_vmf_selection_refs(
             inst_ids.append(ref.item_id)
         elif ref.kind == "mprefab":
             mprefab_ids.append(ref.item_id)
+        elif ref.kind == "convex_brush":
+            brush_ids.append(ref.item_id)
 
     if vol_ids:
         before = len(doc.block_volumes())
@@ -712,6 +786,10 @@ def delete_vmf_selection_refs(
         if nxt != doc:
             doc = nxt
             deleted += 1
+    if brush_ids:
+        before = len(doc.convex_brushes)
+        doc = doc.without_convex_brushes(brush_ids)
+        deleted += max(0, before - len(doc.convex_brushes))
 
     if deleted > 0 and doc != backend.overlay:
         backend.apply_overlay(doc, record_history=record_history)
@@ -720,6 +798,7 @@ def delete_vmf_selection_refs(
 
 __all__ = [
     "PICKABLE_VMF_ENTITY_KINDS",
+    "VmfClipboardConvexBrushItem",
     "VmfClipboardEntityItem",
     "VmfClipboardInstanceItem",
     "VmfClipboardMprefabItem",

@@ -27,6 +27,7 @@ from .spatial_index import ObjectSpatialIndex
 from .vmf_audit import SkyCameraFogSnapshot
 from .vmf_displacements import VmfDisplacementPatch
 from .vmf_visgroups import VmfBaseVisgroupIndex
+from .vmf_world_brush_thaw import BaseVmfSolidSnapshot
 
 VMF_WAVE1_CAPABILITIES = SceneCapabilities(supports_procedural_generation=False, read_only_base=True)
 VMF_WAVE2_CAPABILITIES = SceneCapabilities(
@@ -108,6 +109,7 @@ class VmfBaseSceneData:
     bvh: TriangleBVH | None = field(default=None, compare=False, repr=False)
     visgroups: VmfBaseVisgroupIndex | None = None
     solid_side_groups: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    base_solids: tuple[BaseVmfSolidSnapshot, ...] = ()
 
 
 class MeshSurfaceQuery:

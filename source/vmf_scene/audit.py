@@ -13,6 +13,7 @@ Runs off the Qt main thread (invoked via :class:`source.vmf_scene_io_service.Vmf
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -36,6 +37,24 @@ from .vmf_preview_assets import _TieredAssetReader
 
 # Hammer / VBSP built-in tool materials that never need loose custom VMT checks when game_dir is absent
 _TOOLS_PREFIX = "tools/"
+_STATELESS_TERRAIN_MAT_RE = re.compile(
+    r"^terrain_generator/(?:skyboxfade_[0-9a-f]{6}|cloud_abyss_sea_l[0-3]_[0-9a-f]{6}|"
+    r"canyon_mist_card_[0-9a-f]{6}|water_(?:skybox_)?(?:tropical|lake|ocean)_[0-9a-f]{6})$"
+)
+_VMT_DECAL_ONE_RE = re.compile(r'["\']?\$decal["\']?\s+["\']?1(?:\.0+)?["\']?', re.IGNORECASE)
+_VMT_ENVMAP_RE = re.compile(r'["\']?\$envmap["\']?\s+["\']?[^\s"\'}]+', re.IGNORECASE)
+
+
+def _strip_vmt_comments(vmt_text: str) -> str:
+    return "\n".join(line.split("//", 1)[0] for line in vmt_text.splitlines())
+
+
+def _overlay_vmt_missing_decal_flag(vmt_text: str) -> tuple[bool, bool]:
+    """Return ``(missing_decal_1, has_envmap)`` for an ``info_overlay`` VMT."""
+    body = _strip_vmt_comments(vmt_text)
+    has_decal = bool(_VMT_DECAL_ONE_RE.search(body))
+    has_envmap = bool(_VMT_ENVMAP_RE.search(body))
+    return (not has_decal), has_envmap
 
 
 def _safe_float_opt(raw: str | None) -> float | None:
@@ -165,9 +184,42 @@ def audit_vmf_scene(
                 if norm_m:
                     referenced_materials.add(norm_m)
 
-    # Include non-destructive overlay additions in pre-compile counts
+    # Include non-destructive overlay additions in pre-compile counts & material inventory
+    overlay_info_overlay_mats: set[str] = set()
+    overlay_sky_cameras: list[SkyCameraFogSnapshot] = []
     for added in overlay.added_entities:
         all_entity_classnames.append(added.classname)
+        cls_l = added.classname.strip().lower()
+        kv_ci = {str(k).strip().lower(): str(v).strip() for k, v in added.keyvalues}
+        if cls_l == "info_overlay":
+            ov_mat = _normalize_vmt_name(kv_ci.get("material", ""))
+            if ov_mat:
+                referenced_materials.add(ov_mat)
+                overlay_info_overlay_mats.add(ov_mat)
+        elif cls_l == "sky_camera":
+            overlay_sky_cameras.append(
+                SkyCameraFogSnapshot(
+                    hammer_id=None,
+                    scale=_safe_float_opt(kv_ci.get("scale", "16")) or 16.0,
+                    fogenable=kv_ci.get("fogenable", "0") not in ("", "0"),
+                    fogcolor=kv_ci.get("fogcolor", ""),
+                    fogstart=_safe_float_opt(kv_ci.get("fogstart", "")),
+                    fogend=_safe_float_opt(kv_ci.get("fogend", "")),
+                    fogmaxdensity=_safe_float_opt(kv_ci.get("fogmaxdensity", "")),
+                )
+            )
+    if overlay_sky_cameras:
+        # Mirror exporter.py: overlay sky_camera replaces base-VMF sky_camera cleanly.
+        sky_cameras = list(overlay_sky_cameras)
+    for cb in overlay.convex_brushes:
+        brushes += 1
+        brush_sides += cb.face_count
+        if cb.target_class != "worldspawn":
+            all_entity_classnames.append(cb.target_class)
+        for face in cb.faces:
+            cb_mat = _normalize_vmt_name(face.material)
+            if cb_mat:
+                referenced_materials.add(cb_mat)
     for proc_obj in backend.evaluated_procedural_objects():
         all_entity_classnames.append(proc_obj.classname)
     for bvol in overlay.block_volumes():
@@ -209,6 +261,7 @@ def audit_vmf_scene(
     bounds_by_model: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {}
     missing_models: list[str] = []
     missing_materials: list[str] = []
+    non_decal_overlay_materials: list[str] = []
 
     bounds_resolver = ModelBoundsResolver(
         vmf_path=vmf_path,
@@ -234,10 +287,23 @@ def audit_vmf_scene(
 
         if asset_reader is not None:
             for mat in sorted(referenced_materials):
-                if not mat or mat.startswith(_TOOLS_PREFIX) or mat in ("(default)", "nodraw"):
+                if (
+                    not mat
+                    or mat.startswith(_TOOLS_PREFIX)
+                    or mat in ("(default)", "nodraw")
+                    or _STATELESS_TERRAIN_MAT_RE.match(mat)
+                ):
                     continue
-                if asset_reader.read(f"materials/{mat}.vmt") is None:
+                raw_vmt = asset_reader.read(f"materials/{mat}.vmt")
+                if raw_vmt is None:
                     missing_materials.append(mat)
+                elif mat in overlay_info_overlay_mats:
+                    missing_decal, has_envmap = _overlay_vmt_missing_decal_flag(
+                        raw_vmt.decode("utf-8", errors="replace")
+                    )
+                    if missing_decal:
+                        tag = f"{mat} ($envmap)" if has_envmap else mat
+                        non_decal_overlay_materials.append(tag)
     finally:
         bounds_resolver.close()
         if asset_reader is not None:
@@ -257,6 +323,7 @@ def audit_vmf_scene(
             sky_cameras=tuple(sky_cameras),
             missing_models=tuple(missing_models),
             missing_materials=tuple(missing_materials),
+            non_decal_overlay_materials=tuple(non_decal_overlay_materials),
             bounds_by_model=bounds_by_model,
             asset_check_available=has_asset_sources,
         )

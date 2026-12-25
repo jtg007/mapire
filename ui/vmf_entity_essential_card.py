@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
@@ -33,6 +34,13 @@ from PySide6.QtWidgets import (
 from core.scene.entity_catalog import EntityClassMetadata, EntityKvSpec
 from core.scene.interfaces import SceneObject
 from core.scene.vmf_lights import is_vmf_light_classname
+from core.stock_prop_scaling import (
+    STOCK_PROP_SCALE_DEFAULT,
+    STOCK_PROP_SCALE_MAX,
+    STOCK_PROP_SCALE_MIN,
+    STOCK_PROP_SCALE_STEP,
+    quantize_stock_prop_scale,
+)
 
 from .inspector_ui import inspector_field_label
 from .scrub_slider import ScrubSlider
@@ -133,6 +141,9 @@ class VmfEntityEssentialCard(QFrame):
     """Elevated contextual essential controls card tailored to prop, light, gameplay, or generic entities."""
 
     kv_changed = Signal(str, object, bool)  # (object_id, dict[str, str], record_history)
+    prop_scale_previewed = Signal(float)
+    prop_scale_committed = Signal(float)
+    prop_scale_cancelled = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -234,6 +245,32 @@ class VmfEntityEssentialCard(QFrame):
         grid.addWidget(self.prop_skin_spin, 0, 3)
         grid.addWidget(inspector_field_label(self._prop_page, "Fade", min_width=64), 1, 0)
         grid.addWidget(self.prop_fade_combo, 1, 1, 1, 3)
+
+        self._prop_scale_label = inspector_field_label(self._prop_page, "Scale", min_width=64)
+        self.prop_scale_field = AxisScrubField(
+            "",
+            axis_key="z",
+            minimum=STOCK_PROP_SCALE_MIN,
+            maximum=STOCK_PROP_SCALE_MAX,
+            step=STOCK_PROP_SCALE_STEP,
+            decimals=2,
+            suffix="×",
+            parent=self._prop_page,
+        )
+        self.prop_scale_field.setToolTip(
+            "Uniform prop_static scale on the 0.05 grid (0.25×–4.00×; live GPU preview, 1-Undo commit, Esc cancels)."
+        )
+        self.prop_scale_field.valuePreviewed.connect(self._on_prop_scale_previewed)
+        self.prop_scale_field.valueCommitted.connect(self._on_prop_scale_committed)
+        self.prop_scale_field.valueCancelled.connect(self._on_prop_scale_cancelled)
+        self.prop_scale_reset_btn = QPushButton("1.00×", self._prop_page)
+        self.prop_scale_reset_btn.setObjectName("subtleButton")
+        self.prop_scale_reset_btn.setFixedHeight(28)
+        self.prop_scale_reset_btn.setToolTip("Reset prop_static scale to 1.00× (zero-overhead original VPK model).")
+        self.prop_scale_reset_btn.clicked.connect(self._on_prop_scale_reset)
+        grid.addWidget(self._prop_scale_label, 2, 0)
+        grid.addWidget(self.prop_scale_field, 2, 1, 1, 2)
+        grid.addWidget(self.prop_scale_reset_btn, 2, 3)
         lay.addLayout(grid)
 
         sw_row = QHBoxLayout()
@@ -436,6 +473,8 @@ class VmfEntityEssentialCard(QFrame):
             self.prop_skin_spin,
             self.prop_solid_combo,
             self.prop_fade_combo,
+            self.prop_scale_field,
+            self.prop_scale_reset_btn,
             self.prop_shadows_switch,
             self.prop_foliage_switch,
             self.light_color_swatch,
@@ -561,6 +600,12 @@ class VmfEntityEssentialCard(QFrame):
         self.prop_shadows_switch.setChecked(kv.get("disableshadows", "0").strip() != "1")
         foliage_on = kv.get("disableselfshadowing", "0").strip() == "1" and kv.get("ignorenormals", "0").strip() == "1"
         self.prop_foliage_switch.setChecked(foliage_on)
+        is_static_prop = self._obj is not None and self._obj.classname.strip().lower() == "prop_static"
+        self._prop_scale_label.setVisible(is_static_prop)
+        self.prop_scale_field.setVisible(is_static_prop)
+        self.prop_scale_reset_btn.setVisible(is_static_prop)
+        if is_static_prop and self._obj is not None:
+            self.prop_scale_field.setValue(float(getattr(self._obj, "scale", 1.0)))
 
     def _sync_light_controls(self, obj: SceneObject, kv: dict[str, str]) -> None:
         raw_light = kv.get("_light", "255 245 220 400")
@@ -651,6 +696,37 @@ class VmfEntityEssentialCard(QFrame):
             return
         val = "1" if checked else "0"
         self.kv_changed.emit(self._obj.object_id, {"disableselfshadowing": val, "ignorenormals": val}, True)
+
+    def _on_prop_scale_previewed(self, val: float) -> None:
+        if self._updating or self._obj is None:
+            return
+        self.prop_scale_previewed.emit(quantize_stock_prop_scale(val))
+
+    def _on_prop_scale_committed(self, val: float) -> None:
+        if self._updating or self._obj is None:
+            return
+        q_val = quantize_stock_prop_scale(val)
+        self._updating = True
+        try:
+            self.prop_scale_field.setValue(q_val)
+        finally:
+            self._updating = False
+        self.prop_scale_committed.emit(q_val)
+
+    def _on_prop_scale_cancelled(self, _restored: float) -> None:
+        if self._updating or self._obj is None:
+            return
+        self.prop_scale_cancelled.emit()
+
+    def _on_prop_scale_reset(self) -> None:
+        if self._updating or self._obj is None:
+            return
+        self._updating = True
+        try:
+            self.prop_scale_field.setValue(STOCK_PROP_SCALE_DEFAULT)
+        finally:
+            self._updating = False
+        self.prop_scale_committed.emit(STOCK_PROP_SCALE_DEFAULT)
 
     def _on_light_brightness_changed(self, val: int) -> None:
         self.light_brightness_slider.set_display_text("Brightness", str(int(val)))

@@ -201,6 +201,47 @@ class VmfEditingService:
         self._session.bind_vmf_preview(loaded.backend, loaded.preview_package, loaded.preview_error)
         return loaded
 
+    def create_blank_vmf_file(
+        self,
+        target_path: str | Path,
+        *,
+        skyname: str | None = None,
+        structural_grid_hu: int | None = 16,
+        overwrite: bool = False,
+        write_initial_sidecar: bool = True,
+    ):
+        """Write a persistent minimal blank ``.vmf`` + initial sidecar via ``VmfSceneIoService``."""
+        return self._vmf_io.create_blank_vmf_file(
+            target_path,
+            skyname=skyname,
+            structural_grid_hu=structural_grid_hu,
+            overwrite=overwrite,
+            write_initial_sidecar=write_initial_sidecar,
+        )
+
+    def create_blank_scene(
+        self,
+        target_path: str | Path,
+        *,
+        skyname: str | None = None,
+        structural_grid_hu: int | None = 16,
+        overwrite: bool = False,
+        build_preview_package: bool = True,
+    ) -> VmfSceneLoadResult:
+        """Create a persistent blank VMF on disk and open it in non-destructive VMF overlay mode."""
+        written = self.create_blank_vmf_file(
+            target_path,
+            skyname=skyname,
+            structural_grid_hu=structural_grid_hu,
+            overwrite=overwrite,
+            write_initial_sidecar=True,
+        )
+        return self.open_scene(
+            written.vmf_path,
+            load_sidecar=True,
+            build_preview_package=build_preview_package,
+        )
+
     def close_scene(self) -> None:
         """Exit non-destructive VMF overlay mode and return cleanly to procedural project mode."""
         if self.scene_controller.is_external_scene_active:
@@ -428,9 +469,10 @@ class VmfEditingService:
         z: float | None = None,
         yaw_deg: float = 0.0,
         z_offset_hu: float = 0.0,
+        scale: float = 1.0,
     ) -> SceneObject | None:
         return self._empires.place_catalog_entry(
-            entry, x, y, z=z, yaw_deg=yaw_deg, z_offset_hu=z_offset_hu
+            entry, x, y, z=z, yaw_deg=yaw_deg, z_offset_hu=z_offset_hu, scale=scale
         )
 
     def place_catalog_spray_cluster(
@@ -443,9 +485,10 @@ class VmfEditingService:
         radius_hu: float = 320.0,
         count: int = 6,
         z_offset_hu: float = 0.0,
+        scale: float = 1.0,
     ) -> tuple[SceneObject, ...]:
         return self._empires.place_catalog_spray_cluster(
-            entry, x, y, z=z, radius_hu=radius_hu, count=count, z_offset_hu=z_offset_hu
+            entry, x, y, z=z, radius_hu=radius_hu, count=count, z_offset_hu=z_offset_hu, scale=scale
         )
 
     def add_overlay_route(

@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from core.stock_prop_scaling import quantize_stock_prop_scale, validate_stock_prop_scale
+
 from core import (
     AddBuildPlot,
     AddFoliageEraseStrokes,
@@ -305,6 +307,10 @@ class ProjectController:
         return self._project_path
 
     @property
+    def last_saved_revision(self) -> int | None:
+        return self._history.last_saved_revision
+
+    @property
     def document_revision(self) -> int:
         """Monotonic counter bumped whenever a project is opened or replaced via New Project."""
 
@@ -435,6 +441,10 @@ class ProjectController:
         self._history = ProjectHistory(state, max_depth=self._history.max_depth)
         self._saved_state = saved
         self._project_path = path
+        if path is not None:
+            self._history.mark_saved()
+        else:
+            self._history.clear_saved_revision()
         self._document_revision += 1
         self._view_cache.reset(
             self.state,
@@ -515,8 +525,37 @@ class ProjectController:
         save_project(document, target)
         self._project_path = target
         self._saved_state = document
+        self._history.mark_saved()
         self._notify()
         return target
+
+    def save_checkpoint(
+        self,
+        *,
+        path: str | Path | None = None,
+        checkpoint_label: str | None = None,
+    ) -> dict[str, object]:
+        """Atomically persist the procedural project plus an optional named snapshot."""
+        from core.scene.overlay_history import validate_checkpoint_label
+
+        clean_label = validate_checkpoint_label(checkpoint_label) if checkpoint_label else None
+        main_saved = self.save(path)
+        checkpoint_saved: Path | None = None
+        if clean_label is not None:
+            suffix = main_saved.suffix or ".json"
+            snap_target = main_saved.with_name(f"{main_saved.stem}.checkpoint_{clean_label}{suffix}")
+            save_project(self.document_state, snap_target)
+            checkpoint_saved = snap_target
+        return {
+            "ok": True,
+            "workflow": "procedural",
+            "overlay_path": str(main_saved),
+            "checkpoint_path": str(checkpoint_saved) if checkpoint_saved is not None else None,
+            "checkpoint_label": clean_label,
+            "scene_revision": int(self.state_revision),
+            "last_saved_revision": self.last_saved_revision,
+            "has_unsaved_changes": bool(self.dirty),
+        }
 
     def open(self, path: str | Path) -> ProjectState:
         """Load a project, reset history, and mark it clean only after success."""
@@ -620,6 +659,7 @@ class ProjectController:
         *,
         yaw_degrees: float = 0.0,
         z_offset_hu: float = 0.0,
+        scale: float = 1.0,
         skin: int = 0,
         solid: bool = True,
         emit_vis_blockers: bool = True,
@@ -630,6 +670,7 @@ class ProjectController:
     ) -> MprefabInstance:
         """Place one ``.mprefab`` instance (plus symmetric partners when active) in 1 Undo step."""
 
+        from core.mprefab_scaling import quantize_mprefab_scale
         from core.symmetry import mirror_mprefab_instances
 
         existing_ids = {i.instance_id for i in self.state.mprefab_instances}
@@ -642,6 +683,7 @@ class ProjectController:
             y=cy,
             yaw_degrees=float(yaw_degrees) % 360.0,
             z_offset_hu=float(z_offset_hu),
+            scale=quantize_mprefab_scale(scale),
             skin=int(skin),
             solid=bool(solid),
             emit_vis_blockers=bool(emit_vis_blockers),
@@ -667,6 +709,7 @@ class ProjectController:
         asset_id: str,
         poses: Sequence[tuple[float, float, float, float]],
         *,
+        scale: float = 1.0,
         skin: int = 0,
         solid: bool = True,
         emit_vis_blockers: bool = True,
@@ -676,10 +719,12 @@ class ProjectController:
     ) -> tuple[MprefabInstance, ...]:
         """Place a row/batch of ``.mprefab`` poses (plus symmetric partners) in 1 atomic Undo step."""
 
+        from core.mprefab_scaling import quantize_mprefab_scale
         from core.symmetry import mirror_mprefab_instances
 
         if not poses:
             return ()
+        q_scale = quantize_mprefab_scale(scale)
         existing_ids = {i.instance_id for i in self.state.mprefab_instances}
         cmds: list[Command] = []
         primaries: list[MprefabInstance] = []
@@ -694,6 +739,7 @@ class ProjectController:
                 y=cy,
                 yaw_degrees=float(yaw_deg) % 360.0,
                 z_offset_hu=float(z_off),
+                scale=q_scale,
                 skin=int(skin),
                 solid=bool(solid),
                 emit_vis_blockers=bool(emit_vis_blockers),
@@ -757,6 +803,7 @@ class ProjectController:
                             y=my,
                             yaw_degrees=mprefab_symmetric_yaw(instance.yaw_degrees, sub),
                             z_offset_hu=instance.z_offset_hu,
+                            scale=instance.scale,
                             skin=instance.skin,
                             solid=instance.solid,
                             emit_vis_blockers=instance.emit_vis_blockers,
@@ -766,6 +813,110 @@ class ProjectController:
                     )
                 )
         return self.execute(cmds[0] if len(cmds) == 1 else CompoundCommand(tuple(cmds)))
+
+    def _build_mprefab_scale_command(
+        self,
+        instance_ids: Sequence[str],
+        scale: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> Command | None:
+        from core.mprefab_scaling import quantize_mprefab_scale
+        from core.symmetry import find_symmetric_mprefabs
+
+        q_scale = quantize_mprefab_scale(scale)
+        by_id = {m.instance_id: m for m in self.state.mprefab_instances}
+        target_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in instance_ids:
+            iid = str(raw_id)
+            if iid in by_id and iid not in seen:
+                seen.add(iid)
+                target_ids.append(iid)
+                if symmetry_mode is not SymmetryMode.OFF:
+                    for partner, _sub in find_symmetric_mprefabs(
+                        self.state.mprefab_instances,
+                        self.state.mprefab_definitions,
+                        iid,
+                        symmetry_mode,
+                    ):
+                        if partner.instance_id not in seen:
+                            seen.add(partner.instance_id)
+                            target_ids.append(partner.instance_id)
+        if not target_ids:
+            return None
+        cmds = tuple(
+            UpdateMprefabInstance(replace(by_id[iid], scale=q_scale))
+            for iid in target_ids
+        )
+        return cmds[0] if len(cmds) == 1 else CompoundCommand(cmds)
+
+    def preview_mprefab_scale(
+        self,
+        instance_ids: Sequence[str],
+        scale: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+        transaction_key: str = "mprefab_scale",
+    ) -> ProjectState:
+        """Apply live 0.05-grid scale preview on the single ProjectHistory stack without pushing Undo."""
+
+        cmd = self._build_mprefab_scale_command(instance_ids, scale, symmetry_mode=symmetry_mode)
+        if cmd is None:
+            return self.state
+        self._history.preview(cmd, transaction_key=transaction_key)
+        self._sync_views(defer_views=True, retain_previous_views=True)
+        self._notify()
+        return self.state
+
+    def commit_mprefab_scale_preview(
+        self,
+        instance_ids: Sequence[str] | None = None,
+        scale: float | None = None,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+        transaction_key: str = "mprefab_scale",
+    ) -> ProjectState:
+        """Commit an active ``.mprefab`` scale preview (or discrete scale change) as 1 atomic Undo step."""
+
+        cmd = (
+            self._build_mprefab_scale_command(instance_ids, scale, symmetry_mode=symmetry_mode)
+            if (instance_ids is not None and scale is not None)
+            else None
+        )
+        before_state = self.state
+        if cmd is not None:
+            self._history.commit_preview(cmd, transaction_key=transaction_key)
+        else:
+            self._history.commit_preview(None, transaction_key=transaction_key)
+        if self.state != before_state or cmd is not None:
+            self._sync_views()
+            self._notify()
+        return self.state
+
+    def cancel_mprefab_scale_preview(self) -> bool:
+        """Discard any active ``.mprefab`` scale preview and restore pre-drag state cleanly."""
+
+        restored = self._history.cancel_preview()
+        if restored is None:
+            return False
+        self._sync_views()
+        self._notify()
+        return True
+
+    def set_mprefab_scale(
+        self,
+        instance_ids: Sequence[str],
+        scale: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Set quantized ``0.05``-grid scale on one or more ``.mprefab`` instances in 1 atomic Undo step."""
+
+        cmd = self._build_mprefab_scale_command(instance_ids, scale, symmetry_mode=symmetry_mode)
+        if cmd is None:
+            return self.state
+        return self.execute(cmd)
 
     def rotate_mprefab_selections(
         self,
@@ -1809,6 +1960,7 @@ class ProjectController:
         variant: int = 0,
         z_offset_hu: float = 0.0,
         model_path: str | None = None,
+        scale: float = 1.0,
         prop_id: str | None = None,
         mirror: Point2D | None = None,
         mirror_yaw: float | None = None,
@@ -1816,6 +1968,7 @@ class ProjectController:
     ) -> ManualProp:
         from core.symmetry import symmetric_transforms
 
+        q_scale = validate_stock_prop_scale(scale, strict_grid=False)
         used = {item.prop_id for item in self.state.manual_props}
         first_id = prop_id or self._next_id("prop", used)
         used.add(first_id)
@@ -1828,6 +1981,7 @@ class ProjectController:
             int(variant),
             float(z_offset_hu),
             model_path=model_path,
+            scale=q_scale,
         )
         partners: list[ManualProp] = []
         if symmetry_mode is not SymmetryMode.OFF:
@@ -1844,6 +1998,7 @@ class ProjectController:
                         int(variant),
                         float(z_offset_hu),
                         model_path=model_path,
+                        scale=q_scale,
                     )
                 )
         elif mirror is not None and (abs(mirror.x - x) > 1e-3 or abs(mirror.y - y) > 1e-3):
@@ -1860,6 +2015,7 @@ class ProjectController:
                     int(variant),
                     float(z_offset_hu),
                     model_path=model_path,
+                    scale=q_scale,
                 )
             )
         if partners:
@@ -2410,6 +2566,105 @@ class ProjectController:
             return self.execute(commands[0])
         return self.execute(CompoundCommand(tuple(commands)))
 
+    def _build_prop_scale_command(
+        self,
+        prop_ids: Sequence[str],
+        scale: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> Command | None:
+        q_scale = quantize_stock_prop_scale(scale)
+        manual_ids = {p.prop_id for p in self.state.manual_props}
+        props_by_id = {p.prop_id: p for p in self.props_for_edit()}
+        target_ids: list[str] = []
+        seen: set[str] = set()
+        for pid in prop_ids:
+            if pid in props_by_id and pid not in seen:
+                seen.add(pid)
+                target_ids.append(pid)
+                if symmetry_mode is not SymmetryMode.OFF:
+                    for partner_id in self._symmetric_partner_ids(Selection.prop(pid), symmetry_mode):
+                        if partner_id in props_by_id and partner_id not in seen:
+                            seen.add(partner_id)
+                            target_ids.append(partner_id)
+        if not target_ids:
+            return None
+        commands: list[Command] = []
+        for pid in target_ids:
+            prop = props_by_id[pid]
+            updated = replace(prop, scale=q_scale)
+            if pid in manual_ids:
+                commands.append(UpdateManualProp(updated))
+            elif pid.startswith("generated:"):
+                commands.append(SetGeneratedPropOverride(pid, updated))
+        if not commands:
+            return None
+        return commands[0] if len(commands) == 1 else CompoundCommand(tuple(commands))
+
+    def preview_prop_scale(
+        self,
+        prop_ids: Sequence[str],
+        scale: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+        transaction_key: str = "prop_scale",
+    ) -> ProjectState:
+        """Apply live 0.05-grid stock-prop scale preview without pushing an Undo entry."""
+
+        cmd = self._build_prop_scale_command(prop_ids, scale, symmetry_mode=symmetry_mode)
+        if cmd is None:
+            return self.state
+        self._history.preview(cmd, transaction_key=transaction_key)
+        self._sync_views(defer_views=True, retain_previous_views=True)
+        self._notify()
+        return self.state
+
+    def commit_prop_scale_preview(
+        self,
+        prop_ids: Sequence[str] | None = None,
+        scale: float | None = None,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+        transaction_key: str = "prop_scale",
+    ) -> ProjectState:
+        """Commit an active stock-prop scale preview (or discrete scale edit) as 1 atomic Undo step."""
+
+        cmd = (
+            self._build_prop_scale_command(prop_ids, scale, symmetry_mode=symmetry_mode)
+            if (prop_ids is not None and scale is not None)
+            else None
+        )
+        before_state = self.state
+        self._history.commit_preview(cmd, transaction_key=transaction_key)
+        if self.state != before_state or cmd is not None:
+            self._sync_views()
+            self._notify()
+        return self.state
+
+    def cancel_prop_scale_preview(self) -> bool:
+        """Discard an active stock-prop scale preview and restore pre-drag state cleanly."""
+
+        restored = self._history.cancel_preview()
+        if restored is None:
+            return False
+        self._sync_views()
+        self._notify()
+        return True
+
+    def set_prop_scale(
+        self,
+        prop_ids: Sequence[str],
+        scale: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Set quantized uniform stock-prop scale on one or more props in 1 atomic Undo step."""
+
+        cmd = self._build_prop_scale_command(prop_ids, scale, symmetry_mode=symmetry_mode)
+        if cmd is None:
+            return self.state
+        return self.execute(cmd)
+
     def update_prop_selections(
         self,
         selections: Sequence[Selection],
@@ -2420,6 +2675,7 @@ class ProjectController:
         z_offset_hu: float | None = None,
         model_path: str | None = None,
         update_model_path: bool = False,
+        scale: float | None = None,
     ) -> ProjectState:
         """Update attributes on one or more selected props in one atomic Undo step."""
 
@@ -2427,6 +2683,7 @@ class ProjectController:
         props_by_id = {p.prop_id: p for p in self.props_for_edit()}
         commands: list[Command] = []
         seen: set[str] = set()
+        q_scale = quantize_stock_prop_scale(scale) if scale is not None else None
         for sel in selections:
             if sel.kind is not SelectionKind.PROP or sel.object_id in seen:
                 continue
@@ -2441,6 +2698,7 @@ class ProjectController:
                 yaw_degrees=prop.yaw_degrees if yaw_degrees is None else float(yaw_degrees) % 360.0,
                 z_offset_hu=prop.z_offset_hu if z_offset_hu is None else float(z_offset_hu),
                 model_path=model_path if update_model_path else prop.model_path,
+                scale=prop.scale if q_scale is None else q_scale,
             )
             if updated == prop:
                 continue
@@ -2502,6 +2760,10 @@ class ProjectController:
                     other_commands.append(RemoveStructure(oid))
                 elif selection.kind is SelectionKind.MPREFAB:
                     other_commands.append(RemoveMprefabInstance(oid))
+                elif selection.kind is SelectionKind.CONVEX_BRUSH:
+                    from core.convex_brush_commands import RemoveConvexBrush
+
+                    other_commands.append(RemoveConvexBrush(oid))
                 elif selection.kind is SelectionKind.JUNCTION:
                     other_commands.append(RemoveJunction(oid, cascade_routes=cascade_routes))
         commands = [*route_commands, *other_commands]
@@ -2542,6 +2804,8 @@ class ProjectController:
             return any(s.structure_id == selection.object_id for s in self.state.structures)
         if selection.kind is SelectionKind.MPREFAB:
             return any(m.instance_id == selection.object_id for m in self.state.mprefab_instances)
+        if selection.kind is SelectionKind.CONVEX_BRUSH:
+            return any(b.brush_id == selection.object_id for b in self.state.convex_brushes)
         if selection.kind is SelectionKind.BASE:
             if selection.object_id == Faction.BE.value:
                 return self.state.be_base is not None
@@ -2971,6 +3235,17 @@ class ProjectController:
                 for item in placed:
                     commands.append(AddMprefabInstance(item))
                 created_sels.append(Selection.mprefab(mid))
+            elif sel.kind is SelectionKind.CONVEX_BRUSH:
+                from core.convex_brush import next_convex_brush_id
+                from core.convex_brush_commands import AddConvexBrushes
+
+                src = next((b for b in state.convex_brushes if b.brush_id == sel.object_id), None)
+                if src is None:
+                    continue
+                bid = next_convex_brush_id(state.convex_brushes)
+                cloned = replace(src.translated(128.0, 128.0, 0.0, texture_lock=True), brush_id=bid)
+                commands.append(AddConvexBrushes((cloned,), mirror=symmetry_mode is not SymmetryMode.OFF))
+                created_sels.append(Selection.convex_brush(bid))
             elif sel.kind is SelectionKind.ROUTE:
                 src = next((r for r in state.routes if r.route_id == sel.object_id), None)
                 if src is None or len(src.points) < 2:
@@ -3532,6 +3807,10 @@ class ProjectController:
             commands = tuple(RemoveStructure(sid) for sid in all_ids)
         elif selection.kind is SelectionKind.MPREFAB:
             commands = tuple(RemoveMprefabInstance(mid) for mid in all_ids)
+        elif selection.kind is SelectionKind.CONVEX_BRUSH:
+            from core.convex_brush_commands import RemoveConvexBrush
+
+            commands = tuple(RemoveConvexBrush(bid) for bid in all_ids)
         elif selection.kind is SelectionKind.JUNCTION:
             commands = tuple(
                 RemoveJunction(jid, cascade_routes=cascade_routes) for jid in all_ids

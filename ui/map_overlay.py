@@ -76,6 +76,11 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
         "U",
         "Place symmetry-aware Tank Bridges, Fortified Bunkers, and Retaining Walls (func_detail + props). Q/E rotates 15°.",
     ),
+    EditorTool.BRUSH_BLOCKOUT: (
+        "3D Brush Blockout",
+        "Shift+B",
+        "2-click 3D Smart Workplane blockout (Box / Ramp, func_detail / worldspawn). [ / ] or , / . changes Hammer Grid; Alt = 1 HU snap; Esc cancels.",
+    ),
     EditorTool.MAIN_ROUTE: (
         "Main route",
         "M",
@@ -133,6 +138,7 @@ TOOL_SHORT_LABELS: dict[EditorTool, str] = {
     EditorTool.BUILD_PLOT: "Build Plot",
     EditorTool.PROP: "Place Prop",
     EditorTool.STRUCTURE: "Structures",
+    EditorTool.BRUSH_BLOCKOUT: "Brush",
     EditorTool.MAIN_ROUTE: "Main Route",
     EditorTool.SIDE_ROUTE: "Side Route",
     EditorTool.CURVE_ROUTE: "Curve Route",
@@ -552,6 +558,7 @@ class MapLayersBar(_FloatingFrame):
             ("props", "Props (Trees & Rocks)", "Vegetation and cover models", "Show or hide trees, rocks, bushes and placed props.", True),
             ("routes", "Routes & Waypoints", "Main and side lanes over terrain", "Show route lines and markers over the terrain.", True),
             ("footprints", "Base & Build Pads", "Building footprints, refineries & plots", "Base pads, building scale footprints, refineries and build plots.", True),
+            ("trigger_volumes", "Trigger & Clip Volumes", "tools/toolstrigger, clip & hint volumes", "Show translucent trigger, clip, playerclip, areaportal, and hint helper brush volumes.", True),
             ("skybox", "Skybox Bounds", "Playable skybox walls & ceiling", "Show where the map's skybox walls and ceiling enclose playable space.", False),
             ("wireframe", "Wireframe / Tile Grid", "Displacement brush boundaries", "Overlay exact Source displacement tile boundaries on the map.", False),
         ):
@@ -641,6 +648,10 @@ class MapLayersBar(_FloatingFrame):
             btn.blockSignals(True)
             btn.setChecked(bool(getattr(flags, key)))
             btn.blockSignals(False)
+        trig_btn = self.layer_buttons["trigger_volumes"]
+        trig_btn.blockSignals(True)
+        trig_btn.setChecked(not bool(flags.hide_clip_volumes))
+        trig_btn.blockSignals(False)
         self._update_overlays_button_label()
 
     def set_symmetry(self, mode: SymmetryMode) -> None:
@@ -685,6 +696,8 @@ class MapLayersBar(_FloatingFrame):
             props=self.layer_buttons["props"].isChecked(),
             skybox=self.layer_buttons["skybox"].isChecked(),
             wireframe=self.layer_buttons["wireframe"].isChecked(),
+            vis_blockers=bool(self._flags.vis_blockers),
+            hide_clip_volumes=not self.layer_buttons["trigger_volumes"].isChecked(),
         )
         self._update_overlays_button_label()
         self.overlays_changed.emit(self._flags)

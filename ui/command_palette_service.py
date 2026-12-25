@@ -105,9 +105,47 @@ def build_studio_builtin_commands(
         PaletteCommand("view:terrain", "View: 2D Terrain", "Switch active Studio viewport mode", "command", "2", ("view", "viewport", "terrain"), "procedural", False, False, True, (("kind", "view"), ("view_mode", "terrain"))),
         PaletteCommand("view:topo", "View: 2D Topo", "Switch active Studio viewport mode", "command", "3", ("view", "viewport", "topo"), "any", False, False, True, (("kind", "view"), ("view_mode", "topo"))),
         PaletteCommand("view:3d", "View: 3D Viewport", "Switch active Studio viewport mode", "command", "4", ("view", "viewport", "3d"), "any", False, False, True, (("kind", "view"), ("view_mode", "3d"))),
+        PaletteCommand("camera:ortho_top", "Camera: Ortho Top (Plan View)", "Switch 3D viewport to orthographic Top view (composes with Z-Cutaway)", "command", "F6", ("ortho", "top", "plan", "camera", "grid"), "any", False, False, True, (("kind", "ortho_view"), ("mode", "top"))),
+        PaletteCommand("camera:ortho_front", "Camera: Ortho Front (Elevation)", "Switch 3D viewport to orthographic Front view", "command", "F7", ("ortho", "front", "elevation", "camera"), "any", False, False, True, (("kind", "ortho_view"), ("mode", "front"))),
+        PaletteCommand("camera:ortho_side", "Camera: Ortho Side (Section)", "Switch 3D viewport to orthographic Side view", "command", "F8", ("ortho", "side", "section", "camera"), "any", False, False, True, (("kind", "ortho_view"), ("mode", "side"))),
+        PaletteCommand("camera:perspective", "Camera: 3D Perspective", "Return 3D viewport losslessly to Perspective camera", "command", "Num 5", ("perspective", "3d", "ortho", "camera"), "any", False, False, True, (("kind", "ortho_view"), ("mode", "perspective"))),
+        PaletteCommand("grid:smaller", "Hammer Grid: Smaller Step", "Halve active 3D Hammer blockout grid (1..512 HU)", "command", ", / [", ("grid", "snap", "hammer", "smaller", "brush"), "any", False, False, True, (("kind", "hammer_grid"), ("delta", -1))),
+        PaletteCommand("grid:larger", "Hammer Grid: Larger Step", "Double active 3D Hammer blockout grid (1..512 HU)", "command", ". / ]", ("grid", "snap", "hammer", "larger", "brush"), "any", False, False, True, (("kind", "hammer_grid"), ("delta", 1))),
+        PaletteCommand("brush:clip_3d", "Brush: 3D Laser Clip", "Slice selected ConvexBrush along a 3D plane (Shift+X cycles Split/Front/Back)", "command", "Shift+X", ("brush", "clip", "cut", "slice", "laser", "split"), "any", False, False, True, (("kind", "brush_op"), ("op", "clip"))),
+        PaletteCommand("brush:hollow", "Brush: Hollow Brush…", "Hollow selected ConvexBrush into zero-overlap walls/floor/roof (16/32/64 HU)", "command", "", ("brush", "hollow", "bunker", "room", "shell", "walls"), "any", False, False, True, (("kind", "brush_op"), ("op", "hollow"))),
+        PaletteCommand("brush:punch_opening", "Brush: Punch Opening (Door / Embrasure / Gate)…", "Stamp splinter-free Empires door, embrasure, or heavy tank hangar gate through wall", "command", "", ("brush", "opening", "door", "window", "embrasure", "gate", "hangar", "punch", "carve"), "any", False, False, True, (("kind", "brush_op"), ("op", "opening"))),
+        PaletteCommand("brush:bevel_edge", "Brush: Bevel Selected Edge (45°)", "Chamfer the hovered or top-front edge of the selected ConvexBrush", "command", "", ("brush", "bevel", "chamfer", "edge", "fase"), "any", False, False, True, (("kind", "brush_op"), ("op", "bevel"))),
+        PaletteCommand("brush:tie_to_entity", "Brush: Tie to Entity (func_detail / FGD)", "Bind selected brushes into one multi-solid FGD brush entity (or thaw & tie base VMF brush)", "command", "Ctrl+T", ("brush", "tie", "entity", "func_detail", "trigger", "door", "fgd", "group"), "any", False, False, True, (("kind", "brush_op"), ("op", "tie_to_entity"))),
+        PaletteCommand("brush:move_to_world", "Brush: Move to World (worldspawn)", "Detach selected brushes back to worldspawn and remove empty brush-entity shells", "command", "Ctrl+Shift+W", ("brush", "world", "worldspawn", "untie", "detach"), "any", False, False, True, (("kind", "brush_op"), ("op", "move_to_world"))),
+        PaletteCommand("exclusive:weather_generate", "Outdoor Weather: Generate / Refresh (func_precipitation)", "Generate roof-aware snow/rain/ash volumes with dry interiors & Commander ceiling cap (1 edict · 1 Undo)", "command", "", ("weather", "snow", "rain", "ash", "precipitation", "roof", "outdoor", "bunker"), "any", False, False, True, (("kind", "exclusive_op"), ("op", "weather_generate"))),
+        PaletteCommand("exclusive:weather_clear", "Outdoor Weather: Clear (func_precipitation)", "Remove Mapire-generated func_precipitation weather volumes (1 Undo)", "command", "", ("weather", "clear", "remove", "snow", "rain", "precipitation"), "any", False, False, True, (("kind", "exclusive_op"), ("op", "weather_clear"))),
+        PaletteCommand("exclusive:snap_terrain_foundation", "Brush: Snap Terrain Foundation (Auto-Foundation)", "Conform terrain/displacements seamlessly under selected brush(es) with ramp poke-through guard (1 Undo)", "command", "", ("foundation", "terrain", "snap", "ramp", "displacement", "brush", "auto", "conform"), "any", True, False, True, (("kind", "exclusive_op"), ("op", "snap_terrain_foundation"))),
+        PaletteCommand("exclusive:export_blockout_glb", "Brush: Export Blockout to .glb… (Blender)", "Export selected ConvexBrush blockout to a true-scale glTF 2.0 .glb reference file for Blender", "command", "", ("blockout", "export", "glb", "blender", "brush", "gltf", "reference"), "any", True, False, True, (("kind", "exclusive_op"), ("op", "export_blockout_glb"))),
+        PaletteCommand("exclusive:replace_blockout_model", "Brush: Replace Blockout with .glb/.mprefab + VIS-Sealer…", "Swap selected blockout brushes for a Blender model at exact anchor + opening-preserving 16-HU Auto-VIS-Sealer", "command", "", ("blockout", "replace", "model", "glb", "mprefab", "vis", "sealer", "blender", "brush"), "any", True, False, True, (("kind", "exclusive_op"), ("op", "replace_blockout_model"))),
+        PaletteCommand("guardian:scan_all", "Guardians: Scan Leaks, VIS Splitters & Areaportals", "Run instant pre-compile Live Leak Radar, VIS-splitter check & areaportal seal guardian (no vbsp)", "command", "", ("guardian", "leak", "radar", "vis", "splitter", "areaportal", "seal", "check", "scan"), "any", False, False, True, (("kind", "guardian_op"), ("op", "scan_all"))),
+        PaletteCommand("guardian:fix_vis_splitters", "Guardians: Fix VIS Splitters -> func_detail (1 Undo)", "Convert flagged interior worldspawn VIS splitters to func_detail while shielding skybox/nodraw/areaportals", "command", "", ("guardian", "vis", "splitter", "fix", "func_detail", "heal", "optimize"), "any", False, False, True, (("kind", "guardian_op"), ("op", "fix_vis_splitters"))),
+        PaletteCommand("guardian:jump_leak_gap", "Guardians: Jump to Leak Gap", "Run Live Leak Radar, render glowing red leak thread, and focus 3D camera directly on the void exit gap", "command", "", ("guardian", "leak", "gap", "jump", "void", "lin", "pointfile", "radar"), "any", False, False, True, (("kind", "guardian_op"), ("op", "jump_leak_gap"))),
+        PaletteCommand("guardian:toggle_clearance_gauge", "Guardians: Toggle Live Vehicle Clearance Gauge", "Show/hide real-time 160-FPS Empires Tank & Ramp clearance overlay (nf_heavy / be_heavy / comm / infantry)", "command", "", ("guardian", "vehicle", "tank", "clearance", "gauge", "ramp", "slope", "gate", "nf_heavy"), "any", False, False, True, (("kind", "guardian_op"), ("op", "toggle_clearance_gauge"))),
+        PaletteCommand("source_detail:create_arch", "Create Arch / Tunnel / Silo…", "Generate splinter-free parametric ConvexBrush vault, tunnel, pipe, silo or spiral ramp (func_detail · 1 Undo)", "command", "", ("arch", "tunnel", "silo", "pipe", "cylinder", "vault", "spiral", "ramp", "brush", "bogen"), "any", False, False, True, (("kind", "source_detail_op"), ("op", "create_arch"))),
+        PaletteCommand("source_detail:create_rope", "String Cable / Rope…", "Build sagging move_rope -> keyframe_rope overhead cables or gondola haul lines (1 Undo)", "command", "", ("rope", "cable", "wire", "catenary", "powerline", "move_rope", "keyframe_rope", "seil", "kabel"), "any", False, False, True, (("kind", "source_detail_op"), ("op", "create_rope"))),
+        PaletteCommand("source_detail:place_overlay", "Place Surface Overlay", "Place 4-corner info_overlay decal across brushes & displacements with auto-sides binding (1 Undo)", "command", "", ("overlay", "info_overlay", "decal", "tire", "soot", "marking", "surface", "4-corner"), "any", False, False, True, (("kind", "source_detail_op"), ("op", "place_overlay"))),
+        PaletteCommand("source_detail:create_tracktrain", "Build Tracktrain / Gondola Route…", "Build func_tracktrain + path_track train or gondola enforcing the Source +X orientation law (1 Undo)", "command", "", ("tracktrain", "func_tracktrain", "path_track", "train", "gondola", "cablecar", "zug", "seilbahn"), "any", False, False, True, (("kind", "source_detail_op"), ("op", "create_tracktrain"))),
         PaletteCommand("playtest:walk", "Playtest: Walk Infantry", "Enter first-person Source 32x32x72 infantry playtest in 3D", "command", "F5", ("playtest", "walk", "spawn", "infantry"), "any", False, False, True, (("kind", "playtest"), ("mode", "walk"))),
         PaletteCommand("playtest:tank", "Playtest: Drive Tank / Vehicle", "Enter Empires vehicle playtest in 3D", "command", "Shift+F5", ("playtest", "tank", "vehicle", "drive"), "any", False, False, True, (("kind", "playtest"), ("mode", "tank"))),
         PaletteCommand("playtest:exit", "Playtest: Return to Editor", "Exit active Playtest and restore 3D editor camera", "command", "Esc", ("playtest", "exit", "stop", "editor"), "any", False, True, bool(is_playtest_active), (("kind", "playtest"), ("mode", "editor"))),
+        PaletteCommand(
+            "agent:copy_scene_dossier",
+            "Copy Agent Scene Dossier",
+            "Copy live camera, crosshair hit, selection, nearby objects, warnings & bridge status to clipboard",
+            "command",
+            "",
+            ("agent", "dossier", "scene", "context", "mcp", "clipboard", "copy", "agy"),
+            "any",
+            False,
+            True,
+            True,
+            (("kind", "copy_agent_dossier"),),
+        ),
     ]
     vmf_ops = (
         ("toggle_z_cutaway", "Z-Cutaway: Disable" if cutaway_enabled else "Z-Cutaway: Enable Roof Slice", "Slice ceilings/roofs in 2D & 3D without altering export", "", False, True),
@@ -119,6 +157,8 @@ def build_studio_builtin_commands(
         ("select_same_class", "VMF: Select Same Classname", "Select all VMF entities sharing the active classname", "", True, True),
         ("material_swap", "VMF: Materials & Global Swap…", "Open VMF material inspector & global swap dialog", "", False, True),
         ("bsp_rescue", "VMF: Run 1-Click Empires BSP Repair", "Apply Power-4 sanitizer, banned props, safe farz & spawn unstick", "", False, True),
+        ("thaw_world_brush", "Edit World Brush (Thaw)", "Non-destructively thaw the targeted base VMF solid into an editable overlay ConvexBrush", "", False, True),
+        ("reset_thawed_brush", "Reset Thawed Brush to Original VMF", "Remove overlay brushes derived from a thawed base VMF solid and restore the original solid", "", False, True),
     )
     for op_id, title, sub, sc, req_sel, en in vmf_ops:
         cmds.append(
@@ -713,6 +753,24 @@ class CommandPaletteService:
 
         if ctx.is_vmf_mode:
             for ent in entities:
+                if ent.object_id.startswith("convex_brush:"):
+                    bid = ent.object_id.split(":", 1)[1]
+                    display = ent.label or bid
+                    kw = ["brush", "convex_brush", bid, ent.classname, ent.model, display]
+                    items.append(
+                        PaletteCommand(
+                            command_id=ent.object_id,
+                            title=f"Brush: {display}",
+                            subtitle=f"{ent.classname} · ({ent.origin[0]:.0f}, {ent.origin[1]:.0f}, {ent.origin[2]:.0f})"
+                            + (f" · {ent.model}" if ent.model else ""),
+                            category="entity",
+                            mode="any",
+                            keywords=tuple(k for k in kw if k),
+                            allowed_in_playtest=False,
+                            payload=(("kind", "convex_brush"), ("brush_id", bid), ("xyz", ent.origin)),
+                        )
+                    )
+                    continue
                 hid_txt = f"#{ent.hammer_id}" if ent.hammer_id is not None else ent.object_id
                 display = ent.targetname or ent.label or ent.classname
                 kw = [ent.classname, ent.object_id, hid_txt]

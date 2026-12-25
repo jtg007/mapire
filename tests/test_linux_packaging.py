@@ -207,3 +207,61 @@ def test_mapire_spec_bundles_all_runtime_pyside6_modules_without_excluding_them(
     accidentally_excluded = sorted(runtime_pyside & excluded)
     assert not missing, f"Runtime PySide6 modules missing from mapire.spec hiddenimports: {missing}"
     assert not accidentally_excluded, f"Runtime PySide6 modules excluded in mapire.spec: {accidentally_excluded}"
+
+
+def test_mapire_spec_bundles_svg_pil_native_and_all_subpackages() -> None:
+    """Verify mapire.spec covers Etappe 1-3 QtSvg/QtNetwork/PIL/mapire_native hiddenimports and package roots."""
+
+    import ast
+
+    spec_text = (REPO_ROOT / "mapire.spec").read_text(encoding="utf-8")
+    spec_tree = ast.parse(spec_text)
+
+    def _string_literals_in_assign(target_name: str) -> set[str]:
+        found: set[str] = set()
+        for node in spec_tree.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == target_name:
+                val = node.value
+            elif (
+                isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == target_name for t in node.targets)
+            ):
+                val = node.value
+            else:
+                continue
+            if val is not None:
+                for sub in ast.walk(val):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                        found.add(sub.value)
+        return found
+
+    hidden = _string_literals_in_assign("hiddenimports")
+    excluded = _string_literals_in_assign("excludes")
+
+    required_hidden = {
+        "PySide6.QtNetwork",
+        "PySide6.QtOpenGL",
+        "PySide6.QtOpenGLWidgets",
+        "PySide6.QtSvg",
+        "PIL.Image",
+        "PIL.ImageDraw",
+        "PIL.ImageFont",
+        "PIL.BmpImagePlugin",
+        "PIL.JpegImagePlugin",
+        "PIL.PngImagePlugin",
+        "PIL.WebPImagePlugin",
+    }
+    assert required_hidden.issubset(hidden), f"Missing required hiddenimports: {sorted(required_hidden - hidden)}"
+    assert "PySide6.QtSvg" not in excluded, "PySide6.QtSvg must not be excluded when ui/assets/*.svg are bundled"
+    assert "PySide6.QtNetwork" not in excluded
+
+    for pkg in ("core", "source", "ui", "mapire_native"):
+        assert f'collect_submodules("{pkg}")' in spec_text, f"mapire.spec must call collect_submodules({pkg!r})"
+
+    missing_init: list[str] = []
+    for pkg in ("core", "source", "ui"):
+        for directory in sorted((REPO_ROOT / pkg).rglob("*")):
+            if directory.is_dir() and directory.name != "__pycache__" and any(directory.glob("*.py")):
+                if not (directory / "__init__.py").is_file():
+                    missing_init.append(directory.relative_to(REPO_ROOT).as_posix())
+    assert not missing_init, f"Subpackage directories missing __init__.py (skipped by PyInstaller collect_submodules): {missing_init}"

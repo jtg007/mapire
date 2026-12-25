@@ -249,6 +249,7 @@ class VmfOverlayEdit2DController:
             max_z=cut_z,
             quick_hide=qh,
             surface=backend.surface,
+            hide_clip_volumes=bool(editor.overlay_flags.hide_clip_volumes),
         )
         if non_ent is not None:
             editor.vmf_ref_selected.emit(non_ent.kind, non_ent.item_id)

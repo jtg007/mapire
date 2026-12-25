@@ -42,6 +42,11 @@ from core import (
     default_structure_dimensions,
     map_zone_spec,
 )
+from core.stock_prop_scaling import (
+    STOCK_PROP_SCALE_DEFAULT,
+    STOCK_PROP_SCALE_STEP,
+    quantize_stock_prop_scale,
+)
 from source.prop_catalog import variant_slot_count
 
 from .branding import BE_BLUE
@@ -50,6 +55,7 @@ from .base_starter_options import (
     BaseStarterOptionsWidget,
     resolve_base_starter_context,
 )
+from .brush_tool_options import BrushToolOptionsStrip
 from .building_visualizer_tool import BuildingVisualizerOptionsWidget
 from .mprefab_inline_editor import MprefabPlacementChip
 from .project_controller import ProjectController
@@ -70,11 +76,21 @@ from .tool_option_icons import (
 from .tools import EditorTool
 from .tool_options_sections import (
     apply_responsive_density as apply_tool_options_responsive_density,
+    build_plot_section as build_tool_options_plot_section,
+    build_prop_section as build_tool_options_prop_section,
     build_sculpt_section as build_tool_options_sculpt_section,
     build_structure_section as build_tool_options_structure_section,
     build_texture_paint_section as build_tool_options_texture_paint_section,
     build_walkability_section as build_tool_options_walkability_section,
     update_tool_options_idle_hint,
+)
+from .tool_options_state_sync import (
+    build_base_starter_section as build_tool_options_base_starter_section,
+    build_route_section as build_tool_options_route_section,
+    show_tool_options_for_tool,
+    sync_sculpt_options_from as sync_tool_options_sculpt_from,
+    sync_walkability_options_from as sync_tool_options_walkability_from,
+    update_tool_options_labels,
 )
 from .vmf_tool_options_strip import (
     VmfBaseOptionsWidget,
@@ -187,6 +203,8 @@ class MapToolOptionsBar(QFrame):
         self.mprefab_placement_chip = MprefabPlacementChip(self._strip)
         self.mprefab_placement_chip.library_requested.connect(self.blender_prefabs_requested)
         self.vmf_options_strip = VmfToolOptionsStrip(self._strip)
+        self.brush_options_strip = BrushToolOptionsStrip(self._strip)
+        self.brush_options_strip.setVisible(False)
         self.idle_hint_label = QLabel(
             "Select (V) · Click to select · Right-click for menu · Del deletes · Ctrl+C / Ctrl+V",
             self._strip,
@@ -205,6 +223,7 @@ class MapToolOptionsBar(QFrame):
             self.route_container,
             self.base_starter_container,
             self.vmf_options_strip,
+            self.brush_options_strip,
             self.building_visualizer_widget,
             self.artillery_range_widget,
             self.idle_hint_label,
@@ -289,261 +308,16 @@ class MapToolOptionsBar(QFrame):
         build_tool_options_texture_paint_section(self)
 
     def _build_plot_section(self) -> None:
-        self.plot_container = QWidget(self._strip)
-        layout = QHBoxLayout(self.plot_container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(7)
-
-        self.plot_faction_combo = QComboBox(self.plot_container)
-        self.plot_faction_combo.setObjectName("toolOptionCombo")
-        self.plot_faction_combo.setFixedHeight(26)
-        self.plot_faction_combo.setToolTip("Choose which team owns the placed build plot (Auto picks nearest base).")
-        self.plot_faction_combo.addItem("Auto team", None)
-        self.plot_faction_combo.addItem("BE plot", Faction.BE)
-        self.plot_faction_combo.addItem("NF plot", Faction.NF)
-
-        self.plot_radius_slider = make_scrub_slider(
-            self.plot_container, minimum=4, maximum=24, value=12, width=126,
-            tooltip="Radius of the flat build area in Hammer units (drag or scroll).", default_value=12,
-        )
-        self.plot_radius_slider.valueChanged.connect(self._update_labels)
-
-        self.propose_plots_button = QPushButton("Auto-place fair plots", self.plot_container)
-        self.propose_plots_button.setObjectName("toolOptionAction")
-        self.propose_plots_button.setIcon(option_bar_icon("sparkle", 13))
-        self.propose_plots_button.setIconSize(QSize(13, 13))
-        self.propose_plots_button.setFixedHeight(26)
-        self.propose_plots_button.setToolTip("Place symmetric build plots along BE and NF main routes.")
-        self.propose_plots_button.clicked.connect(self.propose_plots_requested)
-
-        self._plot_divider = bar_divider(self.plot_container)
-        for w in (self.plot_faction_combo, self.plot_radius_slider, self._plot_divider, self.propose_plots_button):
-            layout.addWidget(w)
+        build_tool_options_plot_section(self)
 
     def _build_prop_section(self) -> None:
-        self.prop_container = QWidget(self._strip)
-        layout = QHBoxLayout(self.prop_container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        self._prop_tool_mode = PropToolMode.PLACE
-        self._prop_variant = 0
-        self._prop_yaw = 0.0
-        self._prop_z_offset = 0.0
-        self._prop_model_path: str | None = None
-        self._prop_mix: tuple = ()
-
-        self._prop_mode_seg, seg_l = segment_group_frame(self.prop_container)
-        self.prop_mode_buttons: dict[PropToolMode, QToolButton] = {}
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-        for pmode, title, icon_name, tip in (
-            (PropToolMode.PLACE, "Place", "prop_place", "Click to place one prop at exact yaw & Z offset."),
-            (PropToolMode.SPRAY, "Spray", "prop_spray", "Drag to spray organically spaced prop clusters."),
-            (PropToolMode.ERASE, "Erase", "erase", "Drag to erase procedural & manual foliage/rocks in brush radius."),
-            (PropToolMode.ZONE, "Zone", "prop_zone", "Click vertices to draw a polygon Forest, Bush, Rock or Exclusion zone."),
-        ):
-            mbtn = self._make_segment_btn(self._prop_mode_seg, title, icon_name, tip)
-            mbtn.clicked.connect(lambda _c=False, m=pmode: self._set_prop_tool_mode(m))
-            group.addButton(mbtn)
-            seg_l.addWidget(mbtn)
-            self.prop_mode_buttons[pmode] = mbtn
-        self.prop_mode_buttons[PropToolMode.PLACE].setChecked(True)
-        layout.addWidget(self._prop_mode_seg)
-
-        self._prop_mode_divider = bar_divider(self.prop_container)
-        layout.addWidget(self._prop_mode_divider)
-
-        self.prop_kind_combo = QComboBox(self.prop_container)
-        self.prop_kind_combo.setObjectName("toolOptionCombo")
-        self.prop_kind_combo.setFixedHeight(26)
-        self.prop_kind_combo.setMaximumWidth(116)
-        self.prop_kind_combo.setToolTip("Choose which Empires 3D prop family to place or spray.")
-        for kind_id, title in self._PROP_CHOICES:
-            self.prop_kind_combo.addItem(title, kind_id)
-        self.prop_kind_combo.currentIndexChanged.connect(self._on_prop_kind_changed)
-
-        self.prop_picker_button = QPushButton("Pick 3D…", self.prop_container)
-        self.prop_picker_button.setObjectName("toolOptionAction")
-        self.prop_picker_button.setIcon(option_bar_icon("cube_3d", 13))
-        self.prop_picker_button.setIconSize(QSize(13, 13))
-        self.prop_picker_button.setFixedHeight(26)
-        self.prop_picker_button.setToolTip("Open searchable 3D VPK Prop Picker over all audited catalog models.")
-        self.prop_picker_button.clicked.connect(self.prop_picker_requested)
-
-        self.blender_prefabs_button = QPushButton("Blender Prefabs…", self.prop_container)
-        self.blender_prefabs_button.setObjectName("toolOptionAction")
-        self.blender_prefabs_button.setFixedHeight(26)
-        self.blender_prefabs_button.setToolTip("Open Blender Prefabs (.mprefab) library to import, hot-reload, and place custom buildings.")
-        self.blender_prefabs_button.clicked.connect(self.blender_prefabs_requested)
-
-        self.prop_mix_button = QPushButton("Mix…", self.prop_container)
-        self.prop_mix_button.setObjectName("toolOptionAction")
-        self.prop_mix_button.setIcon(option_bar_icon("mix", 13))
-        self.prop_mix_button.setIconSize(QSize(13, 13))
-        self.prop_mix_button.setFixedHeight(26)
-        self.prop_mix_button.setToolTip("Configure weighted multi-model ratios for Spray clusters and Prop Zones.")
-        self.prop_mix_button.clicked.connect(self._open_prop_mix_dialog)
-
-        self.prop_variant_button = QPushButton("Style #1", self.prop_container)
-        self.prop_variant_button.setObjectName("toolOptionAction")
-        self.prop_variant_button.setFixedHeight(26)
-        self.prop_variant_button.setToolTip("Cycle verified Empires model variant for this prop kind.")
-        self.prop_variant_button.clicked.connect(self._cycle_prop_variant)
-
-        self.prop_zone_kind_combo = QComboBox(self.prop_container)
-        self.prop_zone_kind_combo.setObjectName("toolOptionCombo")
-        self.prop_zone_kind_combo.setFixedHeight(26)
-        self.prop_zone_kind_combo.setToolTip("Select polygon zone type: Forest, Bush, Rock, or Exclusion clearing.")
-        for zkind, zlabel in self._PROP_ZONE_CHOICES:
-            self.prop_zone_kind_combo.addItem(zlabel, zkind)
-        self.prop_zone_kind_combo.currentIndexChanged.connect(self._on_prop_brush_changed)
-
-        self.prop_brush_radius_slider = make_scrub_slider(
-            self.prop_container, minimum=2, maximum=24, value=6, width=114,
-            tooltip="Prop Spray / Foliage Erase brush radius in HU (drag, scroll, or [ / ]).", default_value=6,
-        )
-        self.prop_brush_radius_slider.valueChanged.connect(self._on_prop_brush_changed)
-
-        self.prop_density_slider = make_scrub_slider(
-            self.prop_container, minimum=2, maximum=30, value=10, width=116,
-            tooltip="Prop density multiplier for Spray brush and additive Polygon Zones (double-click resets to 1.0x).",
-            default_value=10,
-        )
-        self.prop_density_slider.valueChanged.connect(self._on_prop_brush_changed)
-
-        self.finish_prop_zone_button = QPushButton("Finish Zone", self.prop_container)
-        self.finish_prop_zone_button.setObjectName("toolOptionPrimary")
-        self.finish_prop_zone_button.setIcon(option_bar_icon("check", 13, normal_color=INK_ACTIVE, active_color=INK_ACTIVE))
-        self.finish_prop_zone_button.setIconSize(QSize(13, 13))
-        self.finish_prop_zone_button.setFixedHeight(26)
-        self.finish_prop_zone_button.setToolTip("Close the current polygon prop zone (Enter, requires >= 3 points).")
-        self.finish_prop_zone_button.clicked.connect(self.finish_prop_zone_requested)
-
-        self.clear_prop_zones_button = self._make_reset_btn(self.prop_container, "Clear polygon prop zones or foliage erase strokes.")
-        self.clear_prop_zones_button.clicked.connect(self._on_clear_prop_zones_or_erases)
-
-        self._prop_transform_divider = bar_divider(self.prop_container)
-
-        def _rot_btn(text: str, delta: float, tip: str) -> QToolButton:
-            b = QToolButton(self.prop_container)
-            b.setObjectName("toolOptionStepper")
-            b.setFixedHeight(26)
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setText(text)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _c=False, d=delta: self.rotate_prop_yaw(d))
-            return b
-
-        self.rot_m45 = _rot_btn("-45°", -45.0, "Rotate prop 45° counter-clockwise.")
-        self.rot_m15 = _rot_btn("-15°", -15.0, "Rotate prop 15° counter-clockwise (shortcut: [).")
-        self.prop_yaw_slider = make_scrub_slider(
-            self.prop_container, minimum=0, maximum=23, value=0, width=78,
-            tooltip="Prop facing angle in degrees (drag, scroll, or [ / ]; double-click resets to 0°).", default_value=0,
-        )
-        self.prop_yaw_slider.valueChanged.connect(self._on_prop_yaw_changed)
-        self.rot_p15 = _rot_btn("+15°", 15.0, "Rotate prop 15° clockwise (shortcut: ]). ")
-        self.rot_p45 = _rot_btn("+45°", 45.0, "Rotate prop 45° clockwise.")
-
-        self.prop_z_slider = make_scrub_slider(
-            self.prop_container, minimum=-8, maximum=16, value=0, width=70,
-            tooltip="Height offset relative to ground snap (double-click resets to 0).", bipolar=True, default_value=0,
-        )
-        self.prop_z_slider.valueChanged.connect(self._on_prop_z_changed)
-
-        self.prop_ground_button = QToolButton(self.prop_container)
-        self.prop_ground_button.setObjectName("toolOptionChip")
-        self.prop_ground_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.prop_ground_button.setIcon(option_bar_icon("ground", 13))
-        self.prop_ground_button.setIconSize(QSize(13, 13))
-        self.prop_ground_button.setFixedHeight(26)
-        self.prop_ground_button.setText("Ground")
-        self.prop_ground_button.setToolTip("Reset height offset to 0 (flush on terrain).")
-        self.prop_ground_button.clicked.connect(lambda: self._on_prop_z_changed(0))
-
-        for w in (
-            self.prop_kind_combo, self.prop_picker_button, self.blender_prefabs_button, self.prop_variant_button,
-            self.prop_zone_kind_combo, self.prop_mix_button, self.prop_brush_radius_slider,
-            self.prop_density_slider, self.finish_prop_zone_button, self.clear_prop_zones_button,
-            self._prop_transform_divider, self.rot_m45, self.rot_m15, self.prop_yaw_slider,
-            self.rot_p15, self.rot_p45, self.prop_z_slider, self.prop_ground_button,
-        ):
-            layout.addWidget(w)
+        build_tool_options_prop_section(self)
 
     def _build_route_section(self) -> None:
-        self.route_container = QWidget(self._strip)
-        layout = QHBoxLayout(self.route_container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(7)
-        self._route_width_hu = 2048.0
-
-        self.finish_route_button = QPushButton("Finish lane (Enter)", self.route_container)
-        self.finish_route_button.setObjectName("toolOptionPrimary")
-        self.finish_route_button.setIcon(option_bar_icon("check", 13, normal_color=INK_ACTIVE, active_color=INK_ACTIVE))
-        self.finish_route_button.setIconSize(QSize(13, 13))
-        self.finish_route_button.setFixedHeight(26)
-        self.finish_route_button.setToolTip(
-            "Finish the current free lane at its last point (automatic terrain ramps carve between elevation levels)."
-        )
-        self.finish_route_button.clicked.connect(self.finish_route_requested)
-
-        self._curve_route_width_slider = make_scrub_slider(
-            self.route_container, minimum=4, maximum=64, value=32, width=126,
-            tooltip="Corridor width of the selected route in Hammer units (drag or scroll).", default_value=32,
-        )
-        self._curve_route_width_slider.valueChanged.connect(self._on_route_width_slider_changed)
-        self._curve_route_width_slider.sliderReleased.connect(self._on_route_width_slider_released)
-
-        self.bend_radius_slider = make_scrub_slider(
-            self.route_container, minimum=2, maximum=16, value=6, width=118,
-            tooltip="Bend influence radius in Hammer units (drag, scroll, or [ / ]).", default_value=6,
-        )
-        self.bend_radius_slider.valueChanged.connect(self._on_bend_radius_changed)
-
-        self.simplify_route_button = QPushButton("Smooth && simplify", self.route_container)
-        self.simplify_route_button.setObjectName("toolOptionAction")
-        self.simplify_route_button.setIcon(option_bar_icon("simplify", 13))
-        self.simplify_route_button.setIconSize(QSize(13, 13))
-        self.simplify_route_button.setFixedHeight(26)
-        self.simplify_route_button.setToolTip("Reduce dense or jagged route points into a few clean smooth curve handles.")
-        self.simplify_route_button.clicked.connect(self.simplify_route_requested)
-
-        self._route_track_divider = bar_divider(self.route_container)
-        parent_controller = getattr(self.parentWidget(), "controller", None)
-        initial_ctrl = parent_controller if isinstance(parent_controller, ProjectController) else None
-        self.route_track_options = RouteTrackOptionsWidget(self.route_container, controller=initial_ctrl)
-        self.track_mode_combo = self.route_track_options.track_mode_combo
-        self.track_width_slider = self.route_track_options.track_width_slider
-        self.track_width_value = self.route_track_options.track_width_value
-
-        for w in (
-            self.finish_route_button,
-            self._curve_route_width_slider,
-            self.bend_radius_slider,
-            self.simplify_route_button,
-            self._route_track_divider,
-            self.route_track_options,
-        ):
-            layout.addWidget(w)
+        build_tool_options_route_section(self)
 
     def _build_base_starter_section(self) -> None:
-        self.base_starter_container = QWidget(self._strip)
-        layout = QHBoxLayout(self.base_starter_container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-
-        self._base_starter_divider = bar_divider(self.base_starter_container)
-        parent_controller = getattr(self.parentWidget(), "controller", None)
-        initial_ctrl = parent_controller if isinstance(parent_controller, ProjectController) else None
-        self.base_starter_options = BaseStarterOptionsWidget(
-            self.base_starter_container,
-            controller=initial_ctrl,
-        )
-        self.base_starter_options.starter_options_changed.connect(self.base_starter_options_changed)
-        self.vmf_base_options = VmfBaseOptionsWidget(self.base_starter_container)
-        self.vmf_base_options.setVisible(False)
-        layout.addWidget(self._base_starter_divider, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.base_starter_options, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.vmf_base_options, 0, Qt.AlignmentFlag.AlignVCenter)
+        build_tool_options_base_starter_section(self)
 
     _ZONE_TEAM_CYCLE: tuple[str, ...] = ("ALL", "BE", "NF")
     _ZONE_DAMAGE_CYCLE: tuple[int, ...] = (50, 100, 200, 500, 1000)
@@ -820,6 +594,8 @@ class MapToolOptionsBar(QFrame):
             self.rot_p15, self.rot_p45, self.prop_z_slider, self.prop_ground_button,
         ):
             w.setVisible(is_place)
+        self.prop_scale_slider.setVisible(is_place or is_spray)
+        self.prop_scale_reset_button.setVisible(is_place or is_spray)
 
     @property
     def plot_radius_hu(self) -> float:
@@ -844,6 +620,16 @@ class MapToolOptionsBar(QFrame):
     @property
     def prop_z_offset_hu(self) -> float:
         return self._prop_z_offset
+
+    @property
+    def prop_scale(self) -> float:
+        return float(getattr(self, "_prop_scale", STOCK_PROP_SCALE_DEFAULT))
+
+    def set_prop_scale(self, scale: float, *, emit: bool = True) -> None:
+        self._prop_scale = quantize_stock_prop_scale(scale)
+        self._sync_prop_sliders()
+        if emit:
+            self.prop_options_changed.emit()
 
     # ------------------------------------------------------------ Route accessors
     @property
@@ -1070,11 +856,17 @@ class MapToolOptionsBar(QFrame):
         for slider, value in (
             (self.prop_yaw_slider, round(self._prop_yaw / 15.0) % 24),
             (self.prop_z_slider, round(self._prop_z_offset / 8.0)),
+            (self.prop_scale_slider, round(self.prop_scale / STOCK_PROP_SCALE_STEP)),
         ):
             was_blocked = slider.blockSignals(True)
             slider.setValue(value)
             slider.blockSignals(was_blocked)
         self._update_labels()
+
+    def _on_prop_scale_changed(self, value: int) -> None:
+        self._prop_scale = quantize_stock_prop_scale(float(value) * STOCK_PROP_SCALE_STEP)
+        self._update_labels()
+        self.prop_options_changed.emit()
 
     def _on_prop_yaw_changed(self, value: int) -> None:
         self._prop_yaw = float(value * 15)
@@ -1113,128 +905,14 @@ class MapToolOptionsBar(QFrame):
 
     def sync_sculpt_options_from(self, other: "MapToolOptionsBar") -> None:
         """Mirror sculpt, texture-paint, walkability, and prop tool options from another view without signals."""
-
-        self._sculpt_kind = other._sculpt_kind
-        self.set_sculpt_falloff(other._sculpt_falloff, emit=False)
-        self.set_reground_props_checked(other.reground_props_button.isChecked())
-        self._vmf_alpha_mode = other._vmf_alpha_mode
-        if self._vmf_alpha_mode == "alpha_raise":
-            self.alpha_raise_button.setChecked(True)
-        elif self._vmf_alpha_mode == "alpha_lower":
-            self.alpha_lower_button.setChecked(True)
-        else:
-            self.sculpt_buttons[self._sculpt_kind].setChecked(True)
-        for dst, src in (
-            (self.radius_slider, other.radius_slider),
-            (self.strength_slider, other.strength_slider),
-            (self.paint_radius_slider, other.paint_radius_slider),
-            (self.paint_strength_slider, other.paint_strength_slider),
-            (self.prop_brush_radius_slider, other.prop_brush_radius_slider),
-            (self.prop_density_slider, other.prop_density_slider),
-            (self.structure_yaw_slider, other.structure_yaw_slider),
-            (self.structure_length_slider, other.structure_length_slider),
-            (self.structure_width_slider, other.structure_width_slider),
-            (self.structure_height_slider, other.structure_height_slider),
-        ):
-            blocked = dst.blockSignals(True)
-            dst.setValue(src.value())
-            dst.blockSignals(blocked)
-        self._structure_kind = other._structure_kind
-        if self._structure_kind in self.structure_kind_buttons:
-            self.structure_kind_buttons[self._structure_kind].setChecked(True)
-        self._texture_paint_mode = other._texture_paint_mode
-        if self._texture_paint_mode in self.texture_paint_buttons:
-            self.texture_paint_buttons[self._texture_paint_mode].setChecked(True)
-        self._prop_tool_mode = other._prop_tool_mode
-        if self._prop_tool_mode in self.prop_mode_buttons:
-            self.prop_mode_buttons[self._prop_tool_mode].setChecked(True)
-        self._prop_model_path = other._prop_model_path
-        z_blocked = self.prop_zone_kind_combo.blockSignals(True)
-        self.prop_zone_kind_combo.setCurrentIndex(other.prop_zone_kind_combo.currentIndex())
-        self.prop_zone_kind_combo.blockSignals(z_blocked)
-        if other.route_track_options.controller is not None:
-            self.route_track_options.bind_controller(other.route_track_options.controller)
-        if other.base_starter_options.controller is not None:
-            self.base_starter_options.bind_controller(other.base_starter_options.controller)
-        self.sync_walkability_options_from(other)
-        self._update_prop_mode_visibility()
-        self._update_labels()
+        sync_tool_options_sculpt_from(self, other)
 
     def sync_walkability_options_from(self, other: "MapToolOptionsBar") -> None:
         """Mirror Zones tool kind, action, shape, team, damage, size, and toggles without emitting signals."""
-
-        self._walkability_mode = other._walkability_mode
-        self._walkability_shape = other._walkability_shape
-        self._walkability_zone_team = other._walkability_zone_team
-        self._walkability_zone_damage = other._walkability_zone_damage
-        zk_blocked = self.walkability_zone_kind_combo.blockSignals(True)
-        self.walkability_zone_kind_combo.setCurrentIndex(other.walkability_zone_kind_combo.currentIndex())
-        self.walkability_zone_kind_combo.blockSignals(zk_blocked)
-        if self._walkability_mode in self.walkability_buttons:
-            self.walkability_buttons[self._walkability_mode].setChecked(True)
-        cliff_blocked = self.walkability_cliff_button.blockSignals(True)
-        self.walkability_cliff_button.setChecked(other.walkability_cliff_button.isChecked())
-        self.walkability_cliff_button.blockSignals(cliff_blocked)
-        fh_blocked = self.walkability_full_height_button.blockSignals(True)
-        fh_checked = other.walkability_full_height_button.isChecked()
-        self.walkability_full_height_button.setChecked(fh_checked)
-        self.walkability_full_height_button.setText("Full Height" if fh_checked else "Roof → Sky")
-        self.walkability_full_height_button.blockSignals(fh_blocked)
-        nt_blocked = self.walkability_nav_tags_edit.blockSignals(True)
-        self.walkability_nav_tags_edit.setText(other.walkability_nav_tags_edit.text())
-        self.walkability_nav_tags_edit.blockSignals(nt_blocked)
-        blocked = self.walkability_radius_slider.blockSignals(True)
-        self.walkability_radius_slider.setValue(other.walkability_radius_slider.value())
-        self.walkability_radius_slider.blockSignals(blocked)
-        self.set_walkability_auto_checked(other.walkability_auto_button.isChecked())
-        self.clear_walkability_button.setEnabled(other.clear_walkability_button.isEnabled())
-        self._sync_walkability_subcontrols()
-        self._update_labels()
+        sync_tool_options_walkability_from(self, other)
 
     def _update_labels(self) -> None:
-        self.radius_slider.set_display_text("Size", f"{self.sculpt_radius_hu:.0f}")
-        self.walkability_radius_slider.set_display_text("Size", f"{self.walkability_radius_hu:.0f}")
-        if self._vmf_alpha_mode == "alpha_raise":
-            self.strength_slider.set_display_text("Alpha", f"+{self.strength_slider.value() * 5}%")
-        elif self._vmf_alpha_mode == "alpha_lower":
-            self.strength_slider.set_display_text("Alpha", f"-{self.strength_slider.value() * 5}%")
-        elif self._sculpt_kind in (SculptKind.FLATTEN, SculptKind.SMOOTH, SculptKind.RAMP):
-            self.strength_slider.set_display_text("Blend", f"{self.sculpt_strength:.0%}")
-        elif self._sculpt_kind is SculptKind.ROUGHEN:
-            self.strength_slider.set_display_text("Relief", f"±{self.sculpt_strength:.0f}")
-        elif self._sculpt_kind is SculptKind.LOWER:
-            self.strength_slider.set_display_text("Depth", f"-{self.sculpt_strength:.0f}")
-        else:
-            self.strength_slider.set_display_text("Height", f"+{self.sculpt_strength:.0f}")
-
-        self.paint_radius_slider.set_display_text("Size", f"{self.texture_paint_radius_hu:.0f}")
-        self.paint_strength_slider.set_display_text("Strength", f"{self.texture_paint_strength:.0%}")
-        self.prop_brush_radius_slider.set_display_text("Brush", f"{self.prop_brush_radius_hu:.0f}")
-        self.prop_density_slider.set_display_text("Density", f"{self.prop_density:.1f}×")
-
-        if self._prop_model_path:
-            stem = self._prop_model_path.rsplit("/", 1)[-1]
-            if stem.endswith(".mdl"):
-                stem = stem[:-4]
-            self.prop_picker_button.setText(f"3D: {stem[:14]}…" if len(stem) > 15 else f"3D: {stem}")
-            self.prop_picker_button.setToolTip(
-                f"Pinned audited model: {self._prop_model_path}\nClick to pick another or reset to Auto."
-            )
-        else:
-            self.prop_picker_button.setText("Pick 3D…")
-            self.prop_picker_button.setToolTip("Open searchable 3D VPK Prop Picker over all audited catalog models.")
-
-        self.plot_radius_slider.set_display_text("Size", f"{self.plot_radius_hu:.0f}")
-        self.prop_yaw_slider.set_display_text("Yaw", f"{self.prop_yaw_degrees:.0f}°")
-        self.prop_z_slider.set_display_text("Z", f"{self.prop_z_offset_hu:+.0f}")
-        self.structure_yaw_slider.set_display_text("Yaw", f"{self.structure_yaw_degrees:.0f}°")
-        self.structure_length_slider.set_display_text("Len", f"{self.structure_length_hu:.0f}")
-        self.structure_width_slider.set_display_text("Wid", f"{self.structure_width_hu:.0f}")
-        self.structure_height_slider.set_display_text("Hgt", f"{self.structure_height_hu:.0f}")
-        self._curve_route_width_slider.set_display_text("Width", f"{self._route_width_hu:g}")
-        self.bend_radius_slider.set_display_text("Bend", f"{self.bend_radius_hu:.0f}")
-        variant = self._prop_variant % variant_slot_count(self.prop_kind_id)
-        self.prop_variant_button.setText(f"Style #{variant + 1}")
+        update_tool_options_labels(self, variant_slot_count_fn=variant_slot_count)
 
     def show_for_tool(
         self,
@@ -1262,127 +940,31 @@ class MapToolOptionsBar(QFrame):
         vmf_selected_object_ids: tuple[str, ...] = (),
         starter_building_boxes: dict[str, object] | None = None,
     ) -> None:
-        show_sculpt = tool is EditorTool.SCULPT
-        show_paint = tool is EditorTool.TEXTURE_PAINT
-        show_walkability = tool is EditorTool.WALKABILITY_ZONE
-        show_plot = tool is EditorTool.BUILD_PLOT
-        show_mprefab_place = (tool is EditorTool.PROP) and bool(self.mprefab_placement_chip.active_asset_id)
-        show_prop = (not self._vmf_mode) and (not show_mprefab_place) and (tool is EditorTool.PROP or (tool is EditorTool.SELECT and prop_selected))
-        show_structure = (not self._vmf_mode) and (
-            tool is EditorTool.STRUCTURE or (tool is EditorTool.SELECT and structure_selected)
-        )
-        is_route_tool = tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE, EditorTool.CURVE_ROUTE)
-        show_curve_controls = (not self._vmf_mode) and (
-            tool is EditorTool.CURVE_ROUTE or (tool is EditorTool.SELECT and route_selected)
-        )
-        show_finish = route_drawing and tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
-        show_road_tracks = (not self._vmf_mode) and is_route_tool
-        show_route = show_curve_controls or show_finish or show_road_tracks
-        show_building_visualizer = tool is EditorTool.BUILDING_VISUALIZER
-        show_artillery_range = tool is EditorTool.ARTILLERY_RANGE
-        is_base_starter_ctx, base_starter_faction = resolve_base_starter_context(tool, selections)
-        show_base_starter = (not self._vmf_mode) and is_base_starter_ctx
-        show_vmf_base = self._vmf_mode and tool in (EditorTool.BE_BASE, EditorTool.NF_BASE)
-        show_vmf_strip = sync_vmf_tool_options_strip(
-            self, tool, vmf_backend=vmf_backend,
+        show_tool_options_for_tool(
+            self,
+            tool,
+            prop_selected=prop_selected,
+            structure_selected=structure_selected,
+            route_selected=route_selected,
+            route_drawing=route_drawing,
+            can_finish_route=can_finish_route,
+            prop_zone_drawing=prop_zone_drawing,
+            can_finish_prop_zone=can_finish_prop_zone,
+            map_zone_drawing=map_zone_drawing,
+            can_finish_map_zone=can_finish_map_zone,
+            selection_label=selection_label,
+            selection_accent=selection_accent,
+            selection_count=selection_count,
+            can_delete=can_delete,
+            selection_synced=selection_synced,
+            controller=controller,
+            selections=selections,
+            symmetry_mode=symmetry_mode,
+            vmf_backend=vmf_backend,
             vmf_selected_object_id=vmf_selected_object_id,
-            vmf_selected_object_ids=vmf_selected_object_ids, suppress=show_mprefab_place,
+            vmf_selected_object_ids=vmf_selected_object_ids,
+            starter_building_boxes=starter_building_boxes,
         )
-
-        has_tool_controls = any((
-            show_sculpt, show_paint, show_walkability, show_plot,
-            show_prop, show_mprefab_place, show_structure, show_route,
-            show_base_starter, show_vmf_base, show_vmf_strip,
-            show_building_visualizer, show_artillery_range,
-        ))
-        if controller is not None:
-            self.route_track_options.bind_controller(controller)
-            self.base_starter_options.bind_controller(controller)
-            if self._vmf_mode and vmf_backend is not None:
-                self.clear_paint_button.setEnabled(sync_vmf_paint_clear_enabled(vmf_backend))
-            else:
-                self.clear_paint_button.setEnabled(
-                    bool(controller.state.textures is not None and controller.state.textures.paint_strokes)
-                )
-            self.selection_bar.sync_selection(
-                tool,
-                controller,
-                selections,
-                symmetry_mode=symmetry_mode,
-                vmf_backend=vmf_backend,
-                vmf_selected_object_id=vmf_selected_object_id,
-                vmf_selected_object_ids=vmf_selected_object_ids,
-                has_extra_tool_controls=has_tool_controls,
-                starter_building_boxes=starter_building_boxes,
-            )
-        elif not selection_synced:
-            self.selection_bar.sync_legacy_selection(
-                tool,
-                selection_label=selection_label,
-                selection_accent=selection_accent,
-                selection_count=selection_count,
-                can_delete=can_delete,
-                has_extra_tool_controls=has_tool_controls,
-            )
-        if show_base_starter:
-            self.base_starter_options.set_context(
-                faction=base_starter_faction,
-                symmetry_mode=symmetry_mode,
-            )
-        if show_vmf_base:
-            self.vmf_base_options.set_context(
-                faction=base_starter_faction,
-                backend=vmf_backend,
-            )
-        self.base_starter_options.setVisible(show_base_starter)
-        self.vmf_base_options.setVisible(show_vmf_base)
-        self._base_starter_divider.setVisible(
-            (show_base_starter or show_vmf_base) and (not self.selection_bar.inline_container.isHidden())
-        )
-
-        self.prop_kind_combo.setToolTip(
-            "Replace the selected prop(s) with this model type."
-            if tool is EditorTool.SELECT
-            else "Choose the prop model type to place or spray."
-        )
-        if show_prop:
-            self._update_prop_mode_visibility(
-                select_mode=(tool is EditorTool.SELECT),
-                zone_drawing=prop_zone_drawing,
-            )
-            self.finish_prop_zone_button.setEnabled(bool(can_finish_prop_zone))
-        self.finish_route_button.setVisible(show_finish)
-        self.finish_route_button.setEnabled(show_finish and bool(can_finish_route))
-        inline_route_visible = not self.selection_bar.route_inspector.isHidden()
-        self._curve_route_width_slider.setVisible(
-            show_curve_controls and route_selected and not inline_route_visible
-        )
-        self.bend_radius_slider.setVisible(show_curve_controls and (tool is EditorTool.CURVE_ROUTE))
-        self.simplify_route_button.setVisible(show_curve_controls)
-        self.simplify_route_button.setEnabled(route_selected)
-        self._route_track_divider.setVisible(show_road_tracks and (show_finish or show_curve_controls))
-        self.route_track_options.setVisible(show_road_tracks)
-
-        if show_walkability:
-            self._sync_walkability_subcontrols(map_zone_drawing=map_zone_drawing)
-            self.finish_map_zone_button.setEnabled(bool(can_finish_map_zone))
-        self.sculpt_container.setVisible(show_sculpt)
-        self.texture_paint_container.setVisible(show_paint)
-        self.walkability_container.setVisible(show_walkability)
-        self.plot_container.setVisible(show_plot)
-        self.prop_container.setVisible(show_prop)
-        self.mprefab_placement_chip.setVisible(show_mprefab_place)
-        self.structure_container.setVisible(show_structure)
-        self.route_container.setVisible(show_route)
-        self.base_starter_container.setVisible(show_base_starter or show_vmf_base)
-        self.building_visualizer_widget.setVisible(show_building_visualizer)
-        self.artillery_range_widget.setVisible(show_artillery_range)
-
-        has_any_active = has_tool_controls or self.selection_bar.has_any_visible()
-        update_tool_options_idle_hint(self, tool, has_any_active=has_any_active)
-        self.setVisible(True)
-        self._apply_responsive_density()
-        self._strip.updateGeometry()
 
     def _apply_responsive_density(self) -> None:
         apply_tool_options_responsive_density(self)

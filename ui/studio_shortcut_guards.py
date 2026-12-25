@@ -164,6 +164,20 @@ class ActiveDragShortcutFilter(QObject):
         etype = event.type()
         if etype not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             return False
+        w = self._ctrl._win
+        vp = w._viewport_3d
+        if (
+            vp is not None
+            and w.map_stack.currentWidget() is vp
+            and self._ctrl._active_text_focus_widget() is None
+            and getattr(vp, "_chalk_controller", None) is not None
+            and (
+                not self._ctrl.has_active_edit_drag_gesture()
+                or (vp._chalk_controller.is_dragging and event.key() == Qt.Key.Key_Escape)  # type: ignore[attr-defined]
+            )
+        ):
+            if vp._chalk_controller.handle_3d_key_event(event, etype=etype):
+                return True
         if not self._ctrl.has_active_drag_gesture():
             return False
         key = event.key()  # type: ignore[attr-defined]

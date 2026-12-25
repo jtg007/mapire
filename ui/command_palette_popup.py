@@ -34,6 +34,7 @@ from .command_palette_service import (
     PaletteEntityEntry, PaletteMatch, build_studio_builtin_commands, category_display_label,
 )
 from .map_overlay import SIDEBAR_TOOLS, TOOL_INFO, VIEW_3D, VIEW_LAYOUT
+from .studio_live_bridge import copy_agent_scene_dossier_to_clipboard
 from .tools import EditorTool
 from .viewport_context_menu import reset_viewport_input_states
 
@@ -352,6 +353,14 @@ class CommandPaletteController:
             sc_goto.setContext(Qt.ShortcutContext.WindowShortcut)
             sc_goto.activated.connect(lambda s=slot: self._on_goto_bookmark_shortcut(s))
             created.append(sc_goto)
+        sc_tie = QShortcut(QKeySequence("Ctrl+T"), w)
+        sc_tie.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_tie.activated.connect(self._on_tie_brushes_shortcut)
+        created.append(sc_tie)
+        sc_world = QShortcut(QKeySequence("Ctrl+Shift+W"), w)
+        sc_world.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_world.activated.connect(self._on_move_brushes_to_world_shortcut)
+        created.append(sc_world)
         self._shortcuts = tuple(created)
 
     def _is_text_input_focused(self) -> bool:
@@ -391,6 +400,20 @@ class CommandPaletteController:
         if not is_exact_bookmark_modifier(mods, Qt.KeyboardModifier.AltModifier):
             return False
         return self.jump_to_bookmark(slot)
+
+    def _on_tie_brushes_shortcut(self) -> bool:
+        if self._is_text_input_focused() or self._is_playtest_active() or self._win.has_active_drag_gesture():
+            return False
+        from .brush_entity_studio_ops import tie_selected_brushes_to_entity_studio
+
+        return bool(tie_selected_brushes_to_entity_studio(self._win))
+
+    def _on_move_brushes_to_world_shortcut(self) -> bool:
+        if self._is_text_input_focused() or self._is_playtest_active() or self._win.has_active_drag_gesture():
+            return False
+        from .brush_entity_studio_ops import move_selected_brushes_to_world_studio
+
+        return bool(move_selected_brushes_to_world_studio(self._win))
 
     def _is_playtest_active(self) -> bool:
         vp = self._win._viewport_3d
@@ -503,6 +526,17 @@ class CommandPaletteController:
                         origin=(float(obj.origin[0]), float(obj.origin[1]), float(obj.origin[2])),
                     )
                 )
+            for br in be.overlay.convex_brushes:
+                entities.append(
+                    PaletteEntityEntry(
+                        object_id=f"convex_brush:{br.brush_id}",
+                        classname=br.target_class,
+                        targetname=br.brush_id,
+                        label=br.label or br.brush_id,
+                        model=br.primary_material,
+                        origin=br.center_xyz,
+                    )
+                )
             cat_entries = w.vmf_inspector_panel.catalog_entries or w._workspace.vmf_editing.placeable_catalog()
             for entry in cat_entries:
                 assets.append(
@@ -520,6 +554,17 @@ class CommandPaletteController:
                 sid = skind.value
                 assets.append(PaletteAssetEntry(f"proc_struct:{sid}", f"Structure: {sid.replace('_', ' ').title()}", "Structure", sid, "", "procedural"))
             st = w.project_controller.state
+            for br in st.convex_brushes:
+                entities.append(
+                    PaletteEntityEntry(
+                        object_id=f"convex_brush:{br.brush_id}",
+                        classname=br.target_class,
+                        targetname=br.brush_id,
+                        label=br.label or br.brush_id,
+                        model=br.primary_material,
+                        origin=br.center_xyz,
+                    )
+                )
             materials.extend(_collect_procedural_materials(st))
 
         return (tuple(entities), tuple(assets), tuple(materials), bookmarks)
@@ -670,6 +715,68 @@ class CommandPaletteController:
             if oid and w.session.is_vmf_overlay_mode:
                 w._vmf_presenter.selection_presenter.on_focus_object(oid)
                 executed = True
+        elif kind == "convex_brush":
+            bid = str(payload.get("brush_id", ""))
+            xyz = payload.get("xyz")
+            if bid:
+                if w.session.is_vmf_overlay_mode:
+                    from core.scene.vmf_selection import VmfSelectionRef
+
+                    w.scene_controller.select_refs((VmfSelectionRef("convex_brush", bid),))
+                    w._vmf_presenter.sync_views(refresh_panel=True)
+                else:
+                    from .tools import Selection
+
+                    sel = Selection.convex_brush(bid)
+                    w.map_editor._set_selection(sel)
+                    if w._viewport_3d is not None:
+                        w._viewport_3d._set_selection_3d(sel)
+                if xyz is not None and len(xyz) == 3:
+                    self._focus_world_position(float(xyz[0]), float(xyz[1]), float(xyz[2]))
+                w.statusBar().showMessage(f"Jumped to ConvexBrush {bid}.")
+                executed = True
+        elif kind == "ortho_view":
+            mode_s = str(payload.get("mode", "perspective"))
+            w.map_editor.set_view_mode(VIEW_3D, user=True)
+            if w._viewport_3d is not None:
+                w._viewport_3d.set_ortho_view_mode(mode_s)
+                w.statusBar().showMessage(f"3D Camera: {mode_s.title()}")
+                executed = True
+        elif kind == "hammer_grid":
+            delta = int(payload.get("delta", 1))
+            if w._viewport_3d is not None:
+                val = w._viewport_3d.step_hammer_grid_hu(delta)
+                w.statusBar().showMessage(f"Hammer Grid: {val} HU")
+                executed = True
+        elif kind == "brush_op":
+            bop = str(payload.get("op", ""))
+            if bop == "tie_to_entity":
+                from .brush_entity_studio_ops import tie_selected_brushes_to_entity_studio
+
+                executed = bool(tie_selected_brushes_to_entity_studio(w))
+            elif bop == "move_to_world":
+                from .brush_entity_studio_ops import move_selected_brushes_to_world_studio
+
+                executed = bool(move_selected_brushes_to_world_studio(w))
+            else:
+                w.map_editor.set_view_mode(VIEW_3D, user=True)
+                if w._viewport_3d is not None:
+                    from .brush_clip_tool_3d import (
+                        apply_quick_bevel_selected_edge_3d,
+                        prompt_and_hollow_selected_brush_3d,
+                        prompt_and_punch_opening_3d,
+                    )
+                    from .viewport_3d_brush_ops import sync_brush_options_widgets_3d
+
+                    if bop == "clip":
+                        executed = bool(w._viewport_3d.canvas._brush_clip.activate_or_cycle(w._viewport_3d.canvas))
+                        sync_brush_options_widgets_3d(w._viewport_3d)
+                    elif bop == "hollow":
+                        executed = bool(prompt_and_hollow_selected_brush_3d(w._viewport_3d))
+                    elif bop == "opening":
+                        executed = bool(prompt_and_punch_opening_3d(w._viewport_3d))
+                    elif bop == "bevel":
+                        executed = bool(apply_quick_bevel_selected_edge_3d(w._viewport_3d))
         elif kind == "asset":
             entry_id = str(payload.get("entry_id", ""))
             if w.session.is_vmf_overlay_mode:
@@ -740,6 +847,37 @@ class CommandPaletteController:
                     w.statusBar().showMessage("Generate terrain or open a VMF first to start 3D Playtest.")
         elif kind == "vmf_op":
             executed = self._execute_vmf_op(str(payload.get("op", "")))
+        elif kind == "exclusive_op":
+            from .studio_exclusive_ops import (
+                clear_outdoor_weather_studio,
+                export_selected_blockout_glb_studio,
+                generate_outdoor_weather_studio,
+                replace_selected_blockout_with_model_studio,
+                snap_terrain_foundation_studio,
+            )
+
+            eop = str(payload.get("op", ""))
+            if eop == "weather_generate":
+                executed = bool(generate_outdoor_weather_studio(w))
+            elif eop == "weather_clear":
+                executed = bool(clear_outdoor_weather_studio(w))
+            elif eop == "snap_terrain_foundation":
+                executed = bool(snap_terrain_foundation_studio(w))
+            elif eop == "export_blockout_glb":
+                executed = bool(export_selected_blockout_glb_studio(w))
+            elif eop == "replace_blockout_model":
+                executed = bool(replace_selected_blockout_with_model_studio(w))
+        elif kind == "guardian_op":
+            from .studio_guardians_ops import handle_guardian_palette_command
+
+            executed = bool(handle_guardian_palette_command(w, str(payload.get("op", ""))))
+        elif kind == "source_detail_op":
+            from .source_details_studio_ops import handle_source_detail_palette_command
+
+            executed = bool(handle_source_detail_palette_command(w, str(payload.get("op", ""))))
+        elif kind == "copy_agent_dossier":
+            copy_agent_scene_dossier_to_clipboard(w)
+            executed = True
 
         if executed:
             self.service.record_execution(cmd.command_id)
@@ -760,6 +898,14 @@ class CommandPaletteController:
             return bool(wf.on_quick_isolate())
         if op == "quick_unhide_all":
             return bool(wf.on_quick_unhide_all())
+        if op == "thaw_world_brush":
+            from .brush_entity_studio_ops import thaw_targeted_base_vmf_solid_studio
+
+            return bool(thaw_targeted_base_vmf_solid_studio(w))
+        if op == "reset_thawed_brush":
+            from .brush_entity_studio_ops import reset_selected_thawed_solid_studio
+
+            return bool(reset_selected_thawed_solid_studio(w))
         actions_map = {
             "snap_ground": w._vmf_presenter.selection_presenter.on_snap_ground_batch,
             "select_same_model": lambda: w._vmf_presenter.on_select_matching("model"),

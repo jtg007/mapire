@@ -70,6 +70,8 @@ class StarterVmfExportRequest:
     catalog: object | None = None
     appearance_rgb: np.ndarray | None = None
     overwrite: bool = True
+    populate_structures: bool = True
+    stage_game_assets: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "output_path", Path(self.output_path))
@@ -86,10 +88,10 @@ class StarterVmfExportResult:
     overview_root: Path
     document: VMFDocument
     build_result: EmpiresStarterBuildResult
-    overview_vtf_path: Path
-    overview_vmt_path: Path
-    overview_txt_path: Path
-    res_file_path: Path
+    overview_vtf_path: Path | None
+    overview_vmt_path: Path | None
+    overview_txt_path: Path | None
+    res_file_path: Path | None
     deployed_map_cfg_path: Path | None
     deployed_skybox_files: tuple[Path, ...]
     vis_status_text: str

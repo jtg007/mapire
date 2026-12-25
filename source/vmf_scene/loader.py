@@ -53,6 +53,7 @@ from .fgd_mapping import EmpiresEntityMapping
 from ._locale import c_numeric_locale
 from .srctools_adapter import get_displacement_vertices
 from .visgroups import extract_vmf_visgroup_index
+from ..brush_entity_vmf import build_base_vmf_solid_snapshots
 
 # Normalized tool-material basenames (matched regardless of folder prefix, e.g. common/tools/toolsskybox).
 _SKYBOX_TOKENS = frozenset({"toolsskybox", "toolsskybox2d"})
@@ -1435,6 +1436,11 @@ def load_vmf_scene(
         excluded_solid_ids=frozenset(skybox_solid_ids),
         volume_visgroups=volume_visgroups,
     )
+    base_solids = build_base_vmf_solid_snapshots(
+        reconstructed,
+        vmf.entities,
+        skybox_solid_indices=skybox_solid_indices,
+    )
     base_data = VmfBaseSceneData(
         scene_name=path.stem, source_vmf_path=str(path.resolve()), source_vmf_sha256=sha256_hex,
         bounds=bounds, mesh=mesh, primary_heightfield=primary_hf, objects=tuple(scene_objects),
@@ -1445,7 +1451,7 @@ def load_vmf_scene(
         ambient_brightness=ambient_brightness, fog_rgb=fog_rgb, fog_start=fog_start, fog_end=fog_end,
         bsp_path=str(bounds_resolver._bsp_path) if bounds_resolver._bsp_path is not None else None,
         displacement_patches=tuple(disp_patches), bvh=bvh, visgroups=visgroups_index,
-        solid_side_groups=tuple(solid_side_groups),
+        solid_side_groups=tuple(solid_side_groups), base_solids=base_solids,
     )
     from core.scene.overlay import default_sidecar_path, load_overlay_sidecar
     from .zone_catalog import resolve_empires_zone_models

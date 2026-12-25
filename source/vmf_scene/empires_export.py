@@ -141,38 +141,14 @@ def ensure_added_overlay_sides(
     ent: Any,
     added: AddedEntity,
 ) -> None:
-    """Ensure added ``info_overlay`` entities carry valid projected ``sides`` even if moved after placement."""
+    """Ensure added ``info_overlay`` entities carry valid projected ``sides`` (<= 64, 0 tool/water faces)."""
     if added.classname.strip().lower() != "info_overlay":
         return
     if str(ent.get("sides", "")).strip():
         return
+    from ..overlay_vmf import rebind_info_overlay_sides_in_srctools_vmf
 
-    ox, oy, oz = float(added.origin[0]), float(added.origin[1]), float(added.origin[2])
-    pad = 192.0
-    matched: list[int] = []
-    for solid in list(vmf.brushes) + [s for e in vmf.entities for s in e.solids]:
-        for side in solid.sides:
-            try:
-                sid = int(side.id)
-            except (TypeError, ValueError):
-                continue
-            pts = [(float(v.x), float(v.y), float(v.z)) for v in (side.planes or ())]
-            if not pts:
-                continue
-            xs = [p[0] for p in pts]
-            ys = [p[1] for p in pts]
-            zs = [p[2] for p in pts]
-            if (
-                max(xs) >= ox - pad
-                and min(xs) <= ox + pad
-                and max(ys) >= oy - pad
-                and min(ys) <= oy + pad
-                and max(zs) >= oz - pad
-                and min(zs) <= oz + pad
-            ):
-                matched.append(sid)
-    if matched:
-        ent["sides"] = " ".join(str(sid) for sid in sorted(set(matched))[:16])
+    rebind_info_overlay_sides_in_srctools_vmf(vmf, target_entities=(ent,))
 
 
 __all__ = [

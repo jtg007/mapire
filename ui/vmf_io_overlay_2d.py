@@ -11,6 +11,8 @@ from typing import Any, Sequence
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 
+from core.convex_brush import ConvexBrush
+from core.convex_brush_uv import is_clip_tool_material, tool_material_rgba
 from core.layout import Point2D
 from core.scene import (
     SceneBounds,
@@ -251,7 +253,92 @@ def draw_vmf_structures_and_instances_2d(
         painter.restore()
 
 
+def _convex_hull_2d(pts: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    uniq = sorted({(round(x, 2), round(y, 2)) for x, y in pts})
+    if len(uniq) <= 2:
+        return uniq
+
+    def _cross(o: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list[tuple[float, float]] = []
+    for p in uniq:
+        while len(lower) >= 2 and _cross(lower[-2], lower[-1], p) <= 0.0:
+            lower.pop()
+        lower.append(p)
+    upper: list[tuple[float, float]] = []
+    for p in reversed(uniq):
+        while len(upper) >= 2 and _cross(upper[-2], upper[-1], p) <= 0.0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def draw_convex_brushes_2d(
+    painter: QPainter,
+    transform: Any,
+    brushes: Sequence[ConvexBrush] | None,
+    *,
+    selected_ids: frozenset[str] = frozenset(),
+    hidden_ids: frozenset[str] = frozenset(),
+    hide_clip_volumes: bool = False,
+    max_z: float | None = None,
+) -> None:
+    """Paint 2D top-down XY footprints of :class:`ConvexBrush` objects (VMF & Procedural)."""
+    if not brushes:
+        return
+    cut_z = float(max_z) if max_z is not None else None
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setFont(QFont("Sans", 8, QFont.Weight.DemiBold))
+        for br in brushes:
+            if br.brush_id in hidden_ids:
+                continue
+            if hide_clip_volumes and all(is_clip_tool_material(f.material) for f in br.faces):
+                continue
+            if cut_z is not None and float(br.bounds_min[2]) > cut_z:
+                continue
+            geom = br.geometry()
+            verts = geom.vertices
+            if verts.shape[0] < 3:
+                continue
+            hull = _convex_hull_2d([(float(v[0]), float(v[1])) for v in verts])
+            if len(hull) < 3:
+                continue
+            poly = QPolygonF(
+                [QPointF((sc := transform.world_to_screen(Point2D(x, y))).x, sc.y) for x, y in hull]
+            )
+            is_sel = br.brush_id in selected_ids
+            tool_rgba = tool_material_rgba(br.primary_material)
+            if tool_rgba is not None:
+                r, g, b, _a = tool_rgba
+                fill = QColor(int(r * 255), int(g * 255), int(b * 255), 115)
+                base_border = QColor(int(r * 255), int(g * 255), int(b * 255), 235)
+            elif br.target_class == "worldspawn":
+                fill = QColor(88, 178, 214, 155)
+                base_border = QColor(140, 224, 250, 235)
+            else:
+                fill = QColor(148, 160, 174, 165)
+                base_border = QColor(218, 226, 236, 220)
+            border = QColor(250, 204, 72) if is_sel else base_border
+            pen_style = Qt.PenStyle.DashLine if tool_rgba is not None else Qt.PenStyle.SolidLine
+            painter.setBrush(QBrush(fill))
+            painter.setPen(QPen(border, 2.4 if is_sel else 1.5, pen_style))
+            painter.drawPolygon(poly)
+            if is_sel or len(brushes) <= 24:
+                c0 = transform.world_to_screen(Point2D(br.center_xyz[0], br.center_xyz[1]))
+                lbl = br.label or br.brush_id
+                painter.setPen(QPen(QColor(15, 20, 26, 210), 1))
+                painter.drawText(QPointF(c0.x + 5.0, c0.y - 3.0), lbl)
+                painter.setPen(QPen(border, 1))
+                painter.drawText(QPointF(c0.x + 4.0, c0.y - 4.0), lbl)
+    finally:
+        painter.restore()
+
+
 __all__ = [
+    "draw_convex_brushes_2d",
     "draw_vmf_io_links_2d",
     "draw_vmf_mirror_axis_2d",
     "draw_vmf_structures_and_instances_2d",

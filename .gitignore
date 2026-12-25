@@ -51,3 +51,23 @@ tmp/
 
 # Local knowledge graph cache and outputs
 graphify-out/
+
+# Omni (new Rust editor)
+!omni/**/*.vmf
+!omni/**/*.png
+omni/target/
+omni/**/.local/
+**/*.mapire/.local/
+
+# Local map saves
+saves/
+
+# Internal planning docs & local showcase examples
+AUDIT_REPORT.md
+HANDOFF.md
+TODO.md
+MASTERPLAN_AENDERUNGEN.md
+ULTIMATE_EDITOR_MASTERPLAN.md
+omni/BAUPLAN.md
+omni/IDEEN.md
+omni/crates/app/examples/

@@ -46,7 +46,7 @@ from .prop_snap_controller_3d import is_ctrl_freehand_active
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import draw_structures_2d
 from .studio_clipboard import clone_procedural_selection_to, clone_procedural_selections_to
-from .vmf_io_overlay_2d import draw_vmf_io_links_2d, draw_vmf_mirror_axis_2d, draw_vmf_structures_and_instances_2d, draw_vmf_vis_helpers_2d
+from .vmf_io_overlay_2d import draw_convex_brushes_2d, draw_vmf_io_links_2d, draw_vmf_mirror_axis_2d, draw_vmf_structures_and_instances_2d, draw_vmf_vis_helpers_2d
 from .vmf_selection_2d import draw_vmf_selection_highlights_2d, finish_vmf_marquee_2d, handle_vmf_select_press_2d, pick_vmf_object_2d
 
 from core.lane_geometry import (
@@ -2877,6 +2877,25 @@ class MapEditor(QWidget):
             mirror_axis=self._vmf_mirror_axis,
             max_z=cut_z,
         )
+        qhs = getattr(backend, "quick_hide_state", None)
+        hidden_brush_ids = (
+            frozenset(
+                br.brush_id
+                for br in backend.overlay.convex_brushes
+                if qhs.is_ref_hidden(VmfSelectionRef("convex_brush", br.brush_id))
+            )
+            if (qhs is not None and getattr(qhs, "is_active", False))
+            else frozenset()
+        )
+        draw_convex_brushes_2d(
+            painter,
+            self.transform,
+            backend.overlay.convex_brushes,
+            selected_ids=frozenset(r.item_id for r in self._vmf_selected_refs if r.kind == "convex_brush"),
+            hidden_ids=hidden_brush_ids,
+            hide_clip_volumes=bool(self.overlay_flags.hide_clip_volumes),
+            max_z=cut_z,
+        )
         draw_vmf_vis_helpers_2d(painter, self.transform, self._vmf_vis_helpers, visible=self._vmf_vis_helpers_visible)
         draw_vmf_mirror_axis_2d(painter, self.transform, self._vmf_mirror_axis, backend.surface.bounds)
         draw_vmf_io_links_2d(painter, self.transform, self._vmf_io_graph)
@@ -3985,6 +4004,19 @@ class MapEditor(QWidget):
     def _draw_structures(self, painter: QPainter) -> None:
         draw_map_editor_mprefabs_2d(self, painter)
         state = self.controller.draft_state
+        if state.convex_brushes:
+            sel_b_ids = frozenset(
+                s.object_id
+                for s in ((self.selection,) if self.selection is not None else ()) + tuple(self._multi_selection)
+                if s.kind is SelectionKind.CONVEX_BRUSH
+            )
+            draw_convex_brushes_2d(
+                painter,
+                self.transform,
+                state.convex_brushes,
+                selected_ids=sel_b_ids,
+                hide_clip_volumes=bool(self.overlay_flags.hide_clip_volumes),
+            )
         ghosts = ()
         if self.current_tool is EditorTool.STRUCTURE and self._hover_world is not None:
             snapped = self._snap_world(self._hover_world)
@@ -6812,6 +6844,7 @@ class MapEditor(QWidget):
             water_level_hu=terrain.water_level_hu if terrain is not None else None,
             state=state,
             mix=self.tool_options_bar.prop_mix,
+            scale=self.tool_options_bar.prop_scale,
         )
         if created and self._try(lambda: self.controller.add_manual_props_batch(created)):
             if not self.overlay_flags.props:
@@ -6931,6 +6964,7 @@ class MapEditor(QWidget):
         yaw = self.tool_options_bar.prop_yaw_degrees
         z_off = self.tool_options_bar.prop_z_offset_hu
         model_path = self.tool_options_bar.prop_model_path
+        scale = self.tool_options_bar.prop_scale
         prop = self._try_result(
             lambda: self.controller.add_manual_prop(
                 kind_id,
@@ -6940,6 +6974,7 @@ class MapEditor(QWidget):
                 variant=variant,
                 z_offset_hu=z_off,
                 model_path=model_path,
+                scale=scale,
                 symmetry_mode=self.symmetry_mode,
             )
         )

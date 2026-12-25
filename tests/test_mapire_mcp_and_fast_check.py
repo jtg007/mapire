@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import zipfile
 
 from PIL import Image
 import pytest
@@ -16,13 +15,29 @@ import pytest
 from tools import fast_check, mapire_mcp
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+FORGE_WALL_PREFAB = (REPO_ROOT.parent / "mapire-asset-forge" / "dist" / "nf_wall_large_01.mprefab").resolve()
 
 EXPECTED_TOOL_NAMES = {
     "mapire_load_or_generate",
     "mapire_get_scene_and_pockets",
+    "mapire_import_glb",
     "mapire_place_or_hot_reload_mprefab",
     "mapire_render_visual_sheet",
     "mapire_audit_and_compile",
+    "mapire_bridge_status",
+    "mapire_get_live_context",
+    "mapire_focus_or_select",
+    "mapire_apply_scene_batch",
+    "mapire_export_blockout_glb",
+    "mapire_scale_prop",
+    "mapire_capture_live_views",
+    "mapire_probe_tactics_and_vehicle",
+    "mapire_run_studio_guardians",
+    "mapire_save_checkpoint",
+    "mapire_patch_bsp_entities",
+    "mapire_simulate_io_logic",
+    "mapire_sample_surface",
+    "mapire_history",
 }
 
 
@@ -32,48 +47,6 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
-
-
-def _make_synthetic_wall_mprefab(tmp_path: Path, asset_id: str = "studio_wall_01") -> Path:
-    model_rel = f"models/mapire_custom/{asset_id}/{asset_id}.mdl"
-    manifest = {
-        "schema_version": 1,
-        "asset_id": asset_id,
-        "kind": "prefab",
-        "scale": {"mode": "metric", "hu_per_blender_unit": 39.3700787},
-        "bounds_hu": {"min": [-48.0, -256.0, -40.0], "max": [48.0, 256.0, 192.0], "size": [96.0, 512.0, 232.0]},
-        "ground_origin_hu": [0.0, 0.0, 0.0],
-        "model_path": model_rel,
-        "surfaceprop": "concrete",
-        "geometry": {"triangle_count": 32, "lod0_vertices": 64, "material_count": 1, "mdl_version": 48, "mdl_checksum": 42},
-        "collision": {"mode": "concave", "solid_count": 1, "auto_generated": False, "phy_concave_flag": True, "surfaceprop": "concrete"},
-        "materials": [],
-        "pak_files": [model_rel],
-        "vis_blockers": [
-            {
-                "name": "vis_core",
-                "material": "tools/toolsnodraw",
-                "min_hu": [-40.0, -240.0, 0.0],
-                "max_hu": [40.0, 240.0, 176.0],
-                "size_hu": [80.0, 480.0, 176.0],
-            }
-        ],
-        "zones": [
-            {
-                "name": "comm_restrict_core",
-                "zone_type": "comm_restrict",
-                "min_hu": [-48.0, -256.0, 0.0],
-                "max_hu": [48.0, 256.0, 192.0],
-                "size_hu": [96.0, 512.0, 192.0],
-                "vertices_hu": [],
-            }
-        ],
-    }
-    out = tmp_path / f"{asset_id}.mprefab"
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", json.dumps(manifest, indent=2).encode("utf-8"))
-        zf.writestr(f"game/{model_rel}", b"IDST" + b"\x00" * 240)
-    return out
 
 
 # ------------------------------------------------------------------ Ratchet & Fast-Check Tests
@@ -88,9 +61,9 @@ def test_mapire_mcp_stays_strictly_under_800_lines() -> None:
 def test_fast_check_resolves_graphify_affected_targets_and_always_includes_boundaries(tmp_path: Path) -> None:
     # 1) Deterministic graphify traversal on a synthetic workspace (independent of gitignored local graphify-out/).
     for rel_file, content in (
-        ("core/terrain/prefab_pocket.py", "def carve_pocket():\n    return 1\n"),
+        ("core/terrain/mountain_fortress.py", "def build_fortress():\n    return 1\n"),
         ("tests/test_core_boundaries.py", "def test_ok():\n    assert True\n"),
-        ("tests/test_prefab_pockets.py", "def test_pocket():\n    assert True\n"),
+        ("tests/test_mountain_fortress_and_pockets.py", "def test_mf():\n    assert True\n"),
         ("tests/test_unrelated.py", "def test_other():\n    assert True\n"),
     ):
         target = tmp_path / rel_file
@@ -102,35 +75,35 @@ def test_fast_check_resolves_graphify_affected_targets_and_always_includes_bound
         json.dumps(
             {
                 "nodes": [
-                    {"id": "n_pocket", "source_file": "core/terrain/prefab_pocket.py"},
-                    {"id": "n_test_pocket", "source_file": "tests/test_prefab_pockets.py"},
+                    {"id": "n_mf", "source_file": "core/terrain/mountain_fortress.py"},
+                    {"id": "n_test_mf", "source_file": "tests/test_mountain_fortress_and_pockets.py"},
                 ],
                 "links": [
-                    {"source": "n_test_pocket", "target": "n_pocket", "relation": "calls"},
+                    {"source": "n_test_mf", "target": "n_mf", "relation": "calls"},
                 ],
             }
         ),
         encoding="utf-8",
         newline="\n",
     )
-    plan_synth = fast_check.resolve_affected_tests(["core/terrain/prefab_pocket.py"], root=tmp_path)
+    plan_synth = fast_check.resolve_affected_tests(["core/terrain/mountain_fortress.py"], root=tmp_path)
     assert plan_synth.used_graphify is True
     assert plan_synth.selected_tests == (
         fast_check.BOUNDARY_TEST,
-        "tests/test_prefab_pockets.py",
+        "tests/test_mountain_fortress_and_pockets.py",
     )
 
     # 2) Real repository resolution works both with local graphify-out/graph.json and in clean CI checkouts.
     has_repo_graph = (REPO_ROOT / fast_check.DEFAULT_GRAPH_REL).is_file()
+    plan_mf = fast_check.resolve_affected_tests(["core/terrain/mountain_fortress.py"], root=REPO_ROOT)
+    assert plan_mf.used_graphify is has_repo_graph
+    assert fast_check.BOUNDARY_TEST in plan_mf.selected_tests
+    assert "tests/test_mountain_fortress_and_pockets.py" in plan_mf.selected_tests
+    assert len(plan_mf.selected_tests) <= 20
+
     plan_geom = fast_check.resolve_affected_tests(["core/mprefab_geometry.py"], root=REPO_ROOT)
-    assert plan_geom.used_graphify is has_repo_graph
     assert fast_check.BOUNDARY_TEST in plan_geom.selected_tests
     assert "tests/test_mprefab_pipeline.py" in plan_geom.selected_tests
-
-    plan_pocket = fast_check.resolve_affected_tests(["core/terrain/prefab_pocket.py"], root=REPO_ROOT)
-    assert plan_pocket.used_graphify is has_repo_graph
-    assert fast_check.BOUNDARY_TEST in plan_pocket.selected_tests
-    assert "tests/test_prefab_pockets.py" in plan_pocket.selected_tests
 
     plan_empty = fast_check.resolve_affected_tests([], root=REPO_ROOT)
     assert plan_empty.selected_tests == (fast_check.BOUNDARY_TEST,)
@@ -194,11 +167,11 @@ def test_mcp_handshake_tools_list_and_both_stdio_framings() -> None:
 # ------------------------------------------------------------------ End-to-End Warm Session Workflow
 
 
+@pytest.mark.skipif(not FORGE_WALL_PREFAB.is_file(), reason="Sibling ../mapire-asset-forge/dist/nf_wall_large_01.mprefab not present")
 def test_mcp_warm_workflow_pockets_place_hot_reload_visual_sheet_and_audit(tmp_path: Path) -> None:
-    """Warm end-to-end MCP flow against a self-contained synthetic .mprefab fixture (read-only)."""
+    """Warm end-to-end MCP flow against ../mapire-asset-forge/dist/nf_wall_large_01.mprefab (strictly read-only)."""
 
-    synthetic_prefab = _make_synthetic_wall_mprefab(tmp_path, "studio_wall_01")
-    before_sha = _sha256(synthetic_prefab)
+    before_sha = _sha256(FORGE_WALL_PREFAB)
     proc = subprocess.Popen(
         [sys.executable, str(REPO_ROOT / "tools" / "mapire_mcp.py")],
         cwd=REPO_ROOT,
@@ -226,38 +199,45 @@ def test_mcp_warm_workflow_pockets_place_hot_reload_visual_sheet_and_audit(tmp_p
         assert list_resp is not None
         assert {t["name"] for t in list_resp["result"]["tools"]} == EXPECTED_TOOL_NAMES
 
-        # 2) Generate canyon into warm RAM
+        # 2) Generate mountain_fortress into warm RAM
         gen_resp = rpc({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": {"name": "mapire_load_or_generate", "arguments": {"archetype": "canyon", "seed": 42, "symmetry_mode": "point_180", "width_hu": 16384.0, "height_hu": 16384.0}},
+            "params": {"name": "mapire_load_or_generate", "arguments": {"archetype": "mountain_fortress", "seed": 77, "symmetry_mode": "point_180"}},
         })
         assert gen_resp is not None and gen_resp["result"]["isError"] is False
         gen_data = gen_resp["result"]["structuredContent"]
         assert gen_data["ok"] is True
-        assert gen_data["archetype"] == "canyon"
+        assert gen_data["archetype"] == "mountain_fortress"
+        assert gen_data["pocket_count"] >= 6
 
-        # 3) Inspect scene blueprint, lighting vector, and terrain palette
+        # 3) Inspect scene blueprint, U-cliff pockets, lighting vector, and rock/snow palette
         scene_resp = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "mapire_get_scene_and_pockets", "arguments": {}}})
         assert scene_resp is not None and scene_resp["result"]["isError"] is False
         sc = scene_resp["result"]["structuredContent"]
+        assert len(sc["pockets"]) >= 6
+        pocket0 = sc["pockets"][0]
+        assert set(pocket0["origin_hu"].keys()) == {"x", "y", "z"}
+        assert set(pocket0["dimensions_hu"].keys()) == {"width", "depth", "wall_height"}
+        assert pocket0["dimensions_hu"]["width"] > 0 and pocket0["dimensions_hu"]["depth"] > 0
+        assert pocket0["dimensions_hu"]["wall_height"] > 100.0
         for key in ("pitch", "yaw", "light_rgb", "ambient_rgb", "direction_xyz"):
             assert key in sc["lighting"]
         assert len(sc["lighting"]["light_rgb"]) == 3
         assert len(sc["lighting"]["ambient_rgb"]) == 3
-        assert sc["palette"]["preset_key"] == "canyon_grass"
+        assert sc["palette"]["preset_key"] == "alpine_snow"
         assert sc["palette"]["floor_primary"]["hex"].startswith("#")
         assert sc["palette"]["cliff_rock"]["hex"].startswith("#")
 
-        # 4) Place synthetic studio_wall_01.mprefab with carve_pocket=True & mirror=True
+        # 4) Place nf_wall_large_01.mprefab into pocket 0 with carve_pocket=True & mirror=True
         place_resp = rpc({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
             "params": {
                 "name": "mapire_place_or_hot_reload_mprefab",
                 "arguments": {
-                    "mprefab_path": str(synthetic_prefab),
-                    "x": -1800.0,
-                    "y": 600.0,
-                    "yaw": 180.0,
+                    "mprefab_path": str(FORGE_WALL_PREFAB),
+                    "x": pocket0["origin_hu"]["x"],
+                    "y": pocket0["origin_hu"]["y"],
+                    "yaw": pocket0["yaw_degrees"],
                     "carve_pocket": True,
                     "mirror": True,
                 },
@@ -267,7 +247,7 @@ def test_mcp_warm_workflow_pockets_place_hot_reload_visual_sheet_and_audit(tmp_p
         pl = place_resp["result"]["structuredContent"]
         assert pl["ok"] is True
         assert pl["action"] == "placed"
-        assert pl["asset_id"] == "studio_wall_01"
+        assert pl["asset_id"] == "nf_wall_large_01"
         assert pl["carved_pocket_strokes"] >= 2
         assert len(pl["instances"]) == 2
         assert pl["build_check"]["ok"] is True
@@ -289,10 +269,10 @@ def test_mcp_warm_workflow_pockets_place_hot_reload_visual_sheet_and_audit(tmp_p
             "params": {
                 "name": "mapire_place_or_hot_reload_mprefab",
                 "arguments": {
-                    "mprefab_path": str(synthetic_prefab),
-                    "x": -1800.0,
-                    "y": 600.0,
-                    "yaw": 180.0,
+                    "mprefab_path": str(FORGE_WALL_PREFAB),
+                    "x": pocket0["origin_hu"]["x"],
+                    "y": pocket0["origin_hu"]["y"],
+                    "yaw": pocket0["yaw_degrees"],
                     "carve_pocket": False,
                     "mirror": True,
                 },
@@ -338,11 +318,12 @@ def test_mcp_warm_workflow_pockets_place_hot_reload_visual_sheet_and_audit(tmp_p
         assert aud["ok"] is True
         assert aud["budget_audit"]["ok"] is True
         assert aud["symmetry_audit"]["max_mprefab_error_hu"] <= 0.1
+        assert aud["vis_audit"]["terrain_vis_blockers"] > 0
         assert aud["vis_audit"]["mprefab_vis_inscribed_valid"] == aud["vis_audit"]["mprefab_vis_declared"]
         assert aud["compile"]["executed"] is False
     finally:
         proc.stdin.close()
         assert proc.wait(timeout=20) == 0
 
-    # Read-only guarantee on input bundle artifact.
-    assert _sha256(synthetic_prefab) == before_sha
+    # Read-only guarantee on sibling asset-forge dist artifact.
+    assert _sha256(FORGE_WALL_PREFAB) == before_sha

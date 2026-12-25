@@ -83,12 +83,30 @@ from .vmf_live_lights_3d import sync_vmf_live_lights_3d
 from .vmf_mprefab_bridge import build_vmf_mprefab_placed_render_3d
 from .vmf_vis_overlay_3d import VmfVisOverlayRenderer
 from .vmf_structures_overlay_3d import VmfStructuresOverlay3DRenderer
+from .brush_renderer_3d import ConvexBrushRenderer3D
+from .chalk_tool_controller import ChalkToolController3D
+from .clearance_gauge_3d import ClearanceGaugeOverlay3D
+from .gl_collaboration_overlay import CollaborationOverlay3D
+from .source_details_renderer_3d import SourceDetailsRenderer3D
+from .brush_tool_options import ViewportHeaderOrthoGridStrip
+from .brush_workplane_3d import BrushBlockoutSession
+from .ortho_snap_camera_3d import OrthoSnapController
+from .viewport_3d_brush_ops import (
+    BrushClipTool3D, BrushSubObjectGizmo3D, cancel_brush_blockout_draft_3d, connect_brush_option_widgets_3d,
+    draw_brush_blockout_hud_3d, draw_convex_brushes_pass_3d, exit_ortho_on_camera_drag_3d,
+    handle_brush_and_ortho_keypress_3d, handle_brush_blockout_move_3d, handle_brush_blockout_press_3d,
+    handle_brush_blockout_release_3d, pick_convex_brush_face_3d, set_hammer_grid_hu_3d, set_hide_clip_volumes_3d, set_ortho_view_mode_3d,
+    step_hammer_grid_hu_3d, try_handle_brush_3b_move_3d, try_handle_brush_3b_press_3d,
+    try_handle_brush_3b_release_3d, try_handle_brush_alt_rmb_wrap_3d,
+)
 from .viewport_3d_gl_passes import (
     draw_grass_pass_3d,
     draw_mdl_prop_groups_3d,
     draw_water_and_skybox_bounds_3d,
+    maybe_refresh_local_grass_3d,
     render_shadow_map_3d,
 )
+from .viewport_3d_terrain_passes import draw_sky_horizon_and_terrain_3d
 from .viewport_3d_scene_sync import apply_vmf_selected_refs_3d, sync_canvas_scene_backend_3d
 from .viewport_3d_vmf_mesh import (
     bind_mvp_z_and_cutaway_3d, destroy_gl_batches_3d, draw_colored_layers_3d, draw_vmf_material_batches_3d,
@@ -117,7 +135,8 @@ from source.terrain_appearance import sun_vector
 from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU
 
 from .camera_3d import OrbitFlyCamera, intersect_heightfield, platform_fly_scancode_map, resolve_fly_action_from_scancode
-from .accent_lights_3d import AccentLights3DState, bind_gpu_terrain_uniforms
+from .cloud_sea_3d import cleanup_canvas_cloud_sea_gpu_cache, draw_canvas_cloud_sea_and_sky_props
+from .accent_lights_3d import AccentLights3DState
 from .gl_buffer_streaming import compute_splat_dirty_rects, upload_buffer_zero_copy
 from .gl_canvas_surface import (
     DirectGLHudOverlayWidget,
@@ -251,6 +270,42 @@ from .map_zone_visuals import (
     build_map_zones_mesh_3d,
     format_zone_tool_context_html,
     hit_test_map_zone,
+)
+from .viewport_3d_overlays import (
+    apply_in_game_mode_3d,
+    draw_tactical_hud_3d,
+    refresh_tactical_overlay_3d,
+    refresh_tool_overlay_3d,
+)
+from .viewport_3d_playtest_bridge import (
+    cycle_playtest_vehicle_3d,
+    handle_playtest_look_3d,
+    handle_playtest_wheel_3d,
+    on_playtest_state_updated_3d,
+    on_playtest_tick_3d,
+    set_playtest_mode_3d,
+    set_playtest_vehicle_3d,
+    toggle_playtest_tank_camera_3d,
+    unstuck_playtest_vehicle_3d,
+    wake_playtest_timer_3d,
+)
+from .viewport_3d_selection_ops import (
+    duplicate_selected_3d,
+    mirror_selected_3d,
+    on_base_height_committed_3d,
+    on_build_plot_faction_committed_3d,
+    on_junction_height_committed_3d,
+    on_junction_tuning_committed_3d,
+    on_junction_variation_committed_3d,
+    on_map_zone_updated_3d,
+    on_prop_zone_density_committed_3d,
+    on_prop_zone_kind_committed_3d,
+    on_prop_zone_mix_committed_3d,
+    on_resource_height_committed_3d,
+    on_resource_value_committed_3d,
+    on_route_tuning_committed_3d,
+    on_route_type_changed_3d,
+    on_route_variation_committed_3d,
 )
 
 
@@ -440,6 +495,15 @@ class _GLCanvas3D(QWidget):
         self._vmf_sculpt = VmfSculpt3DSessionController()
         self._z_cutaway_state = ZCutawayState()
         self._selection_3d = VmfSelection3DBridge(self)
+        self._brush_renderer = ConvexBrushRenderer3D()
+        self._brush_blockout = BrushBlockoutSession()
+        self._brush_subobj = BrushSubObjectGizmo3D()
+        self._brush_clip = BrushClipTool3D()
+        self._clearance_gauge_3d = ClearanceGaugeOverlay3D()
+        self._source_details_3d = SourceDetailsRenderer3D()
+        self._collab_overlay_3d = CollaborationOverlay3D()
+        self._ortho_snap = OrthoSnapController()
+        self._brush_face_paint_material: str | None = None
         self._vmf_block_box_start_xyz: tuple[float, float, float] | None = None
         self._vmf_block_box_curr_xyz: tuple[float, float, float] | None = None
         self._vmf_hover_xyz: tuple[float, float, float] | None = None
@@ -1559,6 +1623,8 @@ class _GLCanvas3D(QWidget):
             return True
         if self._selection_3d.marquee_start is not None and self._selection_3d.marquee_curr is not None:
             return True
+        if self._collab_overlay_3d.has_active_hud():
+            return True
         parent = self.parentWidget()
         return isinstance(parent, TerrainViewport3D) and parent._tactical_hud_cache != (None, (), (), ())
 
@@ -1570,6 +1636,7 @@ class _GLCanvas3D(QWidget):
             draw_playtest_reticle(painter, self.rect(), parent._playtest.state)
         elif not self.in_game_mode:
             parent._draw_tactical_hud_3d(painter, self.width(), self.height())
+            draw_brush_blockout_hud_3d(self, painter)
             draw_canvas_marquee_3d(painter, self)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
@@ -1710,6 +1777,8 @@ class _GLCanvas3D(QWidget):
         gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         gl.glDisable(GL_BLEND)
         gl.glDisable(GL_CULL_FACE)
+        if hasattr(gl, "glFrontFace"):
+            gl.glFrontFace(GL_CCW)
 
         aspect = w / float(h)
         mvp = self.camera.mvp_matrix(aspect)
@@ -1722,45 +1791,6 @@ class _GLCanvas3D(QWidget):
         prof = self._resolved_graphics_profile
         fast_triplanar = 1 if prof.fast_triplanar else 0
         fast_pcf = 1 if prof.shadow_fast_pcf else 0
-
-        # 1) Skybox (real 6-face Source cubemap when loaded, else procedural atmospheric gradient)
-        gl.glDisable(GL_DEPTH_TEST)
-        gl.glDepthMask(False)
-        if self._sky_prog is not None and self._sky_vbo is not None:
-            slocs = self._prog_cache.for_program(self._sky_prog)
-            self._sky_prog.bind()
-            slocs.set_mat4("uInvVP", _qmat4(inv_vp))
-            slocs.set_vec3_obj(gl, "uSunDir", sun_vec)
-            slocs.set_vec3_obj(gl, "uFogColor", fog_vec)
-            slocs.set_3f(gl, "uZenithColor", *self._zenith_color)
-            slocs.set_3f(gl, "uSunColor", *self._sun_color)
-            has_cube = self._sky_cube_tex is not None
-            slocs.set_int(gl, "uHasSkyCube", 1 if has_cube else 0)
-            slocs.set_int(gl, "uShowSunDisc", 1 if self._env_sun_enabled else 0)
-            if has_cube and self._sky_cube_tex is not None:
-                self._sky_cube_tex.bind(0)
-                slocs.set_int(gl, "uSkyCube", 0)
-            svao = self._vao_cache.bind_mesh_vao("sky", slocs, self._sky_vbo, (("aPos", 2, 0),), stride_bytes=8, parent=self)
-            if svao is not None:
-                gl.glDrawArrays(GL_TRIANGLES, 0, 6)
-                svao.release()
-            else:
-                self._vao.bind()
-                self._sky_vbo.bind()
-                pos_loc = slocs.attrib("aPos")
-                self._sky_prog.enableAttributeArray(pos_loc)
-                self._sky_prog.setAttributeBuffer(pos_loc, GL_FLOAT, 0, 2, 8)
-                gl.glDrawArrays(GL_TRIANGLES, 0, 6)
-                self._sky_prog.disableAttributeArray(pos_loc)
-                self._sky_vbo.release()
-                self._vao.release()
-            if has_cube and self._sky_cube_tex is not None:
-                self._sky_cube_tex.release(0)
-            self._sky_prog.release()
-
-        gl.glDepthMask(True)
-        gl.glEnable(GL_DEPTH_TEST)
-        gl.glDepthFunc(GL_LEQUAL)
 
         # Authentic in-game fog vs overview-pushed fog (identical across world, horizon, props & water)
         cam_dist = float(self.camera.distance_hu)
@@ -1778,176 +1808,26 @@ class _GLCanvas3D(QWidget):
         fog_max_d = float(self._fog_max_density)
         q_mvp = _qmat4(mvp)
 
-        # 2) Textured 3D-skybox mountain horizon ring (when GPU biome textures are available)
-        used_textured_horizon = False
-        if (
-            self._scene_backend is None
-            and self.show_horizon
-            and self._horizon_prog is not None
-            and self._horizon_vbo is not None
-            and self._horizon_vert_count > 0
-            and self._gpu_sky_tex0 is not None
-            and self._gpu_sky_tex1 is not None
-        ):
-            used_textured_horizon = True
-            hprog = self._horizon_prog
-            hlocs = self._prog_cache.for_program(hprog)
-            hprog.bind()
-            hlocs.set_mat4("uMVP", q_mvp)
-            hlocs.set_float(gl, "uZScale", float(self.z_scale))
-            self._gpu_sky_tex0.bind(0)
-            self._gpu_sky_tex1.bind(1)
-            has_sky_sand = (
-                self._gpu_water_level is not None
-                and self._gpu_has_path
-                and self._gpu_path_tex1 is not None
-            )
-            sand_tex = self._gpu_path_tex1 if has_sky_sand else self._gpu_sky_tex0
-            sand_tex.bind(2)
-            has_border_maps = (
-                self._gpu_terrain_ready
-                and self._gpu_light_tex is not None
-                and self._gpu_splat_tex is not None
-            )
-            if has_border_maps:
-                self._gpu_light_tex.bind(3)
-                self._gpu_splat_tex.bind(4)
-            for name, unit in (("uSkyTex0", 0), ("uSkyTex1", 1), ("uSkySandTex", 2), ("uLightTex", 3), ("uSplatTex", 4)):
-                hlocs.set_int(gl, name, unit)
-            hlocs.set_int(gl, "uHasBorderMaps", 1 if has_border_maps else 0)
-            hlocs.set_float(gl, "uSkyScale0", float(self._gpu_sky_scale0))
-            hlocs.set_float(gl, "uSkyScale1", float(self._gpu_sky_scale1))
-            hlocs.set_float(gl, "uSkySandScale", float(self._gpu_path_scale1 if has_sky_sand else self._gpu_sky_scale0))
-            hlocs.set_int(gl, "uHasSand", 1 if has_sky_sand else 0)
-            hlocs.set_int(gl, "uHasWater", 1 if self._gpu_water_level is not None else 0)
-            hlocs.set_float(gl, "uWaterLevel", float(self._gpu_water_level or 0.0))
-            hlocs.set_2f(gl, "uMapHalfSize", float(self._world_size_hu[0]) * 0.5, float(self._world_size_hu[1]) * 0.5)
-            hlocs.set_vec3_obj(gl, "uSunDir", sun_vec)
-            hlocs.set_3f(gl, "uSunRgb", *self._gpu_sun_rgb)
-            hlocs.set_float(gl, "uSunGain", float(self._gpu_sun_gain))
-            hlocs.set_3f(gl, "uAmbientRgb", *self._gpu_ambient_rgb)
-            hlocs.set_float(gl, "uAmbientGain", float(self._gpu_ambient_gain))
-            hlocs.set_vec3_obj(gl, "uEyePos", eye_vec)
-            hlocs.set_vec3_obj(gl, "uFogColor", fog_vec)
-            hlocs.set_vec3_obj(gl, "uFogColor2", fog2_vec)
-            hlocs.set_vec3_obj(gl, "uFogDir", fog_dir_vec)
-            hlocs.set_float(gl, "uFogMaxDensity", fog_max_d)
-            hlocs.set_int(gl, "uUseFog", 1 if self.show_fog else 0)
-            hlocs.set_float(gl, "uFogStart", float(dyn_fog_start))
-            hlocs.set_float(gl, "uFogEnd", float(dyn_fog_end))
-            hlocs.set_int(gl, "uFastTriplanar", fast_triplanar)
-
-            hvao = self._vao_cache.bind_mesh_vao(
-                "horizon", hlocs, self._horizon_vbo, (("aPos", 3, 0), ("aNormal", 3, 12), ("aAlpha", 1, 24)), stride_bytes=28, parent=self
-            )
-            if hvao is not None:
-                gl.glDrawArrays(GL_TRIANGLES, 0, self._horizon_vert_count)
-                hvao.release()
-            if has_border_maps:
-                self._gpu_splat_tex.release(4)
-                self._gpu_light_tex.release(3)
-            sand_tex.release(2)
-            self._gpu_sky_tex1.release(1)
-            self._gpu_sky_tex0.release(0)
-            hprog.release()
-
-        # 3) Main terrain heightfield mesh (high-res GPU world-space tiling or fallback base texture)
-        if (
-            self._scene_backend is None
-            and self._terrain_prog is not None
-            and self._terrain_index_count > 0
-            and self._base_tex is not None
-            and self._terrain_vbo is not None
-            and self._terrain_ibo is not None
-        ):
-            tprog = self._terrain_prog
-            tlocs = self._prog_cache.for_program(tprog)
-            tprog.bind()
-            bind_mvp_z_and_cutaway_3d(gl, tprog, q_mvp, self, locs=tlocs)
-            tlocs.set_vec3_obj(gl, "uSunDir", sun_vec)
-            tlocs.set_vec3_obj(gl, "uEyePos", eye_vec)
-            tlocs.set_vec3_obj(gl, "uFogColor", fog_vec)
-            tlocs.set_vec3_obj(gl, "uFogColor2", fog2_vec)
-            tlocs.set_vec3_obj(gl, "uFogDir", fog_dir_vec)
-            tlocs.set_float(gl, "uFogMaxDensity", fog_max_d)
-            tlocs.set_int(gl, "uUseFog", 1 if self.show_fog else 0)
-            tlocs.set_float(gl, "uFogStart", float(dyn_fog_start))
-            tlocs.set_float(gl, "uFogEnd", float(dyn_fog_end))
-            tlocs.set_int(gl, "uPreLit", 1 if self._pre_lit else 0)
-            tlocs.set_int(gl, "uUseOverlay", 1 if self._has_overlay_tex else 0)
-            tlocs.set_int(gl, "uShadowsEnabled", 1 if shadows_on else 0)
-            tlocs.set_int(gl, "uShadowFastPcf", fast_pcf)
-            tlocs.set_int(gl, "uFastTriplanar", fast_triplanar)
-            tlocs.set_mat4("uLightMVP", q_light_mvp)
-            tlocs.set_float(gl, "uShadowTexelSize", shadow_texel)
-            if shadows_on:
-                self._shadow_map.bind_texture(gl, 9)
-                tlocs.set_int(gl, "uShadowMap", 9)
-
-            use_gpu = (
-                self._gpu_terrain_ready
-                and self._gpu_main_tex0 is not None
-                and self._gpu_main_tex1 is not None
-                and self._gpu_splat_tex is not None
-                and self._gpu_light_tex is not None
-                and self._gpu_track_tex is not None
-            )
-            tlocs.set_int(gl, "uUseGpuTerrain", 1 if use_gpu else 0)
-            tlocs.set_int(gl, "uShowWireframe", 1 if self.show_wireframe else 0)
-            if self._terrain_result is not None:
-                hf_wf = self._terrain_result.heightfield
-                gx_c = float(max(1, hf_wf.grid_width - 1))
-                gy_c = float(max(1, hf_wf.grid_height - 1))
-                tlocs.set_2f(gl, "uGridCells", gx_c, gy_c)
-                tlocs.set_2f(gl, "uTileCells", max(1.0, round(gx_c / 8.0)), max(1.0, round(gy_c / 8.0)))
-            else:
-                tlocs.set_2f(gl, "uGridCells", float(self._wireframe_grid_cells[0]), float(self._wireframe_grid_cells[1]))
-                tlocs.set_2f(gl, "uTileCells", float(self._wireframe_tile_cells[0]), float(self._wireframe_tile_cells[1]))
-
-            self._base_tex.bind(0)
-            tlocs.set_int(gl, "uBaseTex", 0)
-            if self._has_overlay_tex and self._overlay_tex is not None:
-                self._overlay_tex.bind(1)
-                tlocs.set_int(gl, "uOverlayTex", 1)
-
-            if use_gpu:
-                p0, p1 = bind_gpu_terrain_uniforms(gl, tprog, self, QVector3D, locs=tlocs)
-                self._accent_lights.upload_uniforms(gl, tprog, z_scale=float(self.z_scale), focus_xyz=(float(self.camera.target_x), float(self.camera.target_y), float(self.camera.target_z) * float(self.z_scale)))
-
-            cull_terrain = (not self.show_vis_blockers) and (self.effective_cutaway_z() is None) and hasattr(gl, "glFrontFace") and hasattr(gl, "glCullFace")
-            if cull_terrain:
-                gl.glEnable(GL_CULL_FACE)
-                gl.glCullFace(GL_BACK)
-                gl.glFrontFace(GL_CCW)
-            tvao = self._vao_cache.bind_mesh_vao(
-                "terrain", tlocs, self._terrain_vbo, (("aPos", 3, 0), ("aNormal", 3, 12), ("aUv", 2, 24)),
-                stride_bytes=32, ibo=self._terrain_ibo, parent=self,
-            )
-            if tvao is not None:
-                gl.glDrawElements(GL_TRIANGLES, self._terrain_index_count, GL_UNSIGNED_INT, VoidPtr(0))
-                tvao.release()
-            if cull_terrain:
-                gl.glDisable(GL_CULL_FACE)
-            if shadows_on:
-                self._shadow_map.release_texture(gl, 9)
-            if use_gpu:
-                self._gpu_track_tex.release(8)
-                self._gpu_light_tex.release(7)
-                self._gpu_splat_tex.release(6)
-                p1.release(5)
-                p0.release(4)
-                self._gpu_main_tex1.release(3)
-                self._gpu_main_tex0.release(2)
-            if self._has_overlay_tex and self._overlay_tex is not None:
-                self._overlay_tex.release(1)
-            self._base_tex.release(0)
-            tprog.release()
+        # 1-3) Skybox, textured 3D-skybox mountain horizon ring, and main heightfield terrain mesh
+        used_textured_horizon = draw_sky_horizon_and_terrain_3d(
+            self, gl, inv_vp=inv_vp, q_mvp=q_mvp, sun_vec=sun_vec, eye_vec=eye_vec,
+            fog_vec=fog_vec, fog2_vec=fog2_vec, fog_dir_vec=fog_dir_vec, fog_max_d=fog_max_d,
+            dyn_fog_start=dyn_fog_start, dyn_fog_end=dyn_fog_end, shadows_on=shadows_on,
+            q_light_mvp=q_light_mvp, shadow_texel=shadow_texel,
+            fast_triplanar=fast_triplanar, fast_pcf=fast_pcf, frustum_planes=frustum_planes,
+        )
 
         # 3b) True-to-Game VMF textured material batches OR procedural textured Structure Prefabs
         draw_vmf_material_batches_3d(
             self, gl, q_mvp=q_mvp, sun_vec=sun_vec, eye_vec=eye_vec, fog_vec=fog_vec, fog2_vec=fog2_vec,
             fog_dir_vec=fog_dir_vec, fog_max_d=fog_max_d, dyn_fog_start=dyn_fog_start, dyn_fog_end=dyn_fog_end,
             shadows_on=shadows_on, q_light_mvp=q_light_mvp, shadow_texel=shadow_texel, frustum_planes=frustum_planes,
+        )
+        # 3c) Dynamic ConvexBrush pass (textured world faces + translucent tool volumes + Smart Workplane)
+        draw_convex_brushes_pass_3d(
+            self, gl, q_mvp=q_mvp, sun_vec=sun_vec, eye_vec=eye_vec, fog_vec=fog_vec, fog2_vec=fog2_vec,
+            fog_dir_vec=fog_dir_vec, fog_max_d=fog_max_d, dyn_fog_start=dyn_fog_start, dyn_fog_end=dyn_fog_end,
+            frustum_planes=frustum_planes,
         )
 
         # 4) Real Empires/HL2 StudioMDL 3D Props, Gameplay Buildings/Commanders & Horizon Trees
@@ -1967,8 +1847,11 @@ class _GLCanvas3D(QWidget):
                 draw_mdl(g_groups, ghost_alpha=g_alpha, ghost_tint=g_tint, cache_only=True, scope_override=MPREFAB_GL_SCOPE, group_slot="ghost")
         if self._scene_backend is None and self._structure_prop_instances_by_model:
             draw_mdl(self._structure_prop_instances_by_model, group_slot="structures")
-        if self._scene_backend is None and self.show_horizon and self._sky_tree_instances_by_model:
-            draw_mdl(self._sky_tree_instances_by_model, group_slot="horizon")
+        if self._scene_backend is None and self.show_horizon:
+            draw_canvas_cloud_sea_and_sky_props(
+                self, gl, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
+                lambda g: draw_mdl(g, group_slot="horizon"), frustum_planes=frustum_planes,
+            )
         used_real_vehicle = draw_mdl(self._playtest_vehicle_mdl_groups, group_slot="playtest_vehicle") if (self._playtest_active and self._playtest_vehicle_mdl_groups) else False
 
         # 4b) Near-camera animated detail grass tufts (focused dense patch near ground + cl_detaildist fade)
@@ -1985,7 +1868,7 @@ class _GLCanvas3D(QWidget):
             dyn_fog_start=dyn_fog_start, dyn_fog_end=dyn_fog_end, shadows_on=shadows_on,
             q_light_mvp=q_light_mvp, shadow_texel=shadow_texel,
             used_textured_horizon=used_textured_horizon, used_real_props=used_real_props,
-            used_real_vehicle=used_real_vehicle,
+            used_real_vehicle=used_real_vehicle, frustum_planes=frustum_planes,
         )
 
         # 6-7) Reflective translucent 3D ocean surface & architectural Skybox Bounds passes
@@ -2001,64 +1884,18 @@ class _GLCanvas3D(QWidget):
                 self._vis_overlay.paint(gl, q_mvp, float(self.z_scale))
             if self._scene_backend is not None:
                 self._vmf_structures_overlay.paint(gl, q_mvp, float(self.z_scale), cutaway_z=self.effective_cutaway_z())
-                self._leak_overlay.paint(gl, q_mvp, float(self.z_scale))
                 self._io_overlay.paint(gl, q_mvp, float(self.z_scale))
                 self._vmf_vis_overlay.paint(gl, q_mvp, float(self.z_scale))
                 self._vmf_cordon_overlay.paint(gl, q_mvp, float(self.z_scale))
+            self._leak_overlay.paint(gl, q_mvp, float(self.z_scale))
             self._transform_gizmo_3d.draw_gl(self, gl, q_mvp, eye_vec)
             self._vao.release()
+            self._clearance_gauge_3d.draw_gl(self, gl, q_mvp, sun_vec)
+            self._source_details_3d.draw_gl(self, gl, q_mvp, sun_vec)
+            self._collab_overlay_3d.draw_gl(self, gl, q_mvp, sun_vec)
 
     def _maybe_refresh_local_grass(self, eye_x: float, eye_y: float, eye_agl: float) -> None:
-        """Stream a dense near-camera grass patch in Playtest or close low-altitude flythrough."""
-
-        if not self.show_grass or self._terrain_result is None or self._grass_state_ref is None:
-            return
-        if not (self._playtest_active or eye_agl < 2600.0):
-            return
-        hf = self._terrain_result.heightfield
-        hx = float(hf.world_width_hu) * 0.5
-        hy = float(hf.world_height_hu) * 0.5
-        if abs(eye_x) > hx + 2400.0 or abs(eye_y) > hy + 2400.0:
-            return
-        if self._grass_anchor_xy is not None:
-            ax, ay = self._grass_anchor_xy
-            if math.hypot(eye_x - ax, eye_y - ay) <= 900.0:
-                return
-        snapped = (
-            max(-hx, min(hx, round(eye_x / 512.0) * 512.0)),
-            max(-hy, min(hy, round(eye_y / 512.0) * 512.0)),
-        )
-        self._grass_anchor_xy = snapped
-        st = self._grass_state_ref
-        excl_zones = tuple(z for z in st.prop_zones if z.kind == PropZoneKind.EXCLUSION)
-        gmesh = build_grass_tuft_mesh(
-            self._terrain_result.heightfield,
-            style=st.terrain_settings.style,
-            water_level_hu=self._terrain_result.water_level_hu,
-            seed=st.seed,
-            splat_rgba=self._cached_splat_rgba,
-            structures=st.structures,
-            exclusion_zones=excl_zones,
-            erase_strokes=st.foliage_erase_strokes,
-            focus_center_xy=snapped,
-            focus_radius_hu=2400.0,
-            max_tufts=4200,
-            textures=st.textures,
-        )
-        if gmesh.vertex_count > 0:
-            if self._grass_vbo is None:
-                gvbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
-                gvbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
-                gvbo.create()
-                self._grass_vbo = gvbo
-            self._grass_vbo.bind()
-            upload_buffer_zero_copy(self._grass_vbo, gmesh.vertices, reallocate=True)
-            self._grass_vbo.release()
-            self._grass_vert_count = gmesh.vertex_count
-            self._grass_root_rgb = gmesh.root_rgb
-            self._grass_tip_rgb = gmesh.tip_rgb
-        else:
-            self._grass_vert_count = 0
+        maybe_refresh_local_grass_3d(self, eye_x, eye_y, eye_agl)
 
     # ------------------------------------------------------------ interactive pointer routing
     def pick_terrain(self, pos: QPointF) -> tuple[Point2D, float] | None:
@@ -2210,6 +2047,9 @@ class _GLCanvas3D(QWidget):
             return
         mods = event.modifiers()
         if event.button() == Qt.MouseButton.RightButton:
+            if (mods & Qt.KeyboardModifier.AltModifier) and try_handle_brush_alt_rmb_wrap_3d(self, event.position(), mods):
+                return
+            exit_ortho_on_camera_drag_3d(self)
             self._drag_mode = "look"
             self._right_click_tracker.begin(event.position().x(), event.position().y(), suppressed=bool(self._keys_down - {"boost"}))
             return
@@ -2217,12 +2057,21 @@ class _GLCanvas3D(QWidget):
             self._drag_mode = "pan"
             return
         if event.button() == Qt.MouseButton.LeftButton:
+            parent_vp = self.parentWidget()
+            if isinstance(parent_vp, TerrainViewport3D) and parent_vp._chalk_controller.handle_mouse_press(self, event):
+                return
+            if try_handle_brush_3b_press_3d(self, event.position(), mods):
+                return
             # Alt+Left orbits on drag (>= 4 px), or quick-erases on short click (< 4 px) in Prop/Zone/Structure tools
-            if mods & Qt.KeyboardModifier.AltModifier:
+            if (mods & Qt.KeyboardModifier.AltModifier) and self._edit_tool is not EditorTool.BRUSH_BLOCKOUT:
+                exit_ortho_on_camera_drag_3d(self)
                 self._drag_mode = "orbit"
                 if self._edit_tool in (EditorTool.SELECT, EditorTool.PROP, EditorTool.WALKABILITY_ZONE, EditorTool.STRUCTURE, EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE, EditorTool.CURVE_ROUTE):
                     self._alt_erase_tracker.begin(event.position().x(), event.position().y())
                 return
+            if self._edit_tool is EditorTool.BRUSH_BLOCKOUT:
+                if handle_brush_blockout_press_3d(self, event.position(), mods):
+                    return
             if handle_canvas_shift_or_ctrl_press_3d(self, event, mods, TerrainViewport3D):
                 return
             # Wave-2 & Wave-3 non-destructive VMF interactive editing directly on 3D TriangleBVH
@@ -2238,6 +2087,12 @@ class _GLCanvas3D(QWidget):
                 self._claiming_left_drag = True
                 return
             selects = self._edit_tool in (EditorTool.SELECT, EditorTool.DELETE)
+            if selects:
+                brush_hit = pick_convex_brush_face_3d(self, event.position())
+                if brush_hit is not None:
+                    br = brush_hit[0]
+                    self.terrain_pressed.emit(Point2D(br.center_xyz[0], br.center_xyz[1]), mods, Selection.convex_brush(br.brush_id))
+                    return
             hit, prop = self._pick_pointer(event.position(), pick_props=selects)
             struct_id = self._pick_structure_3d(event.position(), hit) if (selects and prop is None) else None
             mp_sel = self._mprefab_3d.pick_canvas_3d(self, event.position(), hit) if (selects and prop is None and struct_id is None) else None
@@ -2302,6 +2157,11 @@ class _GLCanvas3D(QWidget):
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API name
         pos = event.position()
+        parent_vp = self.parentWidget()
+        if isinstance(parent_vp, TerrainViewport3D) and parent_vp._chalk_controller.handle_mouse_move(self, event):
+            return
+        if try_handle_brush_3b_move_3d(self, pos, event.modifiers()):
+            return
         if handle_vmf_canvas_active_drag_move_3d(self, pos, event.modifiers(), event.buttons()):
             return
         if self._drag_mode is not None and self._last_pos is not None:
@@ -2365,6 +2225,9 @@ class _GLCanvas3D(QWidget):
             if hit is not None:
                 self.terrain_dragged.emit(hit[0])
             return
+        if self._drag_mode is None and self._edit_tool is EditorTool.BRUSH_BLOCKOUT:
+            if handle_brush_blockout_move_3d(self, pos, event.modifiers()):
+                return
         if handle_vmf_canvas_hover_move_3d(self, pos):
             return
         selects = self._edit_tool in (EditorTool.SELECT, EditorTool.DELETE)
@@ -2397,6 +2260,16 @@ class _GLCanvas3D(QWidget):
         self.hovered.emit(probe_terrain_at(self._terrain_result, world.x, world.y) if world is not None else None)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        parent_vp = self.parentWidget()
+        if isinstance(parent_vp, TerrainViewport3D) and parent_vp._chalk_controller.handle_mouse_release(self, event):
+            self._last_pos = None
+            return
+        if try_handle_brush_3b_release_3d(self, event):
+            self._last_pos = None
+            return
+        if self._edit_tool is EditorTool.BRUSH_BLOCKOUT and handle_brush_blockout_release_3d(self, event):
+            self._last_pos = None
+            return
         if handle_vmf_canvas_release_3d(self, event, TerrainViewport3D):
             return
         if event.button() == Qt.MouseButton.LeftButton and self._claiming_left_drag:
@@ -2417,6 +2290,9 @@ class _GLCanvas3D(QWidget):
         self._last_pos = None
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        parent_vp = self.parentWidget()
+        if isinstance(parent_vp, TerrainViewport3D) and parent_vp._chalk_controller.handle_wheel(self, event):
+            return
         handle_canvas_wheel_3d(self, event, TerrainViewport3D)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
@@ -2477,6 +2353,9 @@ class _GLCanvas3D(QWidget):
             return
         if event.modifiers() & _COMMAND_MODIFIERS:
             super().keyPressEvent(event)
+            return
+        if handle_brush_and_ortho_keypress_3d(self, event):
+            event.accept()
             return
         action = resolve_fly_action_for_key_event(event)
         if action is not None:
@@ -2826,6 +2705,8 @@ class TerrainViewport3D(QWidget):
         self.z_scale_warn_pill = ElevationScaleWarningPill(self.controls_bar)
         self.z_scale_warn_pill.reset_requested.connect(self._reset_z_scale)
         bar.addWidget(self.z_scale_warn_pill)
+        self.ortho_grid_strip = ViewportHeaderOrthoGridStrip(self.controls_bar)
+        bar.addWidget(self.ortho_grid_strip)
         self.z_cutaway_button = mount_z_cutaway_button_3d(self, bar)
 
         self.overlays_menu = QMenu(self.controls_bar)
@@ -2844,6 +2725,7 @@ class TerrainViewport3D(QWidget):
             ("routes", "Routes & Waypoints", "3D lane ribbons over terrain", "Show 3D route ribbons.", True),
             ("markers", "Base & Build Pads", "BE/NF scale buildings & plots", "Show BE/NF base scale buildings, refineries and build plots.", True),
             ("fog", "Atmospheric Fog", "Source horizon distance fog", "Atmospheric distance fog matching the skybox.", True),
+            ("trigger_volumes", "Trigger & Clip Volumes", "tools/toolstrigger, clip & hint volumes", "Show translucent trigger, clip, playerclip, areaportal, and hint helper brush volumes.", True),
             ("skybox", "Skybox Bounds", "Playable skybox walls & ceiling", "Show translucent architectural skybox walls and ceiling bounds.", False),
         ):
             btn = add_popover_toggle_row(self.overlays_menu, title=title, subtitle=sub, tooltip=tip, checked=checked)
@@ -2984,6 +2866,9 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.mprefab_placement_chip.line_mode_toggled.connect(
             lambda on: (self._prop_snap_3d.set_line_mode(on), self._refresh_tool_overlay(), self.context_changed.emit())
         )
+        connect_brush_option_widgets_3d(self)
+        self._chalk_controller = ChalkToolController3D(self)
+        layout.addWidget(self._chalk_controller.strip, 0)
         layout.addWidget(self.tool_options_bar, 0)
 
         self.hint = MapHint(self)
@@ -3226,6 +3111,17 @@ class TerrainViewport3D(QWidget):
                 self._emit_status(f"Rotated structure by {delta * 15:+.0f}° in 3D.")
             self._sync_prop_options()
             self._refresh_tool_overlay()
+        else:
+            step_hammer_grid_hu_3d(self, delta)
+
+    def set_ortho_view_mode(self, mode: str) -> str:
+        return set_ortho_view_mode_3d(self, mode)  # type: ignore[arg-type]
+
+    def set_hammer_grid_hu(self, grid_hu: int) -> int:
+        return set_hammer_grid_hu_3d(self, grid_hu)
+
+    def step_hammer_grid_hu(self, delta_steps: int) -> int:
+        return step_hammer_grid_hu_3d(self, delta_steps)
 
     def _simplify_selected_route_3d(self) -> None:
         if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
@@ -3282,322 +3178,52 @@ class TerrainViewport3D(QWidget):
         )
 
     def _on_route_type_changed_3d(self, value: str) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
-            return
-        try:
-            route = self.controller.route(self.selection.object_id)
-            new_type = RouteType(value)
-        except (StopIteration, ValueError):
-            return
-        if route.route_type is new_type:
-            return
-        if self._try(lambda: self.controller.update_route(replace(route, route_type=new_type))):
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_route_type_changed_3d(self, value)
 
     def _on_route_variation_committed_3d(self, height_variation: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
-            return
-        try:
-            route = self.controller.route(self.selection.object_id)
-        except StopIteration:
-            return
-        if abs(float(route.height_variation) - float(height_variation)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.set_route_height_variation(
-                route.route_id, float(height_variation), symmetry_mode=self.symmetry_mode
-            )
-        ):
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_route_variation_committed_3d(self, height_variation)
 
     def _on_route_tuning_committed_3d(self, payload: dict) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
-            return
-        try:
-            route = self.controller.route(self.selection.object_id)
-        except StopIteration:
-            return
-        if self._try(
-            lambda: self.controller.update_route_tuning(
-                route.route_id,
-                prop_tree_multiplier=payload.get("prop_tree_multiplier"),
-                prop_rock_multiplier=payload.get("prop_rock_multiplier"),
-                prop_bush_multiplier=payload.get("prop_bush_multiplier"),
-                floor_undulation_hu=payload.get("floor_undulation_hu"),
-                clear_floor_undulation=bool(payload.get("clear_floor_undulation", False)),
-                symmetry_mode=self.symmetry_mode,
-            )
-        ):
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_route_tuning_committed_3d(self, payload)
 
     def _on_junction_height_committed_3d(self, base_height: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            j = self.controller.junction(self.selection.object_id)
-        except StopIteration:
-            return
-        if abs(float(j.base_height) - float(base_height)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.update_junction(
-                j.junction_id, base_height=float(base_height), symmetry_mode=self.symmetry_mode
-            )
-        ):
-            warn = node_ramp_warning(self.controller.draft_state, "JUNCTION", j.junction_id)
-            if warn:
-                self._emit_status(warn)
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_junction_height_committed_3d(self, base_height)
 
     def _on_junction_variation_committed_3d(self, height_variation: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            j = self.controller.junction(self.selection.object_id)
-        except StopIteration:
-            return
-        if abs(float(j.height_variation) - float(height_variation)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.update_junction(
-                j.junction_id, height_variation=float(height_variation), symmetry_mode=self.symmetry_mode
-            )
-        ):
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_junction_variation_committed_3d(self, height_variation)
 
     def _on_junction_tuning_committed_3d(self, payload: dict) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            j = self.controller.junction(self.selection.object_id)
-        except StopIteration:
-            return
-        if self._try(
-            lambda: self.controller.update_junction(
-                j.junction_id,
-                prop_tree_multiplier=payload.get("prop_tree_multiplier"),
-                prop_rock_multiplier=payload.get("prop_rock_multiplier"),
-                prop_bush_multiplier=payload.get("prop_bush_multiplier"),
-                floor_undulation_hu=payload.get("floor_undulation_hu"),
-                clear_floor_undulation=bool(payload.get("clear_floor_undulation", False)),
-                symmetry_mode=self.symmetry_mode,
-            )
-        ):
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_junction_tuning_committed_3d(self, payload)
 
     def _on_resource_height_committed_3d(self, base_height: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
-            return
-        try:
-            res = self.controller.resource(self.selection.object_id)
-        except StopIteration:
-            return
-        if abs(float(res.base_height) - float(base_height)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.update_resource(
-                res.resource_id,
-                base_height=float(base_height),
-                keep_barracks_spot=True,
-                symmetry_mode=self.symmetry_mode,
-            )
-        ):
-            warn = node_ramp_warning(self.controller.draft_state, "RESOURCE", res.resource_id)
-            if warn:
-                self._emit_status(warn)
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_resource_height_committed_3d(self, base_height)
 
     def _on_resource_value_committed_3d(self, value_multiplier: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
-            return
-        try:
-            res = self.controller.resource(self.selection.object_id)
-        except StopIteration:
-            return
-        if abs(float(res.value_multiplier) - float(value_multiplier)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.update_resource(
-                res.resource_id,
-                value_multiplier=float(value_multiplier),
-                keep_barracks_spot=True,
-                symmetry_mode=self.symmetry_mode,
-            )
-        ):
-            self._emit_status(f"Set {res.resource_id} income multiplier to {value_multiplier:.2f}×. Ctrl+Z undoes.")
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_resource_value_committed_3d(self, value_multiplier)
 
     def _on_base_height_committed_3d(self, base_height: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.BASE:
-            return
-        try:
-            base = self.controller.base(self.selection.object_id)
-        except ValueError:
-            return
-        if base is None or abs(float(base.base_height) - float(base_height)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.update_base(
-                base.faction, base_height=float(base_height), symmetry_mode=self.symmetry_mode
-            )
-        ):
-            warn = node_ramp_warning(self.controller.draft_state, "BASE", base.faction.value)
-            if warn:
-                self._emit_status(warn)
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_base_height_committed_3d(self, base_height)
 
     def _on_build_plot_faction_committed_3d(self, faction: Faction | None) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
-            return
-        try:
-            plot = self.controller.build_plot(self.selection.object_id)
-        except StopIteration:
-            return
-        if plot.faction is faction:
-            return
-        if self._try(
-            lambda: self.controller.update_build_plot(
-                plot.plot_id,
-                faction=faction,
-                clear_faction=(faction is None),
-                symmetry_mode=self.symmetry_mode,
-            )
-        ):
-            label = "Auto" if faction is None else faction.value
-            self._emit_status(f"Assigned {plot.plot_id} to {label}. Ctrl+Z undoes.")
-            self.layout_edited.emit()
-        self._sync_prop_options()
+        on_build_plot_faction_committed_3d(self, faction)
 
     def _on_prop_zone_kind_committed_3d(self, kind: PropZoneKind) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
-            return
-        try:
-            zone = self.controller.prop_zone(self.selection.object_id)
-        except StopIteration:
-            return
-        if zone.kind is kind:
-            return
-        if self._try(
-            lambda: self.controller.update_prop_zone(
-                zone.zone_id, kind=kind, symmetry_mode=self.symmetry_mode
-            )
-        ):
-            self._emit_status(f"Changed {zone.zone_id} to {kind.value.title()} zone. Ctrl+Z undoes.")
-        self._sync_prop_options()
+        on_prop_zone_kind_committed_3d(self, kind)
 
     def _on_prop_zone_density_committed_3d(self, density: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
-            return
-        try:
-            zone = self.controller.prop_zone(self.selection.object_id)
-        except StopIteration:
-            return
-        if abs(float(zone.density) - float(density)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.update_prop_zone(
-                zone.zone_id, density=float(density), symmetry_mode=self.symmetry_mode
-            )
-        ):
-            self._emit_status(f"Set {zone.zone_id} density to {density:.1f}×. Ctrl+Z undoes.")
-        self._sync_prop_options()
+        on_prop_zone_density_committed_3d(self, density)
 
     def _on_prop_zone_mix_committed_3d(self, mix: tuple) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
-            return
-        try:
-            zone = self.controller.prop_zone(self.selection.object_id)
-        except StopIteration:
-            return
-        if tuple(zone.mix) == tuple(mix):
-            return
-        if self._try(
-            lambda: self.controller.update_prop_zone(
-                zone.zone_id,
-                mix=mix if mix else None,
-                clear_mix=(not mix),
-                symmetry_mode=self.symmetry_mode,
-            )
-        ):
-            self._emit_status(
-                f"Updated {zone.zone_id} mix ({len(mix)} entries). Ctrl+Z undoes."
-                if mix
-                else f"Reset {zone.zone_id} mix to biome default. Ctrl+Z undoes."
-            )
-        self._sync_prop_options()
+        on_prop_zone_mix_committed_3d(self, mix)
 
     def _on_map_zone_updated_3d(self, patch: dict) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.MAP_ZONE:
-            return
-        try:
-            zone = self.controller.map_zone(self.selection.object_id)
-        except StopIteration:
-            return
-        if self._try(
-            lambda: self.controller.update_map_zone(
-                zone.zone_id,
-                team=patch.get("team"),
-                damage=patch.get("damage"),
-                nav_tags=patch.get("nav_tags"),
-                symmetry_mode=self.symmetry_mode,
-            )
-        ):
-            self._emit_status(f"Updated {zone.zone_id}. Ctrl+Z undoes.")
-        self._sync_prop_options()
+        on_map_zone_updated_3d(self, patch)
 
     def _duplicate_selected_3d(self) -> None:
-        if self._is_vmf_backend_3d():
-            self.vmf_duplicate_requested.emit()
-            return
-        sels = self._active_selections_3d()
-        if not sels:
-            return
-        created = self._try_result(
-            lambda: self.controller.duplicate_selections(sels, symmetry_mode=self.symmetry_mode)
-        )
-        if not created:
-            return
-        self._multi_selection = list(created)
-        self._set_selection_3d(created[0], preserve_multi=True)
-        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING, SelectionKind.MPREFAB) for s in created):
-            self.layout_edited.emit()
-        self._emit_status(
-            f"Duplicated {len(created)} object{'s' if len(created) != 1 else ''} in 3D. Ctrl+Z undoes."
-        )
+        duplicate_selected_3d(self)
 
     def _mirror_selected_3d(self) -> None:
-        if self._is_vmf_backend_3d():
-            self.selection_3d.vmf_mirror_requested.emit()
-            return
-        sels = self._active_selections_3d()
-        if not sels:
-            return
-        result = self._try_result(
-            lambda: self.controller.mirror_selections(sels, symmetry_mode=self.symmetry_mode)
-        )
-        if result is None:
-            return
-        if not result.changed:
-            self._emit_status("Selected object(s) lie on the symmetry axis — nothing to mirror.")
-            return
-        parts = []
-        if result.created:
-            parts.append(f"{result.created} created")
-        if result.synced:
-            parts.append(f"{result.synced} synced")
-        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING, SelectionKind.MPREFAB) for s in sels):
-            self.layout_edited.emit()
-        self._emit_status(f"Mirror / Sync ({result.mode.value}): {', '.join(parts)}. Ctrl+Z undoes.")
-        self._sync_prop_options()
+        mirror_selected_3d(self)
 
     def focus_selection_camera(self) -> bool:
         """Fly the 3D camera directly to frame the currently selected object(s)."""
@@ -3921,6 +3547,7 @@ class TerrainViewport3D(QWidget):
         sel_struct_ids = frozenset(s.object_id for s in (self._multi_selection or ([sel] if sel is not None else [])) if s.kind is SelectionKind.STRUCTURE)
         self.canvas._selected_mprefab_ids = frozenset(s.object_id for s in (self._multi_selection or ([sel] if sel is not None else [])) if s.kind is SelectionKind.MPREFAB)
         self.canvas.set_selected_structures(sel_struct_ids)
+        self.canvas._brush_renderer.invalidate()
         self._sync_prop_options()
         self._position_floating()
         self._refresh_tool_overlay()
@@ -4013,6 +3640,9 @@ class TerrainViewport3D(QWidget):
             self.vmf_io_pick_cancelled.emit()
             return
         if self.canvas._transform_gizmo_3d.cancel_drag(self.canvas):
+            return
+        if cancel_brush_blockout_draft_3d(self.canvas):
+            self._emit_status("Cancelled 3D brush blockout draft.")
             return
         if self._prop_snap_3d.cancel_line():
             self._refresh_tool_overlay()
@@ -4532,7 +4162,7 @@ class TerrainViewport3D(QWidget):
                 return
             keep_group = sel is not None and len(self._multi_selection) > 1 and sel in self._multi_selection
             self._set_selection_3d(sel, preserve_multi=keep_group)
-            if sel is not None and sel.kind not in (SelectionKind.ROUTE, SelectionKind.PROP_ZONE):
+            if sel is not None and sel.kind not in (SelectionKind.ROUTE, SelectionKind.PROP_ZONE, SelectionKind.CONVEX_BRUSH):
                 if sel.kind is SelectionKind.PROP:
                     prop = self.controller.prop(sel.object_id)
                     anchor = Point2D(prop.x, prop.y)
@@ -4736,7 +4366,7 @@ class TerrainViewport3D(QWidget):
                 field=self._terrain.heightfield if self._terrain is not None else None,
                 water_level_hu=self._terrain.water_level_hu if self._terrain is not None else None,
                 state=state,
-                mix=self.tool_options_bar.prop_mix,
+                mix=self.tool_options_bar.prop_mix, scale=self.tool_options_bar.prop_scale,
             )
             if created and self._try(lambda: self.controller.add_manual_props_batch(created)):
                 self.toggle_buttons["props"].setChecked(True)
@@ -5173,284 +4803,13 @@ class TerrainViewport3D(QWidget):
         self._on_tactical_overlay_changed_3d()
 
     def _refresh_tactical_overlay_3d(self, field: HeightField | None) -> None:
-        bstate = self.building_visualizer_state
-        astate = self.artillery_range_state
-        b_active = self.current_tool is EditorTool.BUILDING_VISUALIZER
-        a_active = self.current_tool is EditorTool.ARTILLERY_RANGE
-        show_b_pins = bool(bstate.pinned_ghosts) and (b_active or bstate.keep_pins_visible)
-        show_a_pins = bool(astate.pinned_origins) and (a_active or astate.keep_pins_visible)
-        prev_hud = self._tactical_hud_cache
-        if not (b_active or show_b_pins or a_active or show_a_pins):
-            self._tactical_hud_cache = (None, (), (), ())
-            self.canvas.set_tactical_overlay_mesh(None)
-            if prev_hud != self._tactical_hud_cache:
-                self.canvas.update()
-            return
-
-        is_vmf = self._is_vmf_mode()
-        terrain = None if is_vmf else self._terrain
-        water_z = float(terrain.water_level_hu) if (terrain is not None and terrain.water_level_hu is not None) else None
-        live_b_ev, pin_b_evals = None, ()
-        if b_active or show_b_pins:
-            hover_xy = (snapped.x, snapped.y) if (b_active and self._hover_world is not None and (snapped := self._snap_world(self._hover_world))) else None
-            live_b_ev, pin_b_evals = bstate.evaluate_all(
-                self.controller.draft_state, terrain, hover_xy,
-                revision=self.controller.document_revision, include_live=b_active,
-                scene_backend=self.canvas._scene_backend if is_vmf else None,
-            )
-            if b_active:
-                self.tool_options_bar.building_visualizer_widget.update_live_status(live_b_ev)
-
-        live_a_rings = ()
-        pin_a_sets = ()
-        if a_active or show_a_pins:
-            hover_xy = (self._hover_world.x, self._hover_world.y) if (a_active and self._hover_world is not None) else None
-            live_a_rings, pin_a_sets = astate.compute_all(
-                field,
-                hover_xy,
-                include_live=a_active,
-            )
-
-        self._tactical_hud_cache = (
-            live_b_ev if b_active else None,
-            pin_b_evals if show_b_pins else (),
-            live_a_rings if a_active else (),
-            pin_a_sets if show_a_pins else (),
-        )
-
-        if field is None:
-            self.canvas.set_tactical_overlay_mesh(None)
-            if prev_hud != self._tactical_hud_cache:
-                self.canvas.update()
-            return
-
-        chunks: list[np.ndarray] = []
-        if (b_active and live_b_ev is not None) or show_b_pins:
-            b_mesh = build_building_visualizer_mesh_3d(
-                field,
-                live_b_ev if b_active else None,
-                pin_b_evals if show_b_pins else (),
-                show_trace_ring=bstate.show_trace_ring,
-                show_clearance=bstate.show_clearance,
-                water_level_hu=water_z,
-            )
-            if b_mesh.vertex_count > 0:
-                chunks.append(b_mesh.vertices)
-        if (a_active and live_a_rings) or show_a_pins:
-            a_mesh = build_artillery_range_mesh_3d(
-                field,
-                live_a_rings if a_active else (),
-                pin_a_sets if show_a_pins else (),
-                show_min_range=astate.show_min_range,
-                water_level_hu=water_z,
-            )
-            if a_mesh.vertex_count > 0:
-                chunks.append(a_mesh.vertices)
-
-        if chunks:
-            stacked = np.ascontiguousarray(np.vstack(chunks).astype(np.float32))
-            self.canvas.set_tactical_overlay_mesh(ColoredMesh(stacked, int(stacked.shape[0])))
-        else:
-            self.canvas.set_tactical_overlay_mesh(None)
+        refresh_tactical_overlay_3d(self, field)
 
     def _draw_tactical_hud_3d(self, painter: QPainter, width: int, height: int) -> None:
-        live_b_ev, pin_b_evals, live_a_rings, pin_a_sets = self._tactical_hud_cache
-        if live_b_ev is None and not pin_b_evals and not live_a_rings and not pin_a_sets:
-            return
-        w = max(float(width), 1.0)
-        h = max(float(height), 1.0)
-        mvp = self.canvas.camera.mvp_matrix(w / h).astype(np.float64)
-        if self.canvas.z_scale != 1.0:
-            mvp[:, 2] *= float(self.canvas.z_scale)
-        field = self._terrain.heightfield if self._terrain is not None else None
-        water_z = (
-            float(self._terrain.water_level_hu)
-            if (self._terrain is not None and self._terrain.water_level_hu is not None)
-            else None
-        )
-        draw_building_visualizer_hud_3d(painter, w, h, mvp, live_b_ev, pin_b_evals)
-        draw_artillery_range_hud_3d(
-            painter,
-            w,
-            h,
-            mvp,
-            field,
-            live_a_rings,
-            pin_a_sets,
-            water_level_hu=water_z,
-        )
+        draw_tactical_hud_3d(self, painter, width, height)
 
     def _refresh_tool_overlay(self, *, field_override: HeightField | None = None) -> None:
-        self._ghost_gizmo_3d.clear_ghosts()
-        self._mprefab_3d.clear_ghosts()
-        be = self.canvas._scene_backend
-        if be is not None and not be.capabilities.supports_procedural_generation:
-            self._refresh_tactical_overlay_3d(be.surface.primary_heightfield)
-            if self.current_tool in (EditorTool.BUILDING_VISUALIZER, EditorTool.ARTILLERY_RANGE):
-                self.canvas.set_tool_overlay_mesh(None)
-                return
-            if self._route_points and self.current_tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
-                mesh = build_vmf_route_draft_mesh(
-                    be, self._route_points, self._hover_world,
-                    is_main_route=(self.current_tool is EditorTool.MAIN_ROUTE), width_hu=self.tool_options_bar.vmf_options_strip.route_width_hu,
-                )
-                self.canvas.set_tool_overlay_mesh(mesh)
-                return
-            self.canvas._update_vmf_brush_overlay()
-            return
-        field = field_override or self._sculpt_3d.preview_heightfield or (self._terrain.heightfield if self._terrain is not None else None)
-        self._refresh_tactical_overlay_3d(field)
-        if field is None:
-            self.canvas.set_tool_overlay_mesh(None)
-            return
-        if self.current_tool in (EditorTool.BUILDING_VISUALIZER, EditorTool.ARTILLERY_RANGE):
-            self.canvas.set_tool_overlay_mesh(None)
-            return
-
-        # 1) Active sightline beam
-        if self._measure_result is not None and self.current_tool is EditorTool.MEASURE:
-            m = self._measure_result
-            obs = (m.obstruction.x, m.obstruction.y) if m.obstruction is not None else None
-            mesh = build_sightline_beam_mesh(
-                field,
-                (m.start.x, m.start.y),
-                (m.end.x, m.end.y),
-                clear=m.clear_sightline is not False,
-                obstruction_xy=obs,
-            )
-            self.canvas.set_tool_overlay_mesh(mesh)
-            return
-
-        # 2) Active 3D bend preview ribbon
-        if self._bend_3d is not None:
-            pts = tuple((p.x, p.y) for p in self._bend_3d.points)
-            self.canvas.set_tool_overlay_mesh(build_polyline_ribbon_mesh(field, pts, (0.42, 0.92, 0.84), half_width_hu=64.0))
-            return
-
-        # 3) Active 3D route draft ribbon
-        if self._route_points and self.current_tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
-            pts = [(p.x, p.y) for p in self._route_points]
-            if self._hover_world is not None:
-                pts.append((self._hover_world.x, self._hover_world.y))
-            rgb = (0.98, 0.68, 0.30) if self.current_tool is EditorTool.MAIN_ROUTE else (0.90, 0.82, 0.38)
-            self.canvas.set_tool_overlay_mesh(build_polyline_ribbon_mesh(field, tuple(pts), rgb, half_width_hu=60.0))
-            return
-
-        # 4) Dragging an object (double rings for pads, shared ghost/gizmo layer for starter buildings/structures/props/mprefabs)
-        mp_handled, mp_mesh = self._prop_snap_3d.build_mprefab_overlay_3d(self, field)
-        if mp_handled:
-            self.canvas.set_tool_overlay_mesh(mp_mesh)
-            return
-        if self._drag_selection is not None and self._drag_current_world is not None:
-            p = self._drag_current_world
-            sel = self._drag_selection
-            if sel.kind in PAD_GIZMO_KINDS:
-                verts = self._pad_gizmo_3d.build_pad_move_or_place_vertices(
-                    field, self.controller.draft_state, center=p, kind=sel.kind, object_id=sel.object_id,
-                    z_scale=self.canvas.z_scale, min_z_hu=self._terrain.water_level_hu if self._terrain else None,
-                )
-                self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])) if len(verts) else None)
-                return
-            if sel.kind is SelectionKind.PROP:
-                self.canvas.set_tool_overlay_mesh(self._prop_snap_3d.build_manual_prop_drag_overlay_3d(self, field, sel, p))
-                return
-            self.canvas.set_tool_overlay_mesh(self._ghost_gizmo_3d.build_drag_overlay(self, field, sel, p))
-            return
-
-        if self.current_tool is EditorTool.SELECT:
-            if (
-                self._pad_gizmo_3d.is_dragging
-                or self._pad_gizmo_3d.preview_selection is not None
-                or (self.selection is not None and self.selection.kind in PAD_GIZMO_KINDS)
-            ):
-                verts, pad_hint = self._pad_gizmo_3d.build_selection_or_resize_vertices(
-                    field, self.controller.draft_state, self.selection, self.controller,
-                    symmetry_mode=self.symmetry_mode, z_scale=self.canvas.z_scale,
-                    min_z_hu=self._terrain.water_level_hu if self._terrain else None,
-                )
-                if pad_hint is not None:
-                    self._show_hint_text(pad_hint)
-                if len(verts):
-                    self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])))
-                    return
-            sel_mesh = self._ghost_gizmo_3d.build_selection_overlay(self, field)
-            if sel_mesh is not None:
-                self.canvas.set_tool_overlay_mesh(sel_mesh)
-                return
-
-        # 5) Hover rings for Sculpt / Build Plot / Prop / Resource / Base tools
-        hover = self._hover_world
-        if hover is None:
-            show_mz = self.current_tool is EditorTool.WALKABILITY_ZONE or self._overlay_flags.walkability
-            if show_mz and (self.controller.draft_state.map_zones or self._map_zone_3d.poly_points):
-                sel_id = self.selection.object_id if (self.selection is not None and self.selection.kind is SelectionKind.MAP_ZONE) else None
-                self.canvas.set_tool_overlay_mesh(
-                    build_map_zones_mesh_3d(
-                        field, self.controller.draft_state.map_zones, selected_zone_id=sel_id,
-                        draft_points=self._map_zone_3d.poly_points, active_kind=self.tool_options_bar.walkability_zone_kind,
-                        symmetry_mode=self.symmetry_mode,
-                    )
-                )
-            else:
-                self.canvas.set_tool_overlay_mesh(None)
-            return
-        snapped = self._snap_world(hover)
-        mirror = symmetric_point(snapped, self.symmetry_mode)
-        if mirror is not None:
-            mirror = self._snap_world(mirror)
-        if self.current_tool is EditorTool.PROP and self.tool_options_bar.prop_tool_mode is PropToolMode.PLACE:
-            self.canvas.set_tool_overlay_mesh(self._prop_snap_3d.build_manual_prop_hover_overlay_3d(self, field, hover))
-            return
-        if self.current_tool in (EditorTool.PROP, EditorTool.STRUCTURE):
-            handled, hover_mesh = self._ghost_gizmo_3d.build_hover_overlay(self, field, hover, snapped)
-            if handled:
-                self.canvas.set_tool_overlay_mesh(hover_mesh)
-                return
-        if self.current_tool is EditorTool.TEXTURE_PAINT:
-            r = self.tool_options_bar.texture_paint_radius_hu
-            rgb = texture_paint_rgb(self.tool_options_bar.texture_paint_mode)
-            dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
-            rings = [(hover.x, hover.y, r, rgb)]
-            for mp in symmetric_points(hover, self.symmetry_mode):
-                rings.append((mp.x, mp.y, r, dim))
-            self.canvas.set_tool_overlay_mesh(
-                build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu, z_scale=self.canvas.z_scale)
-            )
-            return
-        if self.current_tool is EditorTool.SCULPT:
-            mesh, hint_text = build_sculpt_overlay_mesh_3d(
-                field,
-                hover=hover,
-                radius_hu=self.tool_options_bar.sculpt_radius_hu,
-                kind=self.tool_options_bar.sculpt_kind,
-                symmetry_mode=self.symmetry_mode,
-                water_level_hu=self._terrain.water_level_hu if self._terrain is not None else None,
-                points=self._sculpt_3d.points,
-                terrain=self._terrain,
-                falloff=self.tool_options_bar.sculpt_falloff,
-                z_scale=self.canvas.z_scale,
-            )
-            if hint_text is not None:
-                self._show_hint_text(hint_text)
-            self.canvas.set_tool_overlay_mesh(mesh)
-            return
-        if self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
-            self.canvas.set_tool_overlay_mesh(self._map_zone_3d.build_overlay_mesh(self, field, hover))
-            return
-        pad_spec = tool_pad_preview_spec(
-            self.controller.draft_state, self.current_tool, self.tool_options_bar.plot_radius_hu
-        )
-        if pad_spec is not None:
-            p_kind, p_rad, p_rgb = pad_spec
-            verts = self._pad_gizmo_3d.build_pad_move_or_place_vertices(
-                field, self.controller.draft_state, center=snapped, kind=p_kind,
-                flat_radius_hu=p_rad, rgb=p_rgb, symmetry_mode=self.symmetry_mode,
-                z_scale=self.canvas.z_scale, min_z_hu=self._terrain.water_level_hu if self._terrain else None,
-            )
-            self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])) if len(verts) else None)
-            return
-        handled, hover_mesh = self._ghost_gizmo_3d.build_hover_overlay(self, field, hover, snapped)
-        self.canvas.set_tool_overlay_mesh(hover_mesh if handled else None)
+        refresh_tool_overlay_3d(self, field_override=field_override)
 
     # ------------------------------------------------------------ camera presets & UI layout
     def focus_world(self, world_x: float, world_y: float, world_z: float | None = None) -> None:
@@ -5538,7 +4897,7 @@ class TerrainViewport3D(QWidget):
             btn.blockSignals(True)
             btn.setChecked(bool(getattr(flags, key)))
             btn.blockSignals(False)
-        self._update_overlays_badge()
+        set_hide_clip_volumes_3d(self, bool(flags.hide_clip_volumes), emit_overlays=False)
 
     def _load_bool_setting(self, key: str, default: bool) -> bool:
         if self._settings is None:
@@ -5604,171 +4963,35 @@ class TerrainViewport3D(QWidget):
 
     def set_playtest_mode(self, mode: PlaytestMode, *, spawn_xy: tuple[float, float] | None = None) -> None:
         """Switch between 3D Editor, Infantry Walk (64 HU), and Heavy Tank Drive modes."""
-
-        if mode is PlaytestMode.EDITOR:
-            self._focus_shortcut.setEnabled(True)
-            self._ground_shortcut.setEnabled(True)
-            self._playtest_timer.stop()
-            was_active = self._playtest.stop(self.canvas.camera)
-            self._playtest_world = None
-            self.canvas.set_playtest_mouselook(False)
-            self.canvas.set_playtest_vehicle_mesh(None)
-            if was_active:
-                self.canvas.z_scale = self._playtest_saved_z_scale
-                self.canvas._shadow_map.mark_dirty()
-            self._sync_z_scale_controls()
-            self.playtest_bar.set_mode(PlaytestMode.EDITOR)
-            self.playtest_hud.update_state(None)
-            self.canvas.camera_changed.emit()
-            self._position_floating()
-            self.canvas._mark_dirty_and_update()
-            return
-
-        world = self._build_playtest_world()
-        if world is None:
-            self.playtest_bar.set_mode(PlaytestMode.EDITOR)
-            return
-
-        entering_fresh = not self._playtest.active
-        if entering_fresh:
-            self._cancel_active_gesture()
-            self._playtest_saved_z_scale = float(self.canvas.z_scale)
-            self.canvas.z_scale = 1.0
-            self.canvas._shadow_map.mark_dirty()
-
-        spawn_yaw_deg: float | None = None
-        if entering_fresh and spawn_xy is None:
-            sx, sy, spawn_yaw_deg = self._default_playtest_spawn(world, mode, self._playtest.vehicle_id)
-            spawn_xy = (sx, sy)
-
-        self._focus_shortcut.setEnabled(False)
-        self._ground_shortcut.setEnabled(False)
-        self._playtest_world = world
-        self.canvas.set_playtest_mouselook(True, unlocked=False)
-        self.cursor_hud.setVisible(False)
-        self._playtest.start(
-            mode,
-            world,
-            self.canvas.camera,
-            spawn_xy=spawn_xy,
-            spawn_yaw_deg=spawn_yaw_deg,
-            z_scale=1.0,
-        )
-        self._sync_z_scale_controls()
-        self._playtest_timer.setInterval(16)
-        if not self._playtest_timer.isActive():
-            self._playtest_timer.start()
-        self.canvas.setFocus()
-        QTimer.singleShot(0, self.canvas.setFocus)
-        self.canvas.camera_changed.emit()
-        self._position_floating()
-        self.canvas._mark_dirty_and_update()
+        set_playtest_mode_3d(self, mode, spawn_xy=spawn_xy)
 
     def set_playtest_vehicle(self, vehicle_id: str) -> None:
         """Select an Empires BE/NF vehicle and enter (or hot-swap in) Drive mode."""
-
-        self._playtest.vehicle_id = vehicle_id
-        self.playtest_bar.set_vehicle_id(vehicle_id)
-        if self._playtest.active and self._playtest.mode is PlaytestMode.TANK and self._playtest_world is not None:
-            self._playtest.start(
-                PlaytestMode.TANK,
-                self._playtest_world,
-                self.canvas.camera,
-                z_scale=1.0,
-                vehicle_id=vehicle_id,
-            )
-            self.canvas.setFocus()
-            QTimer.singleShot(0, self.canvas.setFocus)
-            self.canvas.camera_changed.emit()
-            self._position_floating()
-            self.canvas._mark_dirty_and_update()
-            return
-        self.set_playtest_mode(PlaytestMode.TANK)
+        set_playtest_vehicle_3d(self, vehicle_id)
 
     def cycle_playtest_vehicle(self, delta: int) -> None:
-        if self._playtest_world is None or not self._playtest.active or self._playtest.mode is not PlaytestMode.TANK:
-            return
-        vid = self._playtest.cycle_vehicle(delta, self._playtest_world, self.canvas.camera, z_scale=1.0)
-        self.playtest_bar.set_vehicle_id(vid)
-        self.canvas.camera_changed.emit()
-        self.canvas._mark_dirty_and_update()
+        cycle_playtest_vehicle_3d(self, delta)
 
     def unstuck_playtest_vehicle(self) -> None:
-        if self._playtest_world is None:
-            return
-        if self._playtest.unstuck(self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale):
-            self.canvas.camera_changed.emit()
-            self.canvas._mark_dirty_and_update()
+        unstuck_playtest_vehicle_3d(self)
 
     def toggle_playtest_tank_camera(self) -> None:
-        if self._playtest_world is None:
-            return
-        if self._playtest.toggle_tank_camera(self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale):
-            self.canvas.camera_changed.emit()
-            self.canvas._mark_dirty_and_update()
+        toggle_playtest_tank_camera_3d(self)
 
     def _handle_playtest_look(self, dx_px: float, dy_px: float) -> None:
-        if self._playtest_world is None:
-            return
-        if self._playtest.apply_mouse_look(dx_px, dy_px, self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale) is not None:
-            self.canvas.camera_changed.emit()
-            self.canvas._mark_dirty_and_update()
+        handle_playtest_look_3d(self, dx_px, dy_px)
 
     def _handle_playtest_wheel(self, steps: float) -> None:
-        if self._playtest_world is None:
-            return
-        if self._playtest.apply_wheel(steps, self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale):
-            self.canvas.camera_changed.emit()
-            self.canvas._mark_dirty_and_update()
+        handle_playtest_wheel_3d(self, steps)
 
     def _wake_playtest_timer(self) -> None:
-        self._playtest_idle_ticks = 0
-        if not self._playtest.active:
-            return
-        if not self._playtest_timer.isActive() or self._playtest_timer.interval() != 16:
-            self._playtest.reset_tick_clock()
-            self._playtest_timer.setInterval(16)
-            if not self._playtest_timer.isActive():
-                self._playtest_timer.start()
+        wake_playtest_timer_3d(self)
 
     def _on_playtest_tick(self) -> None:
-        if not self._playtest.active or self._playtest_world is None:
-            self._playtest_timer.stop()
-            return
-        prev = self._playtest.state
-        nxt = self._playtest.tick(self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale)
-        if nxt is not None and nxt != prev:
-            self._playtest_idle_ticks = 0
-            if self._playtest_timer.interval() != 16:
-                self._playtest_timer.setInterval(16)
-            self.canvas.camera_changed.emit()
-            self.canvas._mark_dirty_and_update()
-            return
-        self._playtest_idle_ticks += 1
-        has_anim = bool(self.canvas.show_grass or self.canvas._water_vert_count > 0)
-        should_redraw, next_ms, should_pause = evaluate_playtest_idle_step(
-            self._playtest_idle_ticks,
-            has_keys_down=self._playtest.has_active_input,
-            has_animated_env=has_anim,
-            is_laptop_profile=self.canvas.is_laptop_profile,
-        )
-        if should_redraw:
-            self.canvas.update()
-        if should_pause:
-            self._playtest_timer.stop()
-        elif self._playtest_timer.interval() != next_ms:
-            self._playtest_timer.setInterval(next_ms)
+        on_playtest_tick_3d(self)
 
     def _on_playtest_state_updated(self, state) -> None:
-        self.playtest_hud.update_state(state)
-        if state is not None and state.mode is PlaytestMode.TANK and state.third_person:
-            self.canvas.set_playtest_vehicle_mesh(
-                build_tank_preview_mesh(state),
-                build_vehicle_mdl_instances(state),
-            )
-        else:
-            self.canvas.set_playtest_vehicle_mesh(None, None)
-        self._position_floating()
+        on_playtest_state_updated_3d(self, state)
 
     def _on_toggle_changed(self) -> None:
         self._update_overlays_badge()
@@ -5797,6 +5020,8 @@ class TerrainViewport3D(QWidget):
         self.canvas.show_routes = self.toggle_buttons["routes"].isChecked()
         self.canvas.show_markers = self.toggle_buttons["markers"].isChecked()
         self.canvas.show_fog = self.toggle_buttons["fog"].isChecked()
+        hide_clips = not self.toggle_buttons["trigger_volumes"].isChecked() if "trigger_volumes" in self.toggle_buttons else False
+        set_hide_clip_volumes_3d(self, hide_clips, emit_overlays=False)
         new_flags = replace(
             self._overlay_flags,
             props=show_props,
@@ -5806,6 +5031,7 @@ class TerrainViewport3D(QWidget):
             skybox=self.toggle_buttons["skybox"].isChecked(),
             wireframe=show_wireframe,
             vis_blockers=self.toggle_buttons["vis_blockers"].isChecked(),
+            hide_clip_volumes=hide_clips,
         )
         if new_flags != self._overlay_flags:
             self._overlay_flags = new_flags
@@ -5815,43 +5041,8 @@ class TerrainViewport3D(QWidget):
             self.canvas._mark_dirty_and_update()
 
     def set_in_game_mode(self, enabled: bool) -> None:
-        """Toggle clean in-game preview mode (hides editor helpers, sets authentic Source fog & FOV)."""
-
-        want = bool(enabled)
-        if self.in_game_button.isChecked() != want:
-            self.in_game_button.blockSignals(True)
-            self.in_game_button.setChecked(want)
-            self.in_game_button.blockSignals(False)
-        if want == self.canvas.in_game_mode:
-            return
-        in_game_keys = ("props", "fog", "routes", "markers", "slope", "walkability", "contours", "skybox", "vis_blockers")
-        if want:
-            self._saved_editor_state = {k: self.toggle_buttons[k].isChecked() for k in in_game_keys}
-            self._saved_editor_state.update({"z_scale": float(self.canvas.z_scale), "fov_deg": float(self.canvas.camera.fov_deg)})
-            self.canvas.in_game_mode = True
-            self._set_canvas_z_scale(1.0)
-            self.canvas.camera.fov_deg = 62.0
-            for key in in_game_keys:
-                btn = self.toggle_buttons[key]
-                btn.blockSignals(True)
-                btn.setChecked(key in ("props", "fog"))
-                btn.blockSignals(False)
-        else:
-            self.canvas.in_game_mode = False
-            saved = self._saved_editor_state or {}
-            self._saved_editor_state = None
-            self._set_canvas_z_scale(1.0 if self._playtest.active else float(saved.get("z_scale", 1.0)))
-            self.canvas.camera.fov_deg = float(saved.get("fov_deg", 55.0))
-            for key in in_game_keys:
-                if key in saved:
-                    btn = self.toggle_buttons[key]
-                    btn.blockSignals(True)
-                    btn.setChecked(bool(saved[key]))
-                    btn.blockSignals(False)
-        self._on_toggle_changed()
-        self.canvas.set_overlay_flags(self._overlay_flags, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
-        self._sync_z_scale_controls()
-        self._position_floating()
+        """Toggle clean in-game preview mode (hides trigger/clip/tool volumes & editor helpers, authentic fog & FOV)."""
+        apply_in_game_mode_3d(self, enabled)
 
     def _sync_z_scale_controls(self) -> None:
         scale = float(self.canvas.z_scale)

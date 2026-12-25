@@ -12,7 +12,7 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
-from core.project_state import ProjectState
+from core import ProjectState, TerrainStyle
 from core.props import PropPlacement
 from core.terrain.heightfield import HeightField
 from core.terrain.noise import _rng
@@ -224,6 +224,8 @@ def build_woodland_and_roadside_accents(
         if abs(x) > half_w - 480.0 or abs(y) > half_h - 480.0:
             return False
         z = field.sample_world(x, y)
+        if state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS and z < 480.0:
+            return False
         if water_level_hu is not None and z < float(water_level_hu) + 48.0:
             return False
         if _local_slope_deg(field, x, y) > 13.0:

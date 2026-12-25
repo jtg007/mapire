@@ -27,7 +27,7 @@ from core.source_paths import (
 
 VPK_SIGNATURE = 0x55AA1234
 _EMBEDDED_ARCHIVE = 0x7FFF
-_TEXTURE_KEYS = ("$basetexture", "$basetexture2", "$bumpmap", "$bumpmap2", "$detail")
+_TEXTURE_KEYS = ("$basetexture", "$basetexture2", "$bumpmap", "$bumpmap2", "$blendmodulatetexture", "$detail")
 USABLE_TERRAIN_SHADERS: frozenset[str] = frozenset({"worldvertextransition", "lightmappedgeneric"})
 _EXCLUDED_MATERIAL_PREFIXES: tuple[str, ...] = (
     "models/",

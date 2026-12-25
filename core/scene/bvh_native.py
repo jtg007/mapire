@@ -53,7 +53,7 @@ def hit_tuple_to_surface_hit(raw: tuple[Any, ...] | None) -> SurfaceHit | None:
         normal=(float(nx), float(ny), float(nz)),
         slope_degrees=float(slope_deg),
         surface_kind=kind,
-        source_id=sid_i if sid_i >= 0 else None,
+        source_id=SurfaceHit.normalize_side_id(sid_i),
         distance_hu=float(dist),
     )
 
@@ -308,7 +308,8 @@ def raycast_bvh_batch(
             best_norm[i] = hit.normal
             best_slope[i] = np.float32(hit.slope_degrees)
             best_kind[i] = np.uint8(kind_to_code.get(hit.surface_kind, 0))
-            best_sid[i] = np.int32(hit.source_id if hit.source_id is not None else -1)
+            sid = SurfaceHit.resolve_valid_side_id(hit)
+            best_sid[i] = np.int32(sid if sid is not None else -1)
     return best_t, best_pos, best_norm, best_slope, best_kind, best_sid
 
 
@@ -515,7 +516,8 @@ def sample_ground_batch(
             norms[i] = hit.normal
             slopes[i] = np.float32(hit.slope_degrees)
             kinds[i] = np.uint8(kind_to_code.get(hit.surface_kind, 0))
-            sids[i] = np.int32(hit.source_id if hit.source_id is not None else -1)
+            sid = SurfaceHit.resolve_valid_side_id(hit)
+            sids[i] = np.int32(sid if sid is not None else -1)
     return mask, hz, norms, slopes, kinds, sids
 
 

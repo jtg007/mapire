@@ -338,6 +338,12 @@ def update_vmf_collision_ghost_3d(
         if strip is not None:
             yaw_deg = float(getattr(strip, "prop_yaw_degrees", 0.0))
             z_offset_hu = float(getattr(strip, "prop_z_offset_hu", 0.0))
+            if classname.strip().lower() == "prop_static":
+                p_scale = float(getattr(strip, "prop_scale", 1.0))
+                if abs(p_scale - 1.0) >= 1e-6:
+                    from core.scene.vmf_collision_ghost import resolve_entity_footprint_half_extents
+                    hx, hy, hz = half_extents if half_extents is not None else resolve_entity_footprint_half_extents(classname)
+                    half_extents = (hx * p_scale, hy * p_scale, hz * p_scale)
     else:
         renderer.clear()
         return None

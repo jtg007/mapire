@@ -15,6 +15,7 @@ import math
 from typing import Any
 
 from core import Faction, Point2D, SymmetryMode, mirror_structures
+from core.convex_brush_commands import MoveConvexBrush, RotateConvexBrush
 from core.scene.transform_gizmo import GizmoHandle
 
 from .ghost_gizmo_3d import build_starter_drag_ghosts, prop_ghost_box_dims
@@ -67,6 +68,7 @@ def _tool_allows_procedural_gizmo(viewport: Any, tool: EditorTool | None, sel: S
             SelectionKind.MPREFAB,
             SelectionKind.STRUCTURE,
             SelectionKind.STARTER_BUILDING,
+            SelectionKind.CONVEX_BRUSH,
         )
     if tool is EditorTool.PROP:
         if viewport._mprefab_3d.is_placing:
@@ -175,6 +177,22 @@ def resolve_procedural_gizmo_target(canvas: Any) -> ProceduralGizmoTarget | None
             pivot_lift_hu=lift,
             label=box.label,
         )
+
+    if sel.kind is SelectionKind.CONVEX_BRUSH:
+        brush = next((b for b in state.convex_brushes if b.brush_id == sel.object_id), None)
+        if brush is None:
+            return None
+        cx, cy, cz = brush.center_xyz
+        return ProceduralGizmoTarget(
+            selection=sel,
+            origin_xyz=(float(cx), float(cy), float(cz)),
+            angles_pyr=(0.0, 0.0, 0.0),
+            start_x=float(cx),
+            start_y=float(cy),
+            start_z_offset_hu=float(cz),
+            pivot_lift_hu=0.0,
+            label=brush.label or brush.brush_id,
+        )
     return None
 
 
@@ -256,6 +274,7 @@ def preview_procedural_gizmo_drag(
             viewport.symmetry_mode,
             counterpart_asset_id=inst.counterpart_asset_id,
             skin=inst.skin,
+            scale=float(getattr(inst, "scale", 1.0)),
         )
         ghosts, mesh = _poses_to_ghosts_and_mesh(
             poses, field, has_cached_fn=has_cached, z_scale=canvas.z_scale, water_level_hu=water_z
@@ -294,6 +313,31 @@ def preview_procedural_gizmo_drag(
         canvas.set_tool_overlay_mesh(None)
         nf_lift = 104.0 if (box.faction is Faction.NF and box.kind.value == "commander") else 0.0
         return (nx, ny, gz + nf_lift + nz_off + target.pivot_lift_hu)
+
+    if sel.kind is SelectionKind.CONVEX_BRUSH:
+        brush = next((b for b in state.convex_brushes if b.brush_id == sel.object_id), None)
+        if brush is None:
+            return new_origin
+        dx = float(new_origin[0]) - float(target.origin_xyz[0])
+        dy = float(new_origin[1]) - float(target.origin_xyz[1])
+        dz = float(new_origin[2]) - float(target.origin_xyz[2])
+        dyaw = ((float(new_angles[1]) - float(target.angles_pyr[1]) + 180.0) % 360.0) - 180.0
+        moved = brush.rotated((0.0, dyaw, 0.0), texture_lock=True) if abs(dyaw) > 1e-2 else brush
+        if abs(dx) > 1e-3 or abs(dy) > 1e-3 or abs(dz) > 1e-3:
+            moved = moved.translated(dx, dy, dz, texture_lock=True)
+        import numpy as np
+        from .mesh_3d import ColoredMesh
+
+        geom = moved.geometry()
+        canvas.set_tool_overlay_mesh(
+            ColoredMesh(
+                vertices=geom.vertices.astype(np.float32, copy=False),
+                normals=geom.normals.astype(np.float32, copy=False),
+                colors=np.broadcast_to(np.array(_PREVIEW_TINT_RGB, dtype=np.float32), geom.vertices.shape).copy(),
+                indices=geom.indices.astype(np.uint32, copy=False),
+            )
+        )
+        return moved.center_xyz
 
     return visual_pivot
 
@@ -368,6 +412,29 @@ def commit_procedural_gizmo_drag(
                 )
             )
         )
+    elif sel.kind is SelectionKind.CONVEX_BRUSH:
+        dx = float(new_origin[0]) - float(target.origin_xyz[0])
+        dy = float(new_origin[1]) - float(target.origin_xyz[1])
+        dz = float(new_origin[2]) - float(target.origin_xyz[2])
+        dyaw = ((float(new_angles[1]) - float(target.angles_pyr[1]) + 180.0) % 360.0) - 180.0
+        if handle == "rot_z" and abs(dyaw) > 1e-2:
+            ok = bool(
+                viewport._try(
+                    lambda: viewport.controller.execute(
+                        RotateConvexBrush(sel.object_id, (0.0, dyaw, 0.0), texture_lock=True)
+                    )
+                )
+            )
+        elif abs(dx) > 1e-3 or abs(dy) > 1e-3 or abs(dz) > 1e-3:
+            ok = bool(
+                viewport._try(
+                    lambda: viewport.controller.execute(
+                        MoveConvexBrush(sel.object_id, dx, dy, dz, texture_lock=True)
+                    )
+                )
+            )
+        if ok and hasattr(canvas, "_brush_renderer"):
+            canvas._brush_renderer.invalidate()
 
     if ok:
         if hasattr(viewport, "_sync_prop_options"):

@@ -131,7 +131,7 @@ def texture_paint_labels_for_style(
                     TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
                 }
 
-    if style is TerrainStyle.HIGHLANDS:
+    if style in (TerrainStyle.HIGHLANDS, TerrainStyle.MOUNTAIN_FORTRESS):
         return dict(_PAINT_LABELS_BY_PRESET["alpine_snow"])
     if style is TerrainStyle.MESA:
         return dict(_PAINT_LABELS_BY_PRESET["colorado_cliff"])

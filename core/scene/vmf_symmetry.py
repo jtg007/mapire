@@ -18,23 +18,46 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-import numpy as np
-
+from ..brush_entities import clone_brush_entities_for_copied_brushes
+from ..convex_brush import next_convex_brush_id
 from ..mprefab import (
     MprefabDefinition,
     VmfMprefabInstance,
     extract_vmf_mprefabs,
     next_vmf_mprefab_id,
-    resolve_mprefab_counterpart_asset_id,
     upsert_vmf_mprefab,
 )
-from .vmf_math import (
-    matrix_to_source_angles,
-    normalize_angle_deg,
-    source_angles_to_matrix,
+from .vmf_symmetry_math import (
+    PRESERVE_Z_MIRROR_CLASSES,
+    _SKIP_COPY_KEYS,
+    _mirror_reflection_matrix_3d,
+    _pts_centroid_xy,
+    _sample_mirrored_z,
+    _sync_mirrored_light_pitch_kv,
+    _vol_centroid_xy,
+    _xy_near,
+    build_mirrored_targetname_map,
+    mirror_angles_3d,
+    mirror_block_volume_geometry,
+    mirror_convex_brush_geometry,
+    mirror_info_overlay_keyvalues,
+    mirror_mprefab_instance_spec,
+    mirror_point_and_yaw,
+    mirror_xy_points,
+    mprefab_counterpart_candidates,
+    prepare_mirrored_entity_rename_context,
+    resolve_mirrored_mprefab_asset_id,
+    rewrite_mirrored_connections,
+    rewrite_mirrored_link_keyvalues,
+    swap_empires_faction_classname,
+    swap_empires_faction_keyvalues,
+    swap_empires_faction_model,
+    swap_faction_code,
+    swap_mprefab_asset_id_prefix,
 )
 
 if TYPE_CHECKING:
+    from ..convex_brush import ConvexBrush
     from .interfaces import SceneObject
     from .overlay import AddedEntity, ProceduralZone, VmfBlockVolume, VmfOverlayDocument, VmfOverlayRoute
     from .vmf_backend import VmfOverlaySceneBackend
@@ -42,275 +65,32 @@ if TYPE_CHECKING:
     from .vmf_selection import VmfSelectionRef
     from .vmf_structures import VmfBrushStructure, VmfPrefabInstance
 
-_SKIP_COPY_KEYS = frozenset({"classname", "origin", "angles", "model", "hammerid"})
-
-
-def _xy_near(ax: float, ay: float, bx: float, by: float, tol_hu: float) -> bool:
-    dx, dy = float(ax) - float(bx), float(ay) - float(by)
-    return dx * dx + dy * dy <= float(tol_hu) * float(tol_hu)
-
-
-def _pts_centroid_xy(pts: Sequence[tuple[float, float]]) -> tuple[float, float]:
-    n = float(len(pts))
-    return (sum(float(p[0]) for p in pts) / n, sum(float(p[1]) for p in pts) / n)
-
-
-def _vol_centroid_xy(vol: Any) -> tuple[float, float]:
-    if vol.points_xy and len(vol.points_xy) >= 3:
-        return _pts_centroid_xy(vol.points_xy)
-    return (0.5 * (float(vol.bounds_min[0]) + float(vol.bounds_max[0])), 0.5 * (float(vol.bounds_min[1]) + float(vol.bounds_max[1])))
-
-
-# ---------------------------------------------------------------------- 2D & 3D Mirror Math
-
-
-def mirror_point_and_yaw(
-    x: float,
-    y: float,
-    yaw_deg: float,
-    axis: VmfMirrorAxis,
-) -> tuple[float, float, float]:
-    """Mirror a 2D point ``(x, y)`` and Source ``yaw_deg`` across *axis*."""
-    cx, cy = float(axis.center_x), float(axis.center_y)
-    dx, dy = float(x) - cx, float(y) - cy
-    if axis.mode == "mirror_x":
-        return (round(cx - dx, 4), round(float(y), 4), round(normalize_angle_deg(180.0 - float(yaw_deg)), 4))
-    if axis.mode == "mirror_y":
-        return (round(float(x), 4), round(cy - dy, 4), round(normalize_angle_deg(-float(yaw_deg)), 4))
-    if axis.mode == "point_180":
-        return (round(cx - dx, 4), round(cy - dy, 4), round(normalize_angle_deg(float(yaw_deg) + 180.0), 4))
-    ux, uy = axis.axis_direction_xy()
-    proj = dx * ux + dy * uy
-    rx, ry = 2.0 * proj * ux - dx, 2.0 * proj * uy - dy
-    return (round(cx + rx, 4), round(cy + ry, 4), round(normalize_angle_deg(2.0 * float(axis.angle_deg) - float(yaw_deg)), 4))
-
-
-def _mirror_reflection_matrix_3d(axis: VmfMirrorAxis) -> tuple[np.ndarray, bool]:
-    if axis.mode == "point_180":
-        return np.diag([-1.0, -1.0, 1.0]), False
-    if axis.mode == "mirror_x":
-        return np.diag([-1.0, 1.0, 1.0]), True
-    if axis.mode == "mirror_y":
-        return np.diag([1.0, -1.0, 1.0]), True
-    ux, uy = axis.axis_direction_xy()
-    n = np.array([-uy, ux, 0.0], dtype=np.float64)
-    return (np.eye(3, dtype=np.float64) - 2.0 * np.outer(n, n)), True
-
-
-def mirror_angles_3d(
-    angles_pyr: Sequence[float],
-    axis: VmfMirrorAxis,
-) -> tuple[float, float, float]:
-    """Reflect full 3D Source ``QAngle(pitch, yaw, roll)`` geometrically across *axis* (``det = +1``)."""
-    r_mat = source_angles_to_matrix(angles_pyr)
-    m_mat, is_refl = _mirror_reflection_matrix_3d(axis)
-    r_new = (m_mat @ r_mat @ np.diag([1.0, -1.0, 1.0])) if is_refl else (m_mat @ r_mat)
-    return matrix_to_source_angles(r_new)
-
-
-def mirror_xy_points(
-    points_xy: Sequence[tuple[float, float]],
-    axis: VmfMirrorAxis,
-) -> tuple[tuple[float, float], ...]:
-    """Mirror a sequence of 2D points across *axis*."""
-    return tuple(
-        (mirror_point_and_yaw(px, py, 0.0, axis)[0], mirror_point_and_yaw(px, py, 0.0, axis)[1])
-        for px, py in points_xy
-    )
-
-
-# ---------------------------------------------------------------------- Faction & Counterpart Swapping
-
-
-def swap_faction_code(faction: str | None) -> str | None:
-    if faction == "BE":
-        return "NF"
-    if faction == "NF":
-        return "BE"
-    return faction
-
-
-def swap_empires_faction_classname(classname: str) -> str:
-    """Swap Brenodi Empire (``imp``) <-> Northern Faction (``nf``) tokens in an Empires classname."""
-    c = str(classname or "")
-    cl = c.lower()
-    if "_imp_" in cl:
-        idx = cl.index("_imp_")
-        return c[:idx] + "_nf_" + c[idx + 5 :]
-    if "_nf_" in cl:
-        idx = cl.index("_nf_")
-        return c[:idx] + "_imp_" + c[idx + 4 :]
-    if cl.endswith("_imp"):
-        return c[:-4] + "_nf"
-    if cl.endswith("_nf"):
-        return c[:-3] + "_imp"
-    return c
-
-
-def swap_empires_faction_model(model: str) -> str:
-    """Swap Empires BE <-> NF StudioMDL asset paths cleanly when mirroring faction entities."""
-    m = str(model or "")
-    if not m:
-        return ""
-    ml = m.replace("\\", "/").lower()
-    if "models/imperial/" in ml:
-        return ml.replace("models/imperial/", "models/nf/").replace("/imp_", "/nf_")
-    if "models/nf/" in ml:
-        return ml.replace("models/nf/", "models/imperial/").replace("/nf_", "/imp_")
-    return m
-
-
-def swap_empires_faction_keyvalues(
-    classname: str,
-    keyvalues: Sequence[tuple[str, str]],
-) -> tuple[tuple[str, str], ...]:
-    """Swap team ownership / targetname suffixes for mirrored Empires entities."""
-    cl = classname.strip().lower()
-    out: list[tuple[str, str]] = []
-    for k, v in keyvalues:
-        kl, val = str(k).lower(), str(v)
-        if cl == "emp_cap_point" and kl == "teamowner":
-            val = "2" if val == "1" else ("1" if val == "2" else val)
-        elif kl == "targetname" and val:
-            val = f"{val}_sym"
-        out.append((str(k), val))
-    return tuple(out)
-
-
-def swap_mprefab_asset_id_prefix(asset_id: str) -> str:
-    """Swap ``be_`` <-> ``nf_`` asset ID prefixes (or return unchanged for neutral assets)."""
-    aid = str(asset_id or "")
-    low = aid.lower()
-    if low.startswith("be_"):
-        return "nf_" + aid[3:]
-    if low.startswith("nf_"):
-        return "be_" + aid[3:]
-    return aid
-
-
-def mprefab_counterpart_candidates(asset_id: str) -> frozenset[str]:
-    """Return both original and faction-swapped asset IDs for symmetric partner lookup."""
-    aid = str(asset_id or "")
-    swapped = swap_mprefab_asset_id_prefix(aid)
-    return frozenset((aid, swapped)) if swapped != aid else frozenset((aid,))
-
-
-def resolve_mirrored_mprefab_asset_id(
-    asset_id: str,
-    definitions_by_id: Mapping[str, MprefabDefinition] | None,
-    *,
-    axis: VmfMirrorAxis,
-    explicit_counterpart: str = "",
-) -> str:
-    """Resolve the mirrored ``.mprefab`` asset ID strictly respecting ``axis.swap_faction``."""
-    if not axis.swap_faction:
-        return str(asset_id)
-    if definitions_by_id:
-        return resolve_mprefab_counterpart_asset_id(
-            asset_id, definitions_by_id, explicit_counterpart=explicit_counterpart
-        )
-    if explicit_counterpart:
-        return str(explicit_counterpart)
-    return swap_mprefab_asset_id_prefix(asset_id)
-
-
-def mirror_mprefab_instance_spec(
-    mp: VmfMprefabInstance,
-    *,
-    new_instance_id: str,
-    origin: tuple[float, float, float],
-    angles: tuple[float, float, float],
-    axis: VmfMirrorAxis,
-    definitions_by_id: Mapping[str, MprefabDefinition] | None = None,
-) -> VmfMprefabInstance:
-    """Construct a mirrored ``VmfMprefabInstance`` honoring ``axis.swap_faction`` and 3D angles."""
-    if not axis.swap_faction:
-        return replace(mp, instance_id=new_instance_id, origin=origin, angles=angles)
-    def_map = definitions_by_id or {}
-    src_def = def_map.get(mp.asset_id)
-    partner_id = resolve_mirrored_mprefab_asset_id(
-        mp.asset_id,
-        def_map,
-        axis=axis,
-        explicit_counterpart=src_def.counterpart_asset_id if src_def is not None else "",
-    )
-    partner_def = def_map.get(partner_id)
-    if partner_def is not None:
-        return replace(
-            VmfMprefabInstance.from_definition(
-                new_instance_id, partner_def, origin, yaw_degrees=angles[1], skin=mp.skin
-            ),
-            angles=angles,
-        )
-    swapped_model = mp.model_path.replace(mp.asset_id, partner_id) if partner_id != mp.asset_id else mp.model_path
-    swapped_bundle = mp.bundle_path.replace(mp.asset_id, partner_id) if partner_id != mp.asset_id else mp.bundle_path
-    return replace(
-        mp,
-        instance_id=new_instance_id,
-        asset_id=partner_id,
-        model_path=swapped_model,
-        bundle_path=swapped_bundle,
-        origin=origin,
-        angles=angles,
-    )
-
-
-def mirror_block_volume_geometry(
-    vol: VmfBlockVolume,
-    axis: VmfMirrorAxis,
-    *,
-    new_volume_id: str,
-) -> VmfBlockVolume:
-    """Mirror a box or polygon :class:`VmfBlockVolume` across *axis*, swapping team iff ``axis.swap_faction``."""
-    if vol.points_xy:
-        mpts = mirror_xy_points(vol.points_xy, axis)
-        xs, ys = [p[0] for p in mpts], [p[1] for p in mpts]
-        bmin, bmax = (min(xs), min(ys), vol.bounds_min[2]), (max(xs), max(ys), vol.bounds_max[2])
-    else:
-        mpts = ()
-        c0 = mirror_point_and_yaw(vol.bounds_min[0], vol.bounds_min[1], 0.0, axis)
-        c1 = mirror_point_and_yaw(vol.bounds_max[0], vol.bounds_max[1], 0.0, axis)
-        bmin = (min(c0[0], c1[0]), min(c0[1], c1[1]), vol.bounds_min[2])
-        bmax = (max(c0[0], c1[0]), max(c0[1], c1[1]), vol.bounds_max[2])
-    mteam = (swap_faction_code(vol.team) or vol.team) if axis.swap_faction else vol.team
-    return replace(vol, volume_id=new_volume_id, bounds_min=bmin, bounds_max=bmax, points_xy=mpts, team=mteam)
-
-
-def _sample_mirrored_z(
-    surface: Any,
-    src_xyz: tuple[float, float, float],
-    mx: float,
-    my: float,
-    *,
-    ground_snap: bool = True,
-    preserve_height_offset: bool = True,
-) -> float:
-    if not ground_snap:
-        return float(src_xyz[2])
-    hit = surface.sample_ground(mx, my, ref_z=src_xyz[2])
-    if hit is None:
-        return float(src_xyz[2])
-    if not preserve_height_offset:
-        return float(hit.z)
-    src_hit = surface.sample_ground(src_xyz[0], src_xyz[1], ref_z=src_xyz[2])
-    z_off = (float(src_xyz[2]) - float(src_hit.z)) if src_hit is not None else 0.0
-    if not (-128.0 <= z_off <= 128.0):
-        z_off = 0.0
-    return float(hit.z + z_off)
-
-
-def _sync_mirrored_light_pitch_kv(
-    classname: str,
-    angles_pyr: tuple[float, float, float],
-    kvs: tuple[tuple[str, str], ...],
-) -> tuple[tuple[str, str], ...]:
-    """Keep light_spot / light_environment ``pitch`` KV synchronized with mirrored ``angles[0]``."""
-    from .vmf_lights import sync_source_light_pitch_kvs
-
-    return sync_source_light_pitch_kvs(classname, angles_pyr, kvs)
-
 
 # ---------------------------------------------------------------------- Shared 7-Type Mirror Kernel
+
+
+def _upsert_mirrored_brushes_with_entities(
+    doc: VmfOverlayDocument, src: Sequence["ConvexBrush"], mir: Sequence["ConvexBrush"], axis: VmfMirrorAxis,
+    *, rename_map: Mapping[str, str] = (),
+) -> tuple[VmfOverlayDocument, tuple["ConvexBrush", ...]]:
+    from ..symmetry_transform import normalize_symmetry_mode, transform_brush_entity_properties
+
+    sym_mode = normalize_symmetry_mode(getattr(axis, "mode", None)) if getattr(axis, "mode", "") in ("mirror_x", "mirror_y", "point_180") else "none"
+    rebound, new_bents = clone_brush_entities_for_copied_brushes(
+        src, mir, doc.brush_entities, doc.brush_entities,
+        mirror_origin_fn=lambda o: (*mirror_point_and_yaw(o[0], o[1], 0.0, axis)[:2], o[2]),
+        mirror_props_fn=(lambda cls, props: transform_brush_entity_properties(cls, props, sym_mode)) if sym_mode != "none" else None,
+    )
+    if rename_map and new_bents:
+        new_bents = tuple(
+            replace(
+                be,
+                properties=rewrite_mirrored_link_keyvalues(be.properties, rename_map),
+                connections=rewrite_mirrored_connections(be.connections, rename_map),
+            )
+            for be in new_bents
+        )
+    return doc.with_brushes_and_entities((*doc.convex_brushes, *rebound), (*doc.brush_entities, *new_bents)), rebound
 
 
 def _mirror_items_into_doc(
@@ -318,7 +98,7 @@ def _mirror_items_into_doc(
     doc: VmfOverlayDocument,
     axis: VmfMirrorAxis,
     *,
-    entities: Sequence[tuple[str, str, str, tuple[float, float, float], tuple[float, float, float], Sequence[tuple[str, str]]]],
+    entities: Sequence[tuple[Any, ...]],
     structures: Sequence[VmfBrushStructure],
     instances: Sequence[VmfPrefabInstance],
     mprefabs: Sequence[VmfMprefabInstance],
@@ -329,6 +109,7 @@ def _mirror_items_into_doc(
     ground_snap: bool = True,
     preserve_entity_z_offset: bool = True,
     definitions_by_id: Mapping[str, MprefabDefinition] | None = None,
+    brushes: Sequence["ConvexBrush"] = (),
 ) -> tuple[VmfOverlayDocument, list[tuple[str, str]]]:
     """Mirror all 7 item buckets onto *doc*, deduplicating against *occ* and on-axis self-overlaps."""
     from .overlay import AddedEntity
@@ -339,36 +120,57 @@ def _mirror_items_into_doc(
         upsert_vmf_instance,
         upsert_vmf_structure,
     )
-
     from .vmf_lights import is_directional_light_classname, resolve_source_light_qangle
 
     created: list[tuple[str, str]] = []
+    rename_map, turning_trains = prepare_mirrored_entity_rename_context(
+        doc, entities, brushes, swap_faction=axis.swap_faction
+    )
 
-    for classname, model, kind, pos, angles, raw_kvs in entities:
+    for item in entities:
+        classname, model, kind, pos, angles, raw_kvs, ent_scale = item[:7]
+        raw_conns = item[7] if len(item) >= 8 else ()
         mx, my, _ = mirror_point_and_yaw(pos[0], pos[1], angles[1], axis)
         if _xy_near(pos[0], pos[1], mx, my, 16.0):
             continue
         cname = swap_empires_faction_classname(classname) if axis.swap_faction else classname
         mdl = swap_empires_faction_model(model or "") if axis.swap_faction else (model or "")
         cl, ml = cname.strip().lower(), mdl.strip().lower()
-        if any(_xy_near(ox, oy, mx, my, 16.0) and oc == cl and om == ml for ox, oy, oc, om in occ["entity"]):
-            continue
-        occ["entity"].append((mx, my, cl, ml))
-        mz = _sample_mirrored_z(
+        raw_ci = {str(k).strip().lower(): str(v) for k, v in raw_kvs}
+        parent_l = raw_ci.get("parentname", "").strip().lower()
+        preserve_exact_z = (cl in PRESERVE_Z_MIRROR_CLASSES) or (bool(parent_l) and parent_l in rename_map)
+        mz = float(pos[2]) if preserve_exact_z else _sample_mirrored_z(
             surface, pos, mx, my, ground_snap=ground_snap, preserve_height_offset=preserve_entity_z_offset
         )
+        if any(
+            _xy_near(o[0], o[1], mx, my, 16.0)
+            and o[-2] == cl
+            and o[-1] == ml
+            and (not preserve_exact_z or len(o) < 5 or abs(float(o[2]) - mz) <= 16.0)
+            for o in occ["entity"]
+        ):
+            continue
+        occ["entity"].append((mx, my, mz, cl, ml))
         eff_angles = (
-            resolve_source_light_qangle(angles, kv_ci(raw_kvs).get("pitch"))
+            resolve_source_light_qangle(angles, raw_ci.get("pitch"))
             if is_directional_light_classname(classname)
             else angles
         )
-        mang = mirror_angles_3d(eff_angles, axis)
+        # Keep Source +X orientation on attachments parented to turning func_tracktrain
+        mang = (0.0, 0.0, 0.0) if (parent_l and parent_l in turning_trains) else mirror_angles_3d(eff_angles, axis)
         clean_kvs = tuple((str(k), str(v)) for k, v in raw_kvs if str(k).lower() not in _SKIP_COPY_KEYS)
-        kvs = swap_empires_faction_keyvalues(cname, clean_kvs) if axis.swap_faction else clean_kvs
+        kvs = swap_empires_faction_keyvalues(cname, clean_kvs, suffix_targetname=False) if axis.swap_faction else clean_kvs
+        kvs = rewrite_mirrored_link_keyvalues(kvs, rename_map)
+        if cl == "info_overlay":
+            kvs = mirror_info_overlay_keyvalues(kvs, pos, axis, (mx, my, mz))
         kvs = _sync_mirrored_light_pitch_kv(cname, mang, kvs)
+        conns = rewrite_mirrored_connections(raw_conns, rename_map)
         eid = doc.next_added_entity_id()
         doc = doc.with_added_entity(
-            AddedEntity(entity_id=eid, classname=cname, origin=(mx, my, mz), angles=mang, model=mdl, keyvalues=kvs, kind=kind)
+            AddedEntity(
+                entity_id=eid, classname=cname, origin=(mx, my, mz), angles=mang,
+                model=mdl, keyvalues=kvs, kind=kind, connections=conns, scale=float(ent_scale),
+            )
         )
         created.append(("entity", eid))
 
@@ -459,15 +261,36 @@ def _mirror_items_into_doc(
         doc = doc.with_procedural_zone(replace(pz, zone_id=zid, polygon=mpts, seed=pz.seed + 2))
         created.append(("procedural_zone", zid))
 
+    occ_brushes = occ.setdefault("convex_brush", [])
+    ent_cls = {e.brush_entity_id: e.classname.strip().lower() for e in doc.brush_entities}
+    mir_src_brushes: list[ConvexBrush] = []
+    mir_new_brushes: list[ConvexBrush] = []
+    pool_brushes = list(doc.convex_brushes)
+    for br in brushes:
+        bx, by, _bz = br.origin
+        mx, my, _ = mirror_point_and_yaw(bx, by, 0.0, axis)
+        bkey = f"{br.target_class}|{ent_cls.get(br.brush_entity_id, '')}"
+        if _xy_near(bx, by, mx, my, 16.0) or any(_xy_near(ox, oy, mx, my, 24.0) and ot == bkey for ox, oy, ot in occ_brushes):
+            continue
+        occ_brushes.append((mx, my, bkey))
+        mbr = mirror_convex_brush_geometry(br, axis, new_brush_id=next_convex_brush_id(pool_brushes))
+        pool_brushes.append(mbr)
+        mir_src_brushes.append(br)
+        mir_new_brushes.append(mbr)
+    if mir_new_brushes:
+        doc, rebound = _upsert_mirrored_brushes_with_entities(doc, mir_src_brushes, mir_new_brushes, axis, rename_map=rename_map)
+        created.extend(("convex_brush", mbr.brush_id) for mbr in rebound)
+
     return doc, created
 
 
 def _seed_existing_occupied(backend: "VmfOverlaySceneBackend", doc: VmfOverlayDocument) -> dict[str, list[Any]]:
     from .vmf_structures import extract_vmf_instances, extract_vmf_structures
 
+    ent_cls = {e.brush_entity_id: e.classname.strip().lower() for e in doc.brush_entities}
     return {
         "entity": [
-            (float(o.origin[0]), float(o.origin[1]), o.classname.strip().lower(), str(o.model or "").strip().lower())
+            (float(o.origin[0]), float(o.origin[1]), float(o.origin[2]), o.classname.strip().lower(), str(o.model or "").strip().lower())
             for o in backend.objects.active_objects()
             if not o.locked and o.origin_layer != "procedural_zone"
         ],
@@ -477,6 +300,7 @@ def _seed_existing_occupied(backend: "VmfOverlaySceneBackend", doc: VmfOverlayDo
         "block_volume": [(*_vol_centroid_xy(v), str(v.resolved_zone_kind)) for v in doc.block_volumes()],
         "overlay_route": [_pts_centroid_xy(r.points) for r in doc.routes if r.points],
         "procedural_zone": [(*_pts_centroid_xy(z.polygon), str(z.rule_preset)) for z in doc.procedural_zones if z.polygon],
+        "convex_brush": [(float(b.origin[0]), float(b.origin[1]), f"{b.target_class}|{ent_cls.get(b.brush_entity_id, '')}") for b in doc.convex_brushes],
     }
 
 
@@ -514,6 +338,7 @@ def mirror_selection_in_overlay(
     vols_by_id = {v.volume_id: v for v in doc.block_volumes()}
     routes_by_id = {r.route_id: r for r in doc.routes}
     pzones_by_id = {z.zone_id: z for z in doc.procedural_zones}
+    brushes_by_id = {b.brush_id: b for b in doc.convex_brushes}
 
     ent_specs: list[Any] = []
     st_list: list[VmfBrushStructure] = []
@@ -522,12 +347,14 @@ def mirror_selection_in_overlay(
     vol_list: list[VmfBlockVolume] = []
     rt_list: list[VmfOverlayRoute] = []
     pz_list: list[ProceduralZone] = []
+    br_list: list[ConvexBrush] = []
 
+    added_conns_by_id = {e.entity_id: e.connections for e in doc.added_entities}
     for ref in refs:
         if ref.kind == "entity":
             obj = backend.objects.get(ref.item_id)
             if obj is not None and not obj.locked and obj.origin_layer != "procedural_zone":
-                ent_specs.append((obj.classname, obj.model, obj.kind, obj.origin, obj.angles, obj.kv))
+                ent_specs.append((obj.classname, obj.model, obj.kind, obj.origin, obj.angles, obj.kv, float(getattr(obj, "scale", 1.0)), added_conns_by_id.get(obj.object_id, ())))
         elif ref.kind == "structure" and ref.item_id in structs_by_id:
             st_list.append(structs_by_id[ref.item_id])
         elif ref.kind == "instance" and ref.item_id in insts_by_id:
@@ -540,6 +367,8 @@ def mirror_selection_in_overlay(
             rt_list.append(routes_by_id[ref.item_id])
         elif ref.kind == "procedural_zone" and ref.item_id in pzones_by_id:
             pz_list.append(pzones_by_id[ref.item_id])
+        elif ref.kind == "convex_brush" and ref.item_id in brushes_by_id:
+            br_list.append(brushes_by_id[ref.item_id])
 
     doc, pairs = _mirror_items_into_doc(
         backend.surface,
@@ -556,6 +385,7 @@ def mirror_selection_in_overlay(
         ground_snap=True,
         preserve_entity_z_offset=True,
         definitions_by_id=definitions_by_id,
+        brushes=br_list,
     )
     created_refs = tuple(VmfSelectionRef(k, iid) for k, iid in pairs)  # type: ignore[arg-type]
     if want_refs:
@@ -574,12 +404,12 @@ def mirror_added_entities_in_overlay(
         return doc, ()
     occ: dict[str, list[Any]] = {
         "entity": [
-            (float(e.origin[0]), float(e.origin[1]), e.classname.strip().lower(), str(e.model or "").strip().lower())
+            (float(e.origin[0]), float(e.origin[1]), float(e.origin[2]), e.classname.strip().lower(), str(e.model or "").strip().lower())
             for e in entities
         ],
         "structure": [], "instance": [], "mprefab": [], "block_volume": [], "overlay_route": [], "procedural_zone": [],
     }
-    ent_specs = [(e.classname, e.model, e.kind, e.origin, e.angles, e.keyvalues) for e in entities]
+    ent_specs = [(e.classname, e.model, e.kind, e.origin, e.angles, e.keyvalues, float(getattr(e, "scale", 1.0)), e.connections) for e in entities]
     doc, pairs = _mirror_items_into_doc(
         surface, doc, axis,
         entities=ent_specs, structures=(), instances=(), mprefabs=(), volumes=(), routes=(), pzones=(),
@@ -600,6 +430,7 @@ def append_mirrored_vmf_paste_items(
     placed_volumes: Sequence[VmfBlockVolume],
     placed_routes: Sequence[VmfOverlayRoute],
     placed_pzones: Sequence[ProceduralZone],
+    placed_brushes: Sequence["ConvexBrush"] = (),
     ground_snap: bool = True,
     definitions_by_id: Mapping[str, MprefabDefinition] | None = None,
 ) -> tuple[VmfOverlayDocument, list[tuple[str, str]]]:
@@ -608,7 +439,7 @@ def append_mirrored_vmf_paste_items(
         return doc, []
     occ: dict[str, list[Any]] = {
         "entity": [
-            (float(pos[0]), float(pos[1]), ent.classname.strip().lower(), str(ent.model or "").strip().lower())
+            (float(pos[0]), float(pos[1]), float(pos[2]), ent.classname.strip().lower(), str(ent.model or "").strip().lower())
             for ent, pos in placed_entities
         ],
         "structure": [(float(s.origin[0]), float(s.origin[1]), str(s.kind)) for s in placed_structures],
@@ -617,8 +448,9 @@ def append_mirrored_vmf_paste_items(
         "block_volume": [(*_vol_centroid_xy(v), str(v.resolved_zone_kind)) for v in placed_volumes],
         "overlay_route": [_pts_centroid_xy(r.points) for r in placed_routes if r.points],
         "procedural_zone": [(*_pts_centroid_xy(z.polygon), str(z.rule_preset)) for z in placed_pzones if z.polygon],
+        "convex_brush": [(float(b.origin[0]), float(b.origin[1]), str(b.target_class)) for b in placed_brushes],
     }
-    ent_specs = [(ent.classname, ent.model, ent.kind, pos, ent.angles, ent.keyvalues) for ent, pos in placed_entities]
+    ent_specs = [(ent.classname, ent.model, ent.kind, pos, ent.angles, ent.keyvalues, float(getattr(ent, "scale", 1.0)), ent.connections) for ent, pos in placed_entities]
     return _mirror_items_into_doc(
         backend.surface, doc, axis,
         entities=ent_specs,
@@ -632,6 +464,7 @@ def append_mirrored_vmf_paste_items(
         ground_snap=ground_snap,
         preserve_entity_z_offset=False,
         definitions_by_id=definitions_by_id,
+        brushes=placed_brushes,
     )
 
 
@@ -743,6 +576,13 @@ def expand_vmf_refs_with_mirror_partners(
                 partner = next((z for z in pzones if z.zone_id != pz.zone_id and z.polygon and z.rule_preset == pz.rule_preset and _xy_near(*_pts_centroid_xy(z.polygon), mcx, mcy, tol)), None)
                 if partner is not None:
                     _add("procedural_zone", partner.zone_id)
+        elif ref.kind == "convex_brush":
+            br = next((b for b in ov.convex_brushes if b.brush_id == ref.item_id), None)
+            if br is not None:
+                mx, my, _ = mirror_point_and_yaw(br.origin[0], br.origin[1], 0.0, axis)
+                partner = next((b for b in ov.convex_brushes if b.brush_id != br.brush_id and b.target_class == br.target_class and _xy_near(b.origin[0], b.origin[1], mx, my, tol)), None)
+                if partner is not None:
+                    _add("convex_brush", partner.brush_id)
 
     return tuple(out)
 
@@ -874,9 +714,28 @@ def append_mirrored_commander_to_doc(
     return nxt
 
 
+def append_mirrored_convex_brush_to_doc(
+    doc: VmfOverlayDocument, brush: "ConvexBrush", axis: VmfMirrorAxis | None,
+) -> tuple[VmfOverlayDocument, "ConvexBrush | None"]:
+    if axis is None or not axis.enabled:
+        return doc, None
+    bx, by, _bz = brush.origin
+    mx, my, _ = mirror_point_and_yaw(bx, by, 0.0, axis)
+    if _xy_near(bx, by, mx, my, 16.0):
+        return doc, None
+    ent_cls = {e.brush_entity_id: e.classname.strip().lower() for e in doc.brush_entities}
+    bkey = (brush.target_class, ent_cls.get(brush.brush_entity_id, ""))
+    if any(_xy_near(b.origin[0], b.origin[1], mx, my, 24.0) and (b.target_class, ent_cls.get(b.brush_entity_id, "")) == bkey for b in doc.convex_brushes):
+        return doc, None
+    partner = mirror_convex_brush_geometry(brush, axis, new_brush_id=doc.next_convex_brush_id())
+    doc, rebound = _upsert_mirrored_brushes_with_entities(doc, (brush,), (partner,), axis)
+    return doc, rebound[0]
+
+
 __all__ = [
     "append_mirrored_block_volume_to_doc",
     "append_mirrored_commander_to_doc",
+    "append_mirrored_convex_brush_to_doc",
     "append_mirrored_instance_to_doc",
     "append_mirrored_overlay_route_to_doc",
     "append_mirrored_procedural_zone_to_doc",
@@ -887,6 +746,7 @@ __all__ = [
     "mirror_added_entities_in_overlay",
     "mirror_angles_3d",
     "mirror_block_volume_geometry",
+    "mirror_convex_brush_geometry",
     "mirror_mprefab_instance_spec",
     "mirror_point_and_yaw",
     "mirror_selection_in_overlay",

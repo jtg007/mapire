@@ -134,6 +134,10 @@ class ProjectHistory:
         )
         self._undo_stack: list[ProjectHistoryEntry] = []
         self._redo_stack: list[ProjectHistoryEntry] = []
+        self._preview_base: ProjectHistorySnapshot | None = None
+        self._preview_key: str | None = None
+        self._preview_last_command: Command | None = None
+        self._last_saved_revision: int | None = None
 
     @property
     def max_depth(self) -> int | None:
@@ -152,6 +156,16 @@ class ProjectHistory:
         return self._current.state_revision
 
     @property
+    def last_saved_revision(self) -> int | None:
+        return self._last_saved_revision
+
+    def mark_saved(self, revision: int | None = None) -> None:
+        self._last_saved_revision = int(self._current.state_revision) if revision is None else int(revision)
+
+    def clear_saved_revision(self) -> None:
+        self._last_saved_revision = None
+
+    @property
     def generation_revision(self) -> int:
         return self._current.generation_revision
 
@@ -160,25 +174,39 @@ class ProjectHistory:
         return generation_inputs(self._current.state)
 
     @property
+    def has_active_preview(self) -> bool:
+        return self._preview_base is not None
+
+    @property
+    def active_preview_key(self) -> str | None:
+        return self._preview_key
+
+    @property
     def undo_depth(self) -> int:
-        return len(self._undo_stack)
+        pending = (
+            1
+            if (self._preview_base is not None and self._current.state != self._preview_base.state)
+            else 0
+        )
+        return len(self._undo_stack) + pending
 
     @property
     def redo_depth(self) -> int:
-        return len(self._redo_stack)
+        return 0 if self._preview_base is not None else len(self._redo_stack)
 
     @property
     def can_undo(self) -> bool:
-        return bool(self._undo_stack)
+        return self.undo_depth > 0
 
     @property
     def can_redo(self) -> bool:
-        return bool(self._redo_stack)
+        return self._preview_base is None and bool(self._redo_stack)
 
-    def execute(self, command: Command) -> ProjectState:
-        """Apply one command on the single timeline and update state/generation revisions."""
-
-        before = self._current
+    def _build_next_snapshot(
+        self,
+        before: ProjectHistorySnapshot,
+        command: Command,
+    ) -> ProjectHistorySnapshot:
         candidate = command.apply(before.state)
         inputs_changed = generation_inputs(candidate) != generation_inputs(before.state)
         if inputs_changed:
@@ -203,11 +231,105 @@ class ProjectHistory:
         else:
             next_gen_rev = before.generation_revision
 
-        after = ProjectHistorySnapshot(
+        return ProjectHistorySnapshot(
             state=after_state,
             state_revision=next_state_rev,
             generation_revision=next_gen_rev,
         )
+
+    def preview(
+        self,
+        command: Command,
+        *,
+        transaction_key: str | None = None,
+    ) -> ProjectState:
+        """Apply an interactive live-preview command without pushing intermediate undo steps."""
+
+        if (
+            self._preview_base is not None
+            and self._preview_key is not None
+            and transaction_key is not None
+            and transaction_key != self._preview_key
+        ):
+            self.commit_preview()
+        if self._preview_base is None:
+            self._preview_base = self._current
+            self._preview_key = transaction_key
+        elif self._preview_key is None and transaction_key is not None:
+            self._preview_key = transaction_key
+        self._current = self._build_next_snapshot(self._current, command)
+        self._preview_last_command = command
+        return self._current.state
+
+    def commit_preview(
+        self,
+        command: Command | None = None,
+        *,
+        transaction_key: str | None = None,
+    ) -> ProjectState:
+        """Finalize any active live-preview transaction into a single atomic undo step."""
+
+        if command is None:
+            if self._preview_base is None:
+                return self._current.state
+            base = self._preview_base
+            target = self._current
+            last_cmd = self._preview_last_command
+            self._preview_base = None
+            self._preview_key = None
+            self._preview_last_command = None
+            if target.state == base.state or last_cmd is None:
+                self._current = base
+                return self._current.state
+            self._undo_stack.append(
+                ProjectHistoryEntry(command=last_cmd, before=base, after=target)
+            )
+            if self._max_depth is not None and len(self._undo_stack) > self._max_depth:
+                del self._undo_stack[: -self._max_depth]
+            self._redo_stack.clear()
+            return self._current.state
+
+        if self._preview_base is not None:
+            if self._preview_key is not None and transaction_key != self._preview_key:
+                self.commit_preview()
+                return self.execute(command)
+            base = self._preview_base
+            self._preview_base = None
+            self._preview_key = None
+            self._preview_last_command = None
+            after = self._build_next_snapshot(self._current, command)
+            if after.state == base.state:
+                self._current = base
+                return self._current.state
+            self._undo_stack.append(
+                ProjectHistoryEntry(command=command, before=base, after=after)
+            )
+            if self._max_depth is not None and len(self._undo_stack) > self._max_depth:
+                del self._undo_stack[: -self._max_depth]
+            self._redo_stack.clear()
+            self._current = after
+            return self._current.state
+        return self.execute(command)
+
+    def cancel_preview(self) -> ProjectState | None:
+        """Discard an uncommitted live preview and restore the pre-interaction snapshot."""
+
+        if self._preview_base is None:
+            return None
+        base = self._preview_base
+        self._preview_base = None
+        self._preview_key = None
+        self._preview_last_command = None
+        self._current = base
+        return self._current.state
+
+    def execute(self, command: Command) -> ProjectState:
+        """Apply one command on the single timeline and update state/generation revisions."""
+
+        if self._preview_base is not None:
+            self.commit_preview()
+        before = self._current
+        after = self._build_next_snapshot(before, command)
         self._undo_stack.append(
             ProjectHistoryEntry(command=command, before=before, after=after)
         )
@@ -218,6 +340,8 @@ class ProjectHistory:
         return self._current.state
 
     def undo(self) -> ProjectState:
+        if self._preview_base is not None:
+            self.commit_preview()
         if not self._undo_stack:
             return self._current.state
         entry = self._undo_stack.pop()
@@ -226,7 +350,7 @@ class ProjectHistory:
         return self._current.state
 
     def redo(self) -> ProjectState:
-        if not self._redo_stack:
+        if self._preview_base is not None or not self._redo_stack:
             return self._current.state
         entry = self._redo_stack.pop()
         self._current = entry.after
@@ -278,6 +402,8 @@ class ProjectHistory:
             )
 
         _stage(self._current)
+        if self._preview_base is not None:
+            _stage(self._preview_base)
         for entry in self._undo_stack:
             _stage(entry.before)
             _stage(entry.after)
@@ -295,6 +421,8 @@ class ProjectHistory:
             )
 
         self._current = remapped.get(self._current.state_revision, self._current)
+        if self._preview_base is not None:
+            self._preview_base = remapped.get(self._preview_base.state_revision, self._preview_base)
         self._undo_stack = [
             ProjectHistoryEntry(
                 command=entry.command,
@@ -361,6 +489,13 @@ class ProjectHistory:
 
         new_current = _remap(self._current, insert_if_missing=True)
         changed = new_current is not self._current
+        new_preview_base = (
+            _remap(self._preview_base, insert_if_missing=False)
+            if self._preview_base is not None
+            else None
+        )
+        if new_preview_base is not self._preview_base:
+            changed = True
         new_undo: list[ProjectHistoryEntry] = []
         for entry in self._undo_stack:
             nb = _remap(entry.before, insert_if_missing=False)
@@ -378,6 +513,7 @@ class ProjectHistory:
         if not changed:
             return False
         self._current = new_current
+        self._preview_base = new_preview_base
         self._undo_stack = new_undo
         self._redo_stack = new_redo
         return True

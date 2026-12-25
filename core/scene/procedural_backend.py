@@ -8,13 +8,19 @@ from __future__ import annotations
 
 import math
 
+from typing import Sequence
+
 import numpy as np
 
 from ..analysis.terrain_analyzer import _slope_field
+from ..convex_brush import ConvexBrush, build_convex_brushes_collision_mesh
+from ..mprefab_collision import build_mprefab_collision_mesh
 from ..project_state import ProjectState
 from ..props import PROP_KINDS, PropPlacement
 from ..terrain.heightfield import HeightField
 from ..terrain.results import TerrainResult
+from .bvh import TriangleBVH
+from .bvh_composite import CompositeBVH
 from .interfaces import (
     InspectionVolume,
     SceneAnchor,
@@ -44,11 +50,50 @@ PROCEDURAL_CAPABILITIES = SceneCapabilities(
 class ProceduralSurfaceQuery:
     """``SurfaceQuery`` backed by a procedural ``HeightField``."""
 
-    def __init__(self, field: HeightField, *, revision: int = 0) -> None:
+    def __init__(
+        self,
+        field: HeightField,
+        *,
+        revision: int = 0,
+        convex_brushes: Sequence[ConvexBrush] = (),
+        brush_entities: Sequence[object] = (),
+        mprefab_definitions: Sequence[object] = (),
+        mprefab_instances: Sequence[object] = (),
+    ) -> None:
         self._field = field
         self._revision = int(revision)
+        self._convex_brushes: tuple[ConvexBrush, ...] = tuple(convex_brushes)
+        self._brush_entities: tuple[object, ...] = tuple(brush_entities)
+        self._brush_bvh: CompositeBVH | TriangleBVH | None = None
+        bmesh = (
+            build_convex_brushes_collision_mesh(
+                self._convex_brushes,
+                physics_classes=("solid",),
+                brush_entities=self._brush_entities,
+            )
+            if self._convex_brushes
+            else None
+        )
+        mp_mesh = None
+        if mprefab_definitions and mprefab_instances:
+            mp_mesh, _ = build_mprefab_collision_mesh(
+                mprefab_definitions,  # type: ignore[arg-type]
+                mprefab_instances,  # type: ignore[arg-type]
+                field.sample_world,
+            )
+        has_b = bmesh is not None and bmesh.triangle_count > 0
+        has_m = mp_mesh is not None and mp_mesh.triangle_count > 0
+        if has_b or has_m:
+            self._brush_bvh = CompositeBVH.from_dynamic_layers(
+                brush_mesh=bmesh if has_b else None,
+                mprefab_mesh=mp_mesh if has_m else None,
+                leaf_size=32,
+            )
         z_min = float(np.min(field.values))
         z_max = float(np.max(field.values))
+        if self._brush_bvh is not None:
+            z_min = min(z_min, float(self._brush_bvh.bounds.min_z))
+            z_max = max(z_max, float(self._brush_bvh.bounds.max_z))
         self._bounds = SceneBounds(
             field.min_x_hu,
             field.max_x_hu,
@@ -58,6 +103,10 @@ class ProceduralSurfaceQuery:
             z_max,
         )
         self._slope_deg: np.ndarray | None = None
+
+    @property
+    def bvh(self) -> CompositeBVH | TriangleBVH | None:
+        return self._brush_bvh
 
     @property
     def bounds(self) -> SceneBounds:
@@ -76,7 +125,6 @@ class ProceduralSurfaceQuery:
         return None
 
     def sample_ground(self, x: float, y: float, *, ref_z: float | None = None) -> SurfaceHit | None:
-        del ref_z
         f = self._field
         if not self._bounds.contains_xy(x, y):
             return None
@@ -94,7 +142,7 @@ class ProceduralSurfaceQuery:
         nlen = math.sqrt(dzdx * dzdx + dzdy * dzdy + 1.0)
         normal = (-dzdx / nlen, -dzdy / nlen, 1.0 / nlen)
         slope = math.degrees(math.atan(math.hypot(dzdx, dzdy)))
-        return SurfaceHit(
+        tf_hit = SurfaceHit(
             x=cx,
             y=cy,
             z=z,
@@ -102,10 +150,28 @@ class ProceduralSurfaceQuery:
             slope_degrees=slope,
             surface_kind="displacement",
         )
+        if self._brush_bvh is not None:
+            bhit = self._brush_bvh.sample_ground(cx, cy, ref_z=ref_z)
+            if bhit is not None and (ref_z is None or bhit.z <= ref_z + 64.0):
+                if bhit.z > tf_hit.z:
+                    return bhit
+        return tf_hit
 
     def sample_layers_at(self, x: float, y: float) -> tuple[SurfaceHit, ...]:
-        hit = self.sample_ground(x, y)
-        return (hit,) if hit is not None else ()
+        base_hit = self.sample_ground(x, y)
+        if self._brush_bvh is None:
+            return (base_hit,) if base_hit is not None else ()
+        bhits = self._brush_bvh.sample_layers_at(float(x), float(y))
+        hits = [h for h in (base_hit, *bhits) if h is not None]
+        hits.sort(key=lambda h: -h.z)
+        out: list[SurfaceHit] = []
+        last_z: float | None = None
+        for h in hits:
+            if last_z is not None and abs(last_z - h.z) < 1.0:
+                continue
+            out.append(h)
+            last_z = h.z
+        return tuple(out)
 
     def raycast(
         self,
@@ -121,15 +187,21 @@ class ProceduralSurfaceQuery:
         dx /= dlen
         dy /= dlen
         dz /= dlen
+        brush_hit: SurfaceHit | None = None
+        limit = float(max_dist)
+        if self._brush_bvh is not None:
+            brush_hit = self._brush_bvh.raycast((ox, oy, oz), (dx, dy, dz), limit)
+            if brush_hit is not None:
+                limit = float(brush_hit.distance_hu)
         f = self._field
         step = max(
             16.0,
             0.5 * min(f.world_width_hu / max(1, f.grid_width - 1), f.world_height_hu / max(1, f.grid_height - 1)),
         )
-        n_steps = max(2, min(1024, int(math.ceil(max_dist / step)) + 1))
+        n_steps = max(2, min(1024, int(math.ceil(limit / step)) + 1))
         prev_t = 0.0
         for i in range(1, n_steps + 1):
-            t = max_dist * (i / n_steps)
+            t = limit * (i / n_steps)
             px = ox + dx * t
             py = oy + dy * t
             pz = oz + dz * t
@@ -146,7 +218,7 @@ class ProceduralSurfaceQuery:
                 hy = oy + dy * hit_t
                 hit = self.sample_ground(hx, hy)
                 if hit is not None:
-                    return SurfaceHit(
+                    tf_hit = SurfaceHit(
                         x=hit.x,
                         y=hit.y,
                         z=hit.z,
@@ -155,9 +227,12 @@ class ProceduralSurfaceQuery:
                         surface_kind=hit.surface_kind,
                         distance_hu=hit_t,
                     )
-                return None
+                    if brush_hit is not None and brush_hit.distance_hu < tf_hit.distance_hu:
+                        return brush_hit
+                    return tf_hit
+                return brush_hit
             prev_t = t
-        return None
+        return brush_hit
 
     def line_of_sight(
         self,
@@ -226,7 +301,8 @@ class ProceduralObjectStore:
                 )
             )
         for p in placements:
-            r = _PROP_RADIUS.get(p.kind_id, 64.0)
+            sc = float(getattr(p, "scale", 1.0))
+            r = _PROP_RADIUS.get(p.kind_id, 64.0) * sc
             layer = "added" if p.zone == "manual" else "base"
             objs.append(
                 SceneObject(
@@ -239,8 +315,14 @@ class ProceduralObjectStore:
                     bounds_max=(r, r, r * 1.5),
                     origin_layer=layer,
                     label=p.kind_id,
+                    scale=sc,
                 )
             )
+        if getattr(state, "added_entities", ()):
+            from .vmf_overlay_domains import added_entity_to_scene_object
+
+            for ent in state.added_entities:
+                objs.append(added_entity_to_scene_object(ent))
         self._base_objs = tuple(o for o in objs if o.origin_layer == "base")
         self._overlay_objs = tuple(o for o in objs if o.origin_layer != "base")
         self._index = ObjectSpatialIndex(objs)
@@ -295,7 +377,14 @@ class ProceduralSceneBackend:
         field = terrain.heightfield if isinstance(terrain, TerrainResult) else terrain
         self._state = state
         self._field = field
-        self._surface = ProceduralSurfaceQuery(field, revision=revision)
+        self._surface = ProceduralSurfaceQuery(
+            field,
+            revision=revision,
+            convex_brushes=state.convex_brushes,
+            brush_entities=state.brush_entities,
+            mprefab_definitions=state.mprefab_definitions,
+            mprefab_instances=state.mprefab_instances,
+        )
         self._objects = ProceduralObjectStore(
             state,
             field,
@@ -373,7 +462,20 @@ class ProceduralSceneBackend:
         return SceneAnchors(bases=bases, resources=resources, build_plots=plots, routes=routes)
 
     def inspection_volumes(self) -> tuple[InspectionVolume, ...]:
-        return ()
+        vols: list[InspectionVolume] = []
+        for brush in self._state.convex_brushes:
+            if brush.physics_class == "player_only":
+                vols.append(
+                    InspectionVolume(
+                        volume_id=brush.brush_id,
+                        category="playerclip",
+                        classname=brush.target_class,
+                        bounds_min=brush.bounds_min,
+                        bounds_max=brush.bounds_max,
+                        label=brush.label or f"Playerclip ({brush.brush_id})",
+                    )
+                )
+        return tuple(vols)
 
     def load_warnings(self) -> tuple[SceneWarning, ...]:
         return ()

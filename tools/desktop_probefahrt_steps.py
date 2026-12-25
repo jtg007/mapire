@@ -394,33 +394,60 @@ def step5_qwertz_altgr_bookmark_guard(ctx: Any, _arts: list[str]) -> tuple[str, 
         raise RuntimeError("Inspector-Keyvalue-Feld erhielt keinen Fokus")
 
     altgr = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+    grid_before = float(vp.canvas._brush_blockout.grid_hu)
     for digit_key in (Qt.Key.Key_7, Qt.Key.Key_8, Qt.Key.Key_9):
         QTest.keyClick(kv_edit, digit_key, altgr)
     ctx.pump(25)
     kv_edit.clear()
-    for digit_key, glyph in ((Qt.Key.Key_7, "{"), (Qt.Key.Key_8, "["), (Qt.Key.Key_9, "]")):
-        ov_ev = QKeyEvent(QEvent.Type.ShortcutOverride, digit_key, altgr, glyph)
+    for key_code, mods, glyph in (
+        (Qt.Key.Key_7, altgr, "{"),
+        (Qt.Key.Key_8, altgr, "["),
+        (Qt.Key.Key_9, altgr, "]"),
+        (Qt.Key.Key_Comma, Qt.KeyboardModifier.NoModifier, ","),
+        (Qt.Key.Key_Period, Qt.KeyboardModifier.NoModifier, "."),
+    ):
+        ov_ev = QKeyEvent(QEvent.Type.ShortcutOverride, key_code, mods, glyph)
         QApplication.sendEvent(kv_edit, ov_ev)
         if not ov_ev.isAccepted():
-            raise RuntimeError(f"ShortcutOverride für Ctrl+Alt+{glyph} nicht gegen Bookmarks geblockt")
-        QApplication.sendEvent(kv_edit, QKeyEvent(QEvent.Type.KeyPress, digit_key, altgr, glyph))
-        QApplication.sendEvent(kv_edit, QKeyEvent(QEvent.Type.KeyRelease, digit_key, altgr, glyph))
+            raise RuntimeError(f"ShortcutOverride für {glyph!r} im Inspector-Feld nicht geblockt")
+        QApplication.sendEvent(kv_edit, QKeyEvent(QEvent.Type.KeyPress, key_code, mods, glyph))
+        QApplication.sendEvent(kv_edit, QKeyEvent(QEvent.Type.KeyRelease, key_code, mods, glyph))
     ctx.pump(45)
 
     typed = kv_edit.text()
+    grid_after_input = float(vp.canvas._brush_blockout.grid_hu)
     cam_after = _camera_pose_world(vp)
     move_hu = math.dist(cam_before[:3], cam_after[:3])
     ang_drift = max(abs(cam_after[i] - cam_before[i]) for i in (3, 4, 5))
     kv_edit.setText(orig_tn)
     vp.canvas.setFocus()
     ctx.pump(25)
-    if typed != "{[]":
-        raise RuntimeError(f"AltGr-Text fehlt im Inspector-Feld: {typed!r}")
+    if typed != "{[],.":
+        raise RuntimeError(f"AltGr-/Grid-Text fehlt im Inspector-Feld: {typed!r}")
+    if grid_after_input != grid_before:
+        raise RuntimeError(f"Brush-Grid veränderte sich beim Tippen im Inspector ({grid_before} -> {grid_after_input})")
     if move_hu != 0.0 or ang_drift != 0.0:
-        raise RuntimeError(f"Kamera bewegte sich bei AltGr: Δpos={move_hu:.6f} HU, Δang={ang_drift:.6f}")
+        raise RuntimeError(f"Kamera bewegte sich bei AltGr/Grid-Tasten: Δpos={move_hu:.6f} HU, Δang={ang_drift:.6f}")
     if {bm.slot: bm for bm in be.camera_bookmarks} != bm_before:
         raise RuntimeError("Kamera-Bookmarks wurden durch Ctrl+Alt+7/8/9 verändert")
-    return STATUS_PASS, f"Bookmark #1 per Ctrl+1 gesichert · Feldtext={typed!r} · Kamera-Drift={move_hu:.3f} HU"
+
+    # Verify Brush-Grid keys ',' / '.' & '[' / ']' on focused 3D canvas step grid cleanly with 0.000 HU camera drift!
+    QTest.keyClick(vp.canvas, Qt.Key.Key_Period)
+    ctx.pump(20)
+    grid_up = float(vp.canvas._brush_blockout.grid_hu)
+    QTest.keyClick(vp.canvas, Qt.Key.Key_Comma)
+    ctx.pump(20)
+    grid_back = float(vp.canvas._brush_blockout.grid_hu)
+    QTest.keyClick(vp.canvas, Qt.Key.Key_BracketRight)
+    QTest.keyClick(vp.canvas, Qt.Key.Key_BracketLeft)
+    ctx.pump(20)
+    cam_after_grid = _camera_pose_world(vp)
+    grid_cam_drift = math.dist(cam_before[:3], cam_after_grid[:3])
+    if grid_up <= grid_before or grid_back != grid_before or grid_cam_drift != 0.0:
+        raise RuntimeError(
+            f"Brush-Grid-Tasten [, ], ',', '.' fehlerhaft (vor={grid_before}, hoch={grid_up}, zurück={grid_back}, Δcam={grid_cam_drift:.4f})"
+        )
+    return STATUS_PASS, f"Bookmark #1 OK · Feld={typed!r} · Grid {grid_before:g}->{grid_up:g}->{grid_back:g} HU · Drift={move_hu:.3f} HU"
 
 
 def step6_cutaway_spotlight_and_undo(ctx: Any, arts: list[str]) -> tuple[str, str]:

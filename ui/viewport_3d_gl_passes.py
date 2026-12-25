@@ -6,11 +6,16 @@ backface culling with zero ``source.*`` or ``tools.*`` imports.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
 from PySide6.QtGui import QMatrix4x4, QVector3D
+from PySide6.QtOpenGL import QOpenGLBuffer
 from shiboken6 import VoidPtr
+
+from core import PropZoneKind
+from .gl_buffer_streaming import upload_buffer_zero_copy
 
 from .gl_program_cache import (
     GLProgramCache,
@@ -29,6 +34,7 @@ from .gl_scene_3d import (
     GL_DEPTH_TEST,
     GL_FLOAT,
     GL_LEQUAL,
+    GL_ONE,
     GL_ONE_MINUS_SRC_ALPHA,
     GL_SRC_ALPHA,
     GL_TRIANGLES,
@@ -36,7 +42,7 @@ from .gl_scene_3d import (
     PROP_INSTANCE_STRIDE,
     source_angle_matrix_qmat3,
 )
-from .gl_shadows_3d import GL_POLYGON_OFFSET_FILL, compute_sun_light_mvp
+from .gl_shadows_3d import GL_POLYGON_OFFSET_FILL, build_grass_tuft_mesh, compute_sun_light_mvp
 from .viewport_3d_vmf_mesh import bind_mvp_z_and_cutaway_3d
 
 
@@ -243,6 +249,8 @@ def render_shadow_map_3d(canvas: Any, gl: Any) -> None:
                     )
                     inst_vbo = inst_entry[0] if inst_entry is not None else None
                     for sub in gl_model.submeshes:
+                        if getattr(sub, "translucent", False) or getattr(sub, "additive", False):
+                            continue
                         gl.glUniform1i(loc_alpha, 1 if sub.alpha_test else 0)
                         if sub.alpha_test and sub.texture is not None:
                             sub.texture.bind(0)
@@ -390,11 +398,8 @@ def draw_mdl_prop_groups_3d(
         gl,
         prog,
         z_scale=z_scale,
-        focus_xyz=(
-            float(canvas.camera.target_x),
-            float(canvas.camera.target_y),
-            float(canvas.camera.target_z) * z_scale,
-        ),
+        focus_xyz=(float(eye_vec.x()), float(eye_vec.y()), float(eye_vec.z())),
+        frustum_planes=frustum_planes,
     )
     locs.set_vec3_obj(gl, "uEyePos", eye_vec)
     locs.set_vec3_obj(gl, "uFogColor", fog_vec)
@@ -431,6 +436,8 @@ def draw_mdl_prop_groups_3d(
     loc_tex = locs.uniform("uPropTex")
     loc_alpha = locs.uniform("uAlphaTest")
     loc_trans = locs.uniform("uTranslucent")
+    loc_add = locs.uniform("uAdditive")
+    loc_ascale = locs.uniform("uAlphaScale")
     loc_unlit = locs.uniform("uUnlit")
     loc_tint = locs.uniform("uTintRgb")
     is_ghost = ghost_alpha < 0.999
@@ -444,6 +451,10 @@ def draw_mdl_prop_groups_3d(
         locs.set_float(gl, "uGhostMix", 0.0)
     if loc_trans >= 0:
         gl.glUniform1i(loc_trans, 0)
+    if loc_add >= 0:
+        gl.glUniform1i(loc_add, 0)
+    if loc_ascale >= 0:
+        gl.glUniform1f(loc_ascale, 1.0)
     if is_ghost:
         gl.glEnable(GL_BLEND)
         gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
@@ -458,12 +469,18 @@ def draw_mdl_prop_groups_3d(
     )
 
     inst_cache = canvas._prop_instance_cache
-    cur_cull_face = 0
+    has_front_face = hasattr(gl, "glFrontFace")
+    cur_cull_enabled = False
+    cur_front_face = GL_CCW
     gl.glDisable(GL_CULL_FACE)
     if allow_cull:
         gl.glCullFace(GL_BACK)
+    if has_front_face:
+        gl.glFrontFace(GL_CCW)
 
     drew_any = False
+    deferred_trans: list[tuple[float, Any, Any, bool, float]] = []
+    ex_f, ey_f, ez_f = float(eye_vec.x()), float(eye_vec.y()), float(eye_vec.z())
     for model_path, instances in groups.items():
         by_skin = inst_cache.get_skin_buckets(group_slot, model_path, instances)
         for skin_idx, skin_instances in by_skin.items():
@@ -488,15 +505,27 @@ def draw_mdl_prop_groups_3d(
             )
             inst_vbo = inst_entry[0] if inst_entry is not None else None
             for sub in gl_model.submeshes:
+                is_sub_add = bool(getattr(sub, "additive", False))
+                is_sub_trans = bool(getattr(sub, "translucent", False)) or is_sub_add or bool(getattr(sub, "vertex_alpha", False))
+                if is_sub_trans and not bool(sub.alpha_test):
+                    asc = float(getattr(sub, "alpha_scale", 1.0))
+                    for inst in skin_instances:
+                        dx, dy, dz = float(inst.x) - ex_f, float(inst.y) - ey_f, float(inst.z) * z_scale - ez_f
+                        deferred_trans.append((dx * dx + dy * dy + dz * dz, sub, inst, is_sub_add, asc))
+                    continue
                 want_cull = int(getattr(sub, "cull_front_face", 0)) if allow_cull else 0
-                if want_cull != cur_cull_face:
-                    if want_cull != 0:
-                        if cur_cull_face == 0:
-                            gl.glEnable(GL_CULL_FACE)
-                        gl.glFrontFace(want_cull)
+                want_cull_enabled = want_cull != 0
+                if want_cull_enabled != cur_cull_enabled:
+                    if want_cull_enabled:
+                        gl.glEnable(GL_CULL_FACE)
                     else:
                         gl.glDisable(GL_CULL_FACE)
-                    cur_cull_face = want_cull
+                    cur_cull_enabled = want_cull_enabled
+                if has_front_face:
+                    want_front = want_cull if want_cull_enabled else (int(getattr(sub, "front_face", 0)) or GL_CCW)
+                    if want_front != cur_front_face:
+                        gl.glFrontFace(want_front)
+                        cur_front_face = want_front
                 gl.glUniform1i(loc_alpha, 1 if sub.alpha_test else 0)
                 if loc_unlit >= 0:
                     gl.glUniform1i(loc_unlit, 1 if getattr(sub, "unlit", False) else 0)
@@ -535,10 +564,66 @@ def draw_mdl_prop_groups_3d(
                 if sub.texture is not None:
                     sub.texture.release(0)
 
-    if cur_cull_face != 0:
+    # Pass 2: Translucent & $additive 1 submeshes sorted back-to-front with depth-write OFF.
+    if deferred_trans:
+        deferred_trans.sort(key=lambda item: item[0], reverse=True)
+        if cur_cull_enabled:
+            gl.glDisable(GL_CULL_FACE)
+            cur_cull_enabled = False
+        gl.glEnable(GL_BLEND)
+        gl.glDepthMask(False)
+        if loc_trans >= 0:
+            gl.glUniform1i(loc_trans, 1)
+        gl.glUniform1i(loc_alpha, 0)
+        gl.glUniform1i(loc_use_inst, 0)
+        cur_add_mode: bool | None = None
+        for _d2, sub, inst, is_sub_add, asc in deferred_trans:
+            if cur_add_mode is not is_sub_add:
+                gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE if is_sub_add else GL_ONE_MINUS_SRC_ALPHA)
+                if loc_add >= 0:
+                    gl.glUniform1i(loc_add, 1 if is_sub_add else 0)
+                cur_add_mode = is_sub_add
+            if loc_ascale >= 0:
+                gl.glUniform1f(loc_ascale, asc)
+            if loc_unlit >= 0:
+                gl.glUniform1i(loc_unlit, 1 if (getattr(sub, "unlit", False) or is_sub_add) else 0)
+            gl.glUniform3f(loc_tint, float(sub.tint_rgb[0]), float(sub.tint_rgb[1]), float(sub.tint_rgb[2]))
+            if sub.texture is not None:
+                sub.texture.bind(0)
+                gl.glUniform1i(loc_tex, 0)
+                gl.glUniform1i(loc_has_tex, 1)
+            else:
+                gl.glUniform1i(loc_has_tex, 0)
+            svao = bind_prop_submesh_vao(sub, locs, gl=gl, inst_vbo=None, include_normal=True)
+            if svao is not None:
+                gl.glUniform3f(loc_pos, inst.x, inst.y, inst.z)
+                prog.setUniformValue(loc_rot, source_angle_matrix_qmat3(inst.pitch_degrees, inst.yaw_degrees, inst.roll_degrees))
+                gl.glUniform1f(loc_scale, inst.scale)
+                gl.glDrawElements(GL_TRIANGLES, sub.index_count, GL_UNSIGNED_INT, VoidPtr(0))
+                svao.release()
+            else:
+                _draw_prop_submesh_fallback(
+                    gl, prog, locs, sub, None, [inst],
+                    include_normal=True, loc_use_inst=loc_use_inst,
+                    loc_pos=loc_pos, loc_rot=loc_rot, loc_scale=loc_scale,
+                )
+            if sub.texture is not None:
+                sub.texture.release(0)
+        gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        if loc_trans >= 0:
+            gl.glUniform1i(loc_trans, 0)
+        if loc_add >= 0:
+            gl.glUniform1i(loc_add, 0)
+        if loc_ascale >= 0:
+            gl.glUniform1f(loc_ascale, 1.0)
+        if not is_ghost:
+            gl.glDepthMask(True)
+            gl.glDisable(GL_BLEND)
+
+    if cur_cull_enabled:
         gl.glDisable(GL_CULL_FACE)
-        if hasattr(gl, "glFrontFace"):
-            gl.glFrontFace(GL_CCW)
+    if has_front_face and cur_front_face != GL_CCW:
+        gl.glFrontFace(GL_CCW)
     if is_ghost:
         gl.glDepthMask(True)
         gl.glDisable(GL_BLEND)
@@ -725,9 +810,63 @@ def draw_water_and_skybox_bounds_3d(
         gl.glDisable(GL_BLEND)
 
 
+def maybe_refresh_local_grass_3d(canvas: Any, eye_x: float, eye_y: float, eye_agl: float) -> None:
+    """Stream a dense near-camera grass patch in Playtest or close low-altitude flythrough."""
+
+    if not canvas.show_grass or canvas._terrain_result is None or canvas._grass_state_ref is None:
+        return
+    if not (canvas._playtest_active or eye_agl < 2600.0):
+        return
+    hf = canvas._terrain_result.heightfield
+    hx = float(hf.world_width_hu) * 0.5
+    hy = float(hf.world_height_hu) * 0.5
+    if abs(eye_x) > hx + 2400.0 or abs(eye_y) > hy + 2400.0:
+        return
+    if canvas._grass_anchor_xy is not None:
+        ax, ay = canvas._grass_anchor_xy
+        if math.hypot(eye_x - ax, eye_y - ay) <= 900.0:
+            return
+    snapped = (
+        max(-hx, min(hx, round(eye_x / 512.0) * 512.0)),
+        max(-hy, min(hy, round(eye_y / 512.0) * 512.0)),
+    )
+    canvas._grass_anchor_xy = snapped
+    st = canvas._grass_state_ref
+    excl_zones = tuple(z for z in st.prop_zones if z.kind == PropZoneKind.EXCLUSION)
+    gmesh = build_grass_tuft_mesh(
+        canvas._terrain_result.heightfield,
+        style=st.terrain_settings.style,
+        water_level_hu=canvas._terrain_result.water_level_hu,
+        seed=st.seed,
+        splat_rgba=canvas._cached_splat_rgba,
+        structures=st.structures,
+        exclusion_zones=excl_zones,
+        erase_strokes=st.foliage_erase_strokes,
+        focus_center_xy=snapped,
+        focus_radius_hu=2400.0,
+        max_tufts=4200,
+        textures=st.textures,
+    )
+    if gmesh.vertex_count > 0:
+        if canvas._grass_vbo is None:
+            gvbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+            gvbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+            gvbo.create()
+            canvas._grass_vbo = gvbo
+        canvas._grass_vbo.bind()
+        upload_buffer_zero_copy(canvas._grass_vbo, gmesh.vertices, reallocate=True)
+        canvas._grass_vbo.release()
+        canvas._grass_vert_count = gmesh.vertex_count
+        canvas._grass_root_rgb = gmesh.root_rgb
+        canvas._grass_tip_rgb = gmesh.tip_rgb
+    else:
+        canvas._grass_vert_count = 0
+
+
 __all__ = [
     "draw_grass_pass_3d",
     "draw_mdl_prop_groups_3d",
     "draw_water_and_skybox_bounds_3d",
+    "maybe_refresh_local_grass_3d",
     "render_shadow_map_3d",
 ]

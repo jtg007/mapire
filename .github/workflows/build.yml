@@ -3,10 +3,12 @@ name: CI & Desktop Releases
 on:
   push:
     branches: [main, master]
+    paths-ignore: ['omni/**', '.github/workflows/omni.yml']
     tags:
-      - 'v*'
+      - 'v[0-2].*' # v3 is built by omni.yml
   pull_request:
     branches: [main, master]
+    paths-ignore: ['omni/**', '.github/workflows/omni.yml']
   workflow_dispatch:
 
 concurrency:
@@ -420,20 +422,15 @@ jobs:
           retention-days: 30
 
   release:
-    name: Publish GitHub Release
+    name: Publish Legacy v2 GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [build-windows, build-linux-appimage]
     permissions:
       contents: write
     if: >-
-      github.event_name != 'pull_request' &&
-      (
-        github.ref == 'refs/heads/main' ||
-        github.ref == 'refs/heads/master' ||
-        startsWith(github.ref, 'refs/tags/v') ||
-        github.event_name == 'workflow_dispatch'
-      )
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v')
 
     steps:
       - name: Download Windows & Linux release artifacts
@@ -464,33 +461,14 @@ jobs:
           done
           cat SHA256SUMS.txt
 
-      - name: Refresh existing GitHub Release timestamp on rolling builds
-        if: >-
-          !startsWith(github.ref, 'refs/tags/') &&
-          (
-            github.ref == 'refs/heads/main' ||
-            github.ref == 'refs/heads/master' ||
-            github.event_name == 'workflow_dispatch'
-          )
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="v${{ needs.build-linux-appimage.outputs.version }}"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Deleting existing release $TAG so it is recreated with the current publish timestamp..."
-            gh release delete "$TAG" --repo "${{ github.repository }}" --yes --cleanup-tag
-          else
-            echo "No existing release $TAG yet; proceeding to publish fresh release."
-          fi
-
-      - name: Publish GitHub Release automatically on main/master or version tags
+      - name: Publish Legacy v2 GitHub Release on v[0-2].* tags
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', needs.build-linux-appimage.outputs.version) }}
+          tag_name: ${{ github.ref_name }}
           target_commitish: ${{ github.sha }}
           name: ${{ format('{0} v{1}', needs.build-linux-appimage.outputs.product, needs.build-linux-appimage.outputs.version) }}
           generate_release_notes: true
-          make_latest: true
+          make_latest: false
           draft: false
           prerelease: ${{ contains(needs.build-linux-appimage.outputs.version, '-') }}
           files: |

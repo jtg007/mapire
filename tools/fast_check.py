@@ -16,7 +16,7 @@ Usage::
     .venv/bin/python -m tools.fast_check
     .venv/bin/python -m tools.fast_check --dry-run
     .venv/bin/python -m tools.fast_check --base HEAD~1
-    .venv/bin/python -m tools.fast_check core/terrain/canyon.py
+    .venv/bin/python -m tools.fast_check core/terrain/mountain_fortress.py
     .venv/bin/python -m tools.fast_check --full
 """
 
@@ -37,9 +37,10 @@ from typing import Any, Sequence
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BOUNDARY_TEST = "tests/test_core_boundaries.py"
 DEFAULT_GRAPH_REL = "graphify-out/graph.json"
-DEFAULT_WORKERS = 4
+DEFAULT_WORKERS = min(6, max(4, (os.cpu_count() or 4) // 2))
 DEFAULT_DEPTH = 2
 DEFAULT_HUB_FANOUT = 18
+DEFAULT_HANG_TIMEOUT_SEC = 120
 
 _DEPENDENCY_RELATIONS = frozenset(
     {
@@ -435,8 +436,20 @@ def run_full_gate(
     env = _test_env()
     steps: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
-            f"Full pytest suite (-n {workers})",
-            (sys.executable, "-m", "pytest", "-n", str(max(1, int(workers))), "-q", *extra_pytest_args),
+            f"Full pytest suite (-n {workers}, worksteal)",
+            (
+                sys.executable,
+                "-m",
+                "pytest",
+                "-n",
+                str(max(1, int(workers))),
+                "--dist",
+                "worksteal",
+                "-o",
+                f"faulthandler_timeout={DEFAULT_HANG_TIMEOUT_SEC}",
+                "-q",
+                *extra_pytest_args,
+            ),
         ),
         (
             "Release offline smoke (tools.release_smoke)",
@@ -475,6 +488,10 @@ def run_fast_gate(
         "pytest",
         "-n",
         str(max(1, int(workers))),
+        "--dist",
+        "worksteal",
+        "-o",
+        f"faulthandler_timeout={DEFAULT_HANG_TIMEOUT_SEC}",
         "-q",
         *plan.selected_tests,
         *extra_pytest_args,

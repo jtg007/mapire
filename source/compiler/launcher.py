@@ -107,26 +107,19 @@ def _normalize_launcher(configured_launcher: Sequence[str] | None) -> tuple[str,
     return launcher
 
 
-def resolve_vbsp_launcher(
+def resolve_source_tool_launcher(
     compiler_path: Path,
     *,
     host_platform: str,
     configured_launcher: tuple[str, ...] | None = None,
     wine_executable: str | Path | None = None,
+    tool_name: str = "Source tool",
 ) -> VBSPLaunchResolution:
-    """Resolve the shell-free launcher tuple for a selected VBSP executable.
-
-    ``configured_launcher`` is an explicit override for advanced callers and
-    is preserved byte-for-byte as an argument tuple after path-like values are
-    converted with ``os.fspath``.  When it is omitted, Auto selects native
-    execution on Windows and for native non-Windows binaries, or the first
-    available ``wine``/``wine64`` command for a Windows compiler on a
-    non-Windows host.
-    """
+    """Resolve the shell-free launcher tuple for a Source Engine CLI tool (VBSP, StudioMDL, etc.)."""
 
     compiler_path = Path(compiler_path)
     if not compiler_path.is_file():
-        return _unavailable(compiler_path, "compiler_missing", "the selected VBSP executable does not exist")
+        return _unavailable(compiler_path, "compiler_missing", f"the selected {tool_name} executable does not exist")
 
     launcher = _normalize_launcher(configured_launcher)
     if launcher == () and configured_launcher not in (None, ()):
@@ -159,9 +152,6 @@ def resolve_vbsp_launcher(
             )
     else:
         for command in ("wine", "wine64"):
-            # ``shutil.which`` already guarantees that the returned path is
-            # executable.  Keeping the returned spelling also makes the
-            # exact launcher visible and preserves deterministic test doubles.
             wine = shutil.which(command)
             if wine:
                 return VBSPLaunchResolution(
@@ -173,8 +163,70 @@ def resolve_vbsp_launcher(
     return _unavailable(
         compiler_path,
         "wine_unavailable",
-        "the selected VBSP executable is a Windows program, but no Wine launcher was found; install Wine or select a native compiler",
+        f"the selected {tool_name} executable is a Windows program, but no Wine launcher was found; install Wine or select a native compiler",
     )
+
+
+def resolve_vbsp_launcher(
+    compiler_path: Path,
+    *,
+    host_platform: str,
+    configured_launcher: tuple[str, ...] | None = None,
+    wine_executable: str | Path | None = None,
+) -> VBSPLaunchResolution:
+    """Resolve the shell-free launcher tuple for a selected VBSP executable.
+
+    ``configured_launcher`` is an explicit override for advanced callers and
+    is preserved byte-for-byte as an argument tuple after path-like values are
+    converted with ``os.fspath``.  When it is omitted, Auto selects native
+    execution on Windows and for native non-Windows binaries, or the first
+    available ``wine``/``wine64`` command for a Windows compiler on a
+    non-Windows host.
+    """
+
+    return resolve_source_tool_launcher(
+        compiler_path,
+        host_platform=host_platform,
+        configured_launcher=configured_launcher,
+        wine_executable=wine_executable,
+        tool_name="VBSP",
+    )
+
+
+def find_studiomdl_executable(
+    *,
+    game_dir: str | Path | None = None,
+    compiler_executable: str | Path | None = None,
+    explicit_studiomdl: str | Path | None = None,
+) -> Path | None:
+    """Locate ``studiomdl.exe`` (or native ``studiomdl``) deterministically without touching ``empires/``."""
+
+    candidates: list[Path] = []
+    if explicit_studiomdl is not None and str(explicit_studiomdl).strip():
+        candidates.append(Path(explicit_studiomdl))
+    env_override = os.environ.get("MAPIRE_STUDIOMDL_EXE", "").strip()
+    if env_override:
+        candidates.append(Path(env_override))
+    if compiler_executable is not None and str(compiler_executable).strip():
+        comp_dir = Path(compiler_executable).resolve().parent
+        candidates.extend([comp_dir / "studiomdl.exe", comp_dir / "studiomdl"])
+    if game_dir is not None and str(game_dir).strip():
+        root = Path(game_dir).resolve().parent
+        candidates.extend(
+            [
+                root / "bin" / "studiomdl.exe",
+                root / "bin" / "win64" / "studiomdl.exe",
+                root / "bin" / "studiomdl",
+            ]
+        )
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    for exe_name in ("studiomdl.exe", "studiomdl"):
+        found = shutil.which(exe_name)
+        if found:
+            return Path(found).resolve()
+    return None
 
 
 def current_host_platform() -> str:
@@ -187,5 +239,7 @@ __all__ = [
     "VBSPLaunchMode",
     "VBSPLaunchResolution",
     "current_host_platform",
+    "find_studiomdl_executable",
+    "resolve_source_tool_launcher",
     "resolve_vbsp_launcher",
 ]

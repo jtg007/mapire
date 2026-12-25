@@ -50,11 +50,16 @@ BANNED_PROP_MODEL_SUBSTRINGS: tuple[str, ...] = (
 
 _FOLIAGE_MODEL_TOKENS: tuple[str, ...] = (
     "/trees/", "/foliage/", "/shrubs/", "/bushes/",
-    "tree", "bush", "fern", "shrub", "palm", "spruce", "pine", "oak", "birch", "cypress", "hedge", "grass",
+    "tree", "bush", "fern", "shrub", "palm", "spruce", "pine", "larch", "oak", "birch", "cypress", "hedge", "grass",
+)
+
+# Non-foliage compound substrings that accidentally contain a foliage token (e.g. "alpine" -> "pine", "street" -> "tree").
+_FOLIAGE_FALSE_POSITIVE_COMPOUNDS: tuple[str, ...] = (
+    "alpine", "street", "napalm", "ambush", "inferno", "grasshopper", "cloak", "soak",
 )
 
 _TERRAIN_SILHOUETTE_TOKENS: tuple[str, ...] = (
-    "rockcliff_cluster", "cliff_rock", "cliffwall", "mountain",
+    "rockcliff_cluster", "cliff_rock", "cliffwall", "mountain", "tun_cap", "tunnel_cap",
 )
 
 
@@ -89,7 +94,10 @@ def is_foliage_model_path(model_path: str | None) -> bool:
     # Avoid false positives on industrial/wooden props like "pinetable" or "grasshopper"
     if any(exc in norm for exc in ("crate", "barrel", "fence", "bridge", "building", "vehicle", "tank", "wall")):
         return False
-    return any(tok in norm for tok in _FOLIAGE_MODEL_TOKENS)
+    scrubbed = norm
+    for comp in _FOLIAGE_FALSE_POSITIVE_COMPOUNDS:
+        scrubbed = scrubbed.replace(comp, "")
+    return any(tok in scrubbed for tok in _FOLIAGE_MODEL_TOKENS)
 
 
 def compute_prop_fade_from_bounds(
@@ -255,6 +263,7 @@ class VmfAuditInput:
     sky_cameras: tuple[SkyCameraFogSnapshot, ...] = ()
     missing_models: tuple[str, ...] = ()
     missing_materials: tuple[str, ...] = ()
+    non_decal_overlay_materials: tuple[str, ...] = ()
     bounds_by_model: Mapping[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = ()  # type: ignore[assignment]
     asset_check_available: bool = True
 
@@ -617,7 +626,17 @@ def evaluate_vmf_audit(audit_input: VmfAuditInput) -> VmfAuditReport:
                 )
             )
 
-    # 5) Hard Source Engine Rule: sky_camera fog 1:1 unscaled parity
+    # 5) Hard Source Engine Rule: single sky_camera & 1:1 unscaled fog parity
+    if len(audit_input.sky_cameras) > 1:
+        issues.append(
+            VmfAuditIssue(
+                code="duplicate_sky_camera",
+                severity="error",
+                category="Atmosphere",
+                title=f"{len(audit_input.sky_cameras)} sky_camera entities detected (must be <= 1)",
+                message="Multiple sky_camera entities cause stacked/offset 3D skybox planes in Source Engine.",
+            )
+        )
     if audit_input.sky_cameras and not atm.sync_sky_camera_fog:
         mismatches: list[str] = []
         divided_by_16_suspected = False
@@ -734,6 +753,19 @@ def evaluate_vmf_audit(audit_input: VmfAuditInput) -> VmfAuditReport:
                 message=f"Unresolved brush/displacement materials (will show purple/black checkerboards): {preview}{more}.",
             )
         )
+    non_decal_ov = tuple(sorted({str(m).strip() for m in audit_input.non_decal_overlay_materials if m}))
+    if non_decal_ov:
+        preview = ", ".join(non_decal_ov[:5])
+        more = f" (+{len(non_decal_ov) - 5} more)" if len(non_decal_ov) > 5 else ""
+        issues.append(
+            VmfAuditIssue(
+                code="overlay_missing_decal_flag",
+                severity="warning",
+                category="Assets",
+                title=f"{len(non_decal_ov)} info_overlay material(s) missing '$decal' '1' (Z-fighting risk)",
+                message=f"Opaque/non-$decal info_overlay VMTs cause displacement Z-fighting in Source: {preview}{more}.",
+            )
+        )
     if not audit_input.asset_check_available:
         issues.append(
             VmfAuditIssue(
@@ -780,6 +812,28 @@ def evaluate_vmf_audit(audit_input: VmfAuditInput) -> VmfAuditReport:
                     f"{opt_plan.fade_updated_count} prop(s) as non-destructive overlay overrides."
                 ),
                 fix_action="optimize_props",
+            )
+        )
+
+    # 9) Multiplayer DX9 FPS guard: warn on runtime light_dynamic entities
+    dyn_lights = tuple(
+        o for o in audit_input.active_objects if o.classname.strip().lower() == "light_dynamic"
+    )
+    if dyn_lights:
+        issues.append(
+            VmfAuditIssue(
+                code="multiplayer_light_dynamic",
+                severity="warning",
+                category="Performance",
+                title=f"{len(dyn_lights)} light_dynamic entity/entities hurt 64p DX9 FPS",
+                message=(
+                    "Source DX9 light_dynamic entities re-light geometry every frame and consume networked edicts. "
+                    "Convert them to baked unnamed light_spot + switchable env_sprite beacons via 'convert_dynamic_lights'."
+                ),
+                object_ids=tuple(o.object_id for o in dyn_lights[:32]),
+                hammer_ids=tuple(o.hammer_id for o in dyn_lights if o.hammer_id is not None),
+                position=dyn_lights[0].origin,
+                fix_action="convert_dynamic_lights",
             )
         )
 

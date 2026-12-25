@@ -20,6 +20,15 @@ from PySide6.QtWidgets import (
 )
 
 from core.scene.interfaces import SceneObject
+from core.stock_prop_scaling import (
+    STOCK_PROP_SCALE_DEFAULT,
+    STOCK_PROP_SCALE_MAX,
+    STOCK_PROP_SCALE_MIN,
+    STOCK_PROP_SCALE_STEP,
+    quantize_stock_prop_scale,
+)
+
+from .studio_controls import AxisScrubField
 
 _BATCH_KV_KEYS: tuple[str, ...] = (
     "fademindist",
@@ -46,10 +55,14 @@ class VmfBatchEditBar(QWidget):
     swap_model_requested = Signal(str)          # new_model_path
     browse_swap_model_requested = Signal()
     batch_kv_requested = Signal(object)         # dict[str, str]
+    prop_scale_previewed = Signal(float)
+    prop_scale_committed = Signal(float)
+    prop_scale_cancelled = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._selected: tuple[SceneObject, ...] = ()
+        self._updating_scale: bool = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -150,6 +163,36 @@ class VmfBatchEditBar(QWidget):
         kv_row.addWidget(self.batch_kv_apply_btn)
         root.addLayout(kv_row)
 
+        # Row 5: Batch prop_static Uniform Scale (0.05 grid, 1-Undo atomic)
+        self.batch_scale_row = QWidget(self)
+        sc_row = QHBoxLayout(self.batch_scale_row)
+        sc_row.setContentsMargins(0, 0, 0, 0)
+        sc_row.setSpacing(5)
+        self.batch_scale_field = AxisScrubField(
+            "Scale",
+            axis_key="z",
+            minimum=STOCK_PROP_SCALE_MIN,
+            maximum=STOCK_PROP_SCALE_MAX,
+            step=STOCK_PROP_SCALE_STEP,
+            decimals=2,
+            suffix="×",
+            parent=self.batch_scale_row,
+        )
+        self.batch_scale_field.setToolTip(
+            "Batch uniform scale for selected prop_static entities (0.05 grid; live preview, 1-Undo commit, Esc cancels)."
+        )
+        self.batch_scale_field.valuePreviewed.connect(self._on_batch_scale_previewed)
+        self.batch_scale_field.valueCommitted.connect(self._on_batch_scale_committed)
+        self.batch_scale_field.valueCancelled.connect(self._on_batch_scale_cancelled)
+        self.batch_scale_reset_btn = QPushButton("1.00×", self.batch_scale_row)
+        self.batch_scale_reset_btn.setObjectName("subtleButton")
+        self.batch_scale_reset_btn.setToolTip("Reset all selected prop_static scales to 1.00× (1 Undo).")
+        self.batch_scale_reset_btn.clicked.connect(self._on_batch_scale_reset)
+        sc_row.addWidget(self.batch_scale_field, 1)
+        sc_row.addWidget(self.batch_scale_reset_btn, 0)
+        self.batch_scale_row.setVisible(False)
+        root.addWidget(self.batch_scale_row)
+
         self._set_enabled_state(False)
 
     def set_selected_objects(self, objects: Sequence[SceneObject]) -> None:
@@ -174,6 +217,17 @@ class VmfBatchEditBar(QWidget):
             self.swap_model_edit.setText(next(iter(models)))
         self._set_enabled_state(True)
         self.same_model_btn.setEnabled(bool(models))
+        scalable_props = [o for o in editable if o.classname.strip().lower() == "prop_static"]
+        has_scalable = bool(scalable_props)
+        self.batch_scale_row.setVisible(has_scalable)
+        self.batch_scale_field.setEnabled(has_scalable)
+        self.batch_scale_reset_btn.setEnabled(has_scalable)
+        if has_scalable:
+            self._updating_scale = True
+            try:
+                self.batch_scale_field.setValue(float(getattr(scalable_props[0], "scale", 1.0)))
+            finally:
+                self._updating_scale = False
 
     def _set_enabled_state(self, enabled: bool) -> None:
         for w in (
@@ -203,6 +257,33 @@ class VmfBatchEditBar(QWidget):
         val = self.batch_kv_val.text().strip()
         if key:
             self.batch_kv_requested.emit({key: val})
+
+    def _on_batch_scale_previewed(self, val: float) -> None:
+        if not self._updating_scale:
+            self.prop_scale_previewed.emit(quantize_stock_prop_scale(val))
+
+    def _on_batch_scale_committed(self, val: float) -> None:
+        if self._updating_scale:
+            return
+        q_val = quantize_stock_prop_scale(val)
+        self._updating_scale = True
+        try:
+            self.batch_scale_field.setValue(q_val)
+        finally:
+            self._updating_scale = False
+        self.prop_scale_committed.emit(q_val)
+
+    def _on_batch_scale_cancelled(self, _restored: float) -> None:
+        if not self._updating_scale:
+            self.prop_scale_cancelled.emit()
+
+    def _on_batch_scale_reset(self) -> None:
+        self._updating_scale = True
+        try:
+            self.batch_scale_field.setValue(STOCK_PROP_SCALE_DEFAULT)
+        finally:
+            self._updating_scale = False
+        self.prop_scale_committed.emit(STOCK_PROP_SCALE_DEFAULT)
 
 
 class VmfSingleModelBar(QWidget):

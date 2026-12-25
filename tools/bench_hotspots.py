@@ -261,9 +261,9 @@ def build_heavy_project_state(seed: int = DEFAULT_SEED) -> ProjectState:
     )
     mprefab_defs = tuple(
         MprefabDefinition(
-            asset_id=f"bench_prefab_piece_{k:02d}",
-            bundle_path=f"prefabs/bench_prefab_piece_{k:02d}.mprefab",
-            model_path=f"models/mapire_custom/bench_prefab_piece_{k:02d}/bench_prefab_piece_{k:02d}.mdl",
+            asset_id=f"bench_fortress_piece_{k:02d}",
+            bundle_path=f"prefabs/bench_fortress_piece_{k:02d}.mprefab",
+            model_path=f"models/mapire_custom/bench_fortress_piece_{k:02d}/bench_fortress_piece_{k:02d}.mdl",
             bounds_min_hu=(-192.0, -128.0, 0.0),
             bounds_max_hu=(192.0, 128.0, 256.0),
         )
@@ -371,9 +371,9 @@ def _build_rich_vmf_overlay(backend: VmfOverlaySceneBackend, seed: int) -> VmfOv
             doc,
             VmfMprefabInstance(
                 instance_id=f"vmf_mp_{i + 1:02d}",
-                asset_id=f"bench_prefab_piece_{i % 4:02d}",
-                bundle_path=f"prefabs/bench_prefab_piece_{i % 4:02d}.mprefab",
-                model_path=f"models/mapire_custom/bench_prefab_piece_{i % 4:02d}/bench_prefab_piece_{i % 4:02d}.mdl",
+                asset_id=f"bench_fortress_piece_{i % 4:02d}",
+                bundle_path=f"prefabs/bench_fortress_piece_{i % 4:02d}.mprefab",
+                model_path=f"models/mapire_custom/bench_fortress_piece_{i % 4:02d}/bench_fortress_piece_{i % 4:02d}.mdl",
                 origin=(mx, my, _gz(mx, my)),
                 angles=(0.0, float((i * 35) % 360), 0.0),
                 bounds_min_hu=(-192.0, -128.0, 0.0),

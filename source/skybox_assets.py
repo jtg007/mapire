@@ -264,11 +264,15 @@ def starter_profile_for_state(state: ProjectState, prop_density: float) -> Empir
     atmos = state.textures.atmosphere if state.textures is not None else None
     if atmos is None:
         from core import implicit_biome_preset, landscape_profile
+        from .alpine_env_pack import apply_alpine_moon_env_profile, should_activate_alpine_moon_env
 
+        default_soundscape = landscape_profile(state.terrain_settings.style).default_soundscape
+        if should_activate_alpine_moon_env(state):
+            return apply_alpine_moon_env_profile(profile, state, soundscape=default_soundscape)
         preset = implicit_biome_preset(state.terrain_settings.style, state.textures)
         if preset is not None:
             atmos = preset.atmosphere
-            profile = replace(profile, soundscape=landscape_profile(state.terrain_settings.style).default_soundscape)
+            profile = replace(profile, soundscape=default_soundscape)
     if atmos is not None:
         profile = replace(
             profile,

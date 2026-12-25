@@ -41,6 +41,8 @@ from .geometry import (
     symmetric_yaw,
     transform_point,
 )
+from .added_entities import repair_added_entities_symmetry
+from .convex_brushes import repair_convex_brushes_symmetry
 from .map_zones import repair_map_zones_symmetry
 from .mprefabs import repair_mprefabs_symmetry
 from .matching import (
@@ -1119,6 +1121,7 @@ def _fix_symmetry_single(
                             z_offset_hu=pr.z_offset_hu,
                             model_path=pr.model_path,
                             model_id=pr.model_id,
+                            scale=pr.scale,
                         )
                     )
                     props_mirrored += 1
@@ -1142,6 +1145,9 @@ def _fix_symmetry_single(
                     variant = pa.variant
                     model_path = pa.model_path if pa.model_path is not None else pb.model_path
                     model_id = pa.model_id if pa.model_id is not None else pb.model_id
+                    from ..mprefab_scaling import quantize_mprefab_scale
+
+                    avg_scale = quantize_mprefab_scale(0.5 * (float(pa.scale) + float(pb.scale)))
                     if (
                         _dist(p_a, avg_a) > _SYMMETRY_TOL_HU
                         or _dist(p_b, avg_b) > _SYMMETRY_TOL_HU
@@ -1151,12 +1157,14 @@ def _fix_symmetry_single(
                         or pb.model_path != model_path
                         or pa.model_id != model_id
                         or pb.model_id != model_id
+                        or abs(float(pa.scale) - avg_scale) > 1e-4
+                        or abs(float(pb.scale) - avg_scale) > 1e-4
                     ):
                         props_balanced += 2
                         track_shift(p_a, avg_a)
                         track_shift(p_b, avg_b)
-                    prop_list.append(ManualProp(pa.prop_id, pa.kind_id, avg_a.x, avg_a.y, yaw_a, variant, avg_z, model_path=model_path, model_id=model_id))
-                    prop_list.append(ManualProp(pb.prop_id, pb.kind_id, avg_b.x, avg_b.y, yaw_b, variant, avg_z, model_path=model_path, model_id=model_id))
+                    prop_list.append(ManualProp(pa.prop_id, pa.kind_id, avg_a.x, avg_a.y, yaw_a, variant, avg_z, model_path=model_path, model_id=model_id, scale=avg_scale))
+                    prop_list.append(ManualProp(pb.prop_id, pb.kind_id, avg_b.x, avg_b.y, yaw_b, variant, avg_z, model_path=model_path, model_id=model_id, scale=avg_scale))
                 for i in pm.axis_indices:
                     pr = kind_props[i]
                     pt = Point2D(pr.x, pr.y)
@@ -1181,6 +1189,7 @@ def _fix_symmetry_single(
                             z_offset_hu=pr.z_offset_hu,
                             model_path=pr.model_path,
                             model_id=pr.model_id,
+                            scale=pr.scale,
                         )
                     )
                     props_mirrored += 1
@@ -1510,6 +1519,57 @@ def _fix_symmetry_single(
         mprefabs_snapped_axis = mp_res.snapped_axis
         mprefabs_mirrored = mp_res.mirrored
 
+    # ------------------------------------------------------------------ 7e. Convex 3D brushes & brush entities
+    new_convex_brushes = state.convex_brushes
+    new_brush_entities = state.brush_entities
+    convex_brushes_balanced = 0
+    convex_brushes_snapped_axis = 0
+    convex_brushes_mirrored = 0
+    mirrored_brush_entity_pairs: tuple[tuple[str, str], ...] = ()
+    if opts.include_convex_brushes and state.convex_brushes:
+        cb_res = repair_convex_brushes_symmetry(
+            state.convex_brushes,
+            mode,
+            opts.strategy,
+            be_base=new_be,
+            nf_base=new_nf,
+            source_base=source_base,
+            target_base=target_base,
+            source_faction=source_faction,
+            axis_tol=axis_tol,
+            pair_tol=pair_tol,
+            brush_entities=state.brush_entities,
+            track_shift=lambda d: track_shift(Point2D(0.0, 0.0), Point2D(d, 0.0)),
+        )
+        new_convex_brushes = cb_res.brushes
+        new_brush_entities = cb_res.brush_entities
+        convex_brushes_balanced = cb_res.balanced
+        convex_brushes_snapped_axis = cb_res.snapped_axis
+        convex_brushes_mirrored = cb_res.mirrored
+        mirrored_brush_entity_pairs = cb_res.mirrored_entity_pairs
+
+    # ------------------------------------------------------------------ 7f. Added Source entities (ropes, path_tracks, overlays)
+    new_added_entities = state.added_entities
+    if state.added_entities or mirrored_brush_entity_pairs:
+        ae_res = repair_added_entities_symmetry(
+            state.added_entities,
+            mode,
+            opts.strategy,
+            be_base=new_be,
+            nf_base=new_nf,
+            source_base=source_base,
+            target_base=target_base,
+            source_faction=source_faction,
+            axis_tol=axis_tol,
+            pair_tol=pair_tol,
+            brush_entities=new_brush_entities,
+            mirrored_brush_entity_pairs=mirrored_brush_entity_pairs,
+            swaps_factions=swaps_factions,
+            track_shift=lambda d: track_shift(Point2D(0.0, 0.0), Point2D(d, 0.0)),
+        )
+        new_added_entities = ae_res.added_entities
+        new_brush_entities = ae_res.brush_entities
+
     # ------------------------------------------------------------------ 8. Assemble & validate
     new_terrain_settings = replace(
         state.terrain_settings,
@@ -1528,6 +1588,9 @@ def _fix_symmetry_single(
         structures=new_structures,
         map_zones=new_map_zones,
         mprefab_instances=new_mprefabs,
+        convex_brushes=new_convex_brushes,
+        brush_entities=new_brush_entities,
+        added_entities=new_added_entities,
         starter_building_overrides=new_starter_overrides,
         terrain_settings=new_terrain_settings,
     )
@@ -1538,6 +1601,9 @@ def _fix_symmetry_single(
         or (candidate_state.structures != state.structures)
         or (candidate_state.map_zones != state.map_zones)
         or (candidate_state.mprefab_instances != state.mprefab_instances)
+        or (candidate_state.convex_brushes != state.convex_brushes)
+        or (candidate_state.brush_entities != state.brush_entities)
+        or (candidate_state.added_entities != state.added_entities)
         or (candidate_state.starter_building_overrides != state.starter_building_overrides)
     )
 
@@ -1582,6 +1648,9 @@ def _fix_symmetry_single(
         mprefabs_balanced=mprefabs_balanced,
         mprefabs_snapped_axis=mprefabs_snapped_axis,
         mprefabs_mirrored=mprefabs_mirrored,
+        convex_brushes_balanced=convex_brushes_balanced,
+        convex_brushes_snapped_axis=convex_brushes_snapped_axis,
+        convex_brushes_mirrored=convex_brushes_mirrored,
         max_shift_hu=max_shift,
         warnings=tuple(warnings),
     )

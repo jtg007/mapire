@@ -390,11 +390,16 @@ class ExportCompilePresenter(QObject):
             return
         plan = self._workspace.current_empires_launch_plan()
         ctrl = self._workspace.project_controller
+        compiled_in_session = bool(
+            session.artifacts.starter_compile_result is not None
+            and session.artifacts.starter_compile_result.success
+            and session.artifacts.deployed_bsp_path is not None
+        )
         already_ready = (
             plan is not None
             and plan.available
             and not ctrl.terrain_generation_pending
-            and (session.is_vmf_overlay_mode or session.artifacts.last_compile_succeeded)
+            and compiled_in_session
         )
         if already_ready and not session.is_dirty:
             self.launch_map_in_empires()

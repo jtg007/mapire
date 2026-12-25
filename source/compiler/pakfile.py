@@ -95,12 +95,18 @@ class PakRequest:
     search_roots: tuple[Path, ...] = ()
     map_name: str | None = None
     mprefab_bundles: tuple[Path, ...] = ()
+    extra_pak_entries: tuple[tuple[str, bytes], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "bsp_path", Path(self.bsp_path))
         object.__setattr__(self, "game_path", Path(self.game_path))
         object.__setattr__(self, "search_roots", tuple(Path(root) for root in self.search_roots))
         object.__setattr__(self, "mprefab_bundles", tuple(Path(bp) for bp in self.mprefab_bundles))
+        object.__setattr__(
+            self,
+            "extra_pak_entries",
+            tuple((str(rel), bytes(payload)) for rel, payload in self.extra_pak_entries),
+        )
 
     @property
     def minimap_name(self) -> str:
@@ -514,6 +520,13 @@ class _Collector:
             self.official.add(relative)
             return None
         if state == "missing":
+            if relative.startswith(("materials/mapire_alpine_moon/", "materials/skybox/mapire_alpine_moon")):
+                from ..alpine_brush_pack import read_alpine_custom_asset_bytes
+
+                alpine_bytes = read_alpine_custom_asset_bytes(relative)
+                if alpine_bytes is not None:
+                    self.packed[relative] = alpine_bytes
+                    return alpine_bytes
             if required:
                 self.missing.add(relative)
             return None
@@ -739,6 +752,18 @@ def pack_custom_assets(request: PakRequest, *, cancel_event: Event | None = None
             from ..mprefab_bundle import collect_mprefab_pak_entries
 
             for rel_posix, payload in collect_mprefab_pak_entries(request.mprefab_bundles):
+                norm_rel = _norm(rel_posix)
+                if not norm_rel:
+                    continue
+                if norm_rel in existing and existing[norm_rel] == payload:
+                    collector.already.add(norm_rel)
+                    collector.missing.discard(norm_rel)
+                    continue
+                collector.packed[norm_rel] = payload
+                collector.missing.discard(norm_rel)
+
+        if request.extra_pak_entries:
+            for rel_posix, payload in request.extra_pak_entries:
                 norm_rel = _norm(rel_posix)
                 if not norm_rel:
                     continue

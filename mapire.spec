@@ -122,13 +122,20 @@ hiddenimports: list[str] = [
     *collect_submodules("ui"),
     "PySide6.QtCore",
     "PySide6.QtGui",
+    "PySide6.QtNetwork",
     "PySide6.QtOpenGL",
     "PySide6.QtOpenGLWidgets",
+    "PySide6.QtSvg",
     "PySide6.QtWidgets",
     "shiboken6",
     "PIL.Image",
     "PIL.ImageDraw",
     "PIL.ImageFilter",
+    "PIL.ImageFont",
+    "PIL.BmpImagePlugin",
+    "PIL.JpegImagePlugin",
+    "PIL.PngImagePlugin",
+    "PIL.WebPImagePlugin",
 ]
 
 # Exclude unused heavy packages and unneeded Qt6 modules to keep the desktop
@@ -162,7 +169,6 @@ excludes: list[str] = [
     "PySide6.QtLocation",
     "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
-    "PySide6.QtNetwork",
     "PySide6.QtNetworkAuth",
     "PySide6.QtNfc",
     "PySide6.QtPdf",
@@ -182,7 +188,7 @@ excludes: list[str] = [
     "PySide6.QtSpatialAudio",
     "PySide6.QtSql",
     "PySide6.QtStateMachine",
-    "PySide6.QtSvg",
+    # Keep PySide6.QtSvg: ui/theme.py loads ui/assets/*.svg icons via Qt's qsvg imageformat plugin.
     "PySide6.QtSvgWidgets",
     "PySide6.QtTest",
     "PySide6.QtTextToSpeech",

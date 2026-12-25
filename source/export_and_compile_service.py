@@ -9,20 +9,16 @@ on background ``QThread`` workers in Stage 7a.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-import io
+from dataclasses import replace
 import platform
 from pathlib import Path
-import shutil
 import tempfile
 from threading import Event
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import numpy as np
-from PIL import Image
 
 from core import CoreError, ProjectState, TerrainResult
-from core.atomic_io import atomic_write_bytes
 
 from .compile_job_runner import (
     ArtifactCompileTarget,
@@ -62,13 +58,7 @@ from .compiler import (
     resolve_empires_launch_plan,
     resolve_vbsp_launcher,
 )
-from .compiler.detail_vbsp import install_detail_vbsp
-from .cubemaps import stage_fallback_cubemaps
-from .empires_starter import (
-    EmpiresStarterBuildResult,
-    build_empires_starter_document,
-    build_styled_terrain_vmf_document,
-)
+from .empires_starter import build_empires_starter_document
 from .export_compile_types import (
     InstalledVmfAssetsResult,
     MinimapExportRequest,
@@ -86,18 +76,34 @@ from .game_paths import (
     find_vbsp_executable,
     is_empires_game_dir,
 )
-from .map_config import sanitize_map_name, write_map_config
-from .material_catalog import MaterialCatalog, MaterialCatalogError
-from .minimap_overview import (
-    export_minimap_image,
-    overview_root_for_vmf,
-    write_map_res_file,
-    write_overview_assets,
-)
+from .map_config import sanitize_map_name
+from .minimap_overview import overview_root_for_vmf, write_overview_assets
+from .alpine_env_pack import resolve_alpine_compile_context
 from .mprefab_bundle import (
     collect_referenced_mprefab_bundle_paths,
     collect_vmf_mprefab_bundle_paths,
     resolve_isolated_mprefab_compile_context,
+)
+from .mprefab_scale_bake import (
+    MprefabScaleBakeError,
+    ResolvedScaledMprefabBatch,
+    resolve_scaled_mprefab_variants_for_procedural,
+    resolve_scaled_mprefab_variants_for_vmf,
+)
+from .stock_prop_scale_bake import (
+    ResolvedScaledStockPropBatch,
+    StockPropScaleBakeError,
+    filter_stock_prop_pak_files_for_vmf,
+    resolve_scaled_stock_props_for_procedural,
+    resolve_scaled_stock_props_for_vmf,
+)
+from .procedural_export_ops import (
+    default_starter_export_path as _default_starter_export_path,
+    export_minimap as _export_minimap,
+    export_starter_vmf as _export_starter_vmf,
+    export_terrain_vmf as _export_terrain_vmf,
+    install_exported_vmf_assets as _install_exported_vmf_assets,
+    resolve_material_catalog as _resolve_material_catalog,
 )
 from .qa_scenarios import QAScenarioDefinition, list_qa_scenarios, load_qa_scenario
 from .skybox_assets import (
@@ -109,9 +115,7 @@ from .skybox_assets import (
 )
 from .smoke import add_smoke_enclosure
 from .terrain_materials import install_custom_terrain_materials
-from .vis_optimization import VisOptimizationSummary
 from .vmf.document import VMFDocument
-from .vmf.writer import VMFWriter
 from .vmf_scene_io_service import (
     VmfSceneExportRequest,
     VmfSceneIoService,
@@ -177,33 +181,18 @@ class ExportAndCompileService:
         previous_starter_vmf_path: Path | None = None,
         auto_detect_game_dir: bool = False,
     ) -> tuple[Path, Path | None]:
-        export_dir: Path | None = None
-        detected_game_dir: Path | None = None
-        if is_empires_game_dir(game_dir):
-            export_dir = Path(game_dir)  # type: ignore[arg-type]
-        elif auto_detect_game_dir:
-            detected = find_empires_game_dir()
-            if detected is not None:
-                detected_game_dir = detected
-                export_dir = detected
-        if export_dir is None and previous_starter_vmf_path is not None:
-            export_dir = Path(previous_starter_vmf_path).parent
-        raw_name = (state.map_name or "untitled").strip()
-        stem = Path(raw_name).name.removesuffix(".vmf") or "untitled"
-        filename = f"{stem}.vmf"
-        suggested = (export_dir / filename) if export_dir is not None else Path(filename)
-        return suggested, detected_game_dir
+        return _default_starter_export_path(
+            state,
+            game_dir=game_dir,
+            previous_starter_vmf_path=previous_starter_vmf_path,
+            auto_detect_game_dir=auto_detect_game_dir,
+        )
 
     # ------------------------------------------------------------------ Asset Staging & Exports
 
     @staticmethod
     def _resolve_catalog(catalog: object | None, game_dir: Path | None) -> object | None:
-        if catalog is not None or not is_empires_game_dir(game_dir):
-            return catalog
-        try:
-            return MaterialCatalog(Path(game_dir))  # type: ignore[arg-type]
-        except (MaterialCatalogError, OSError):
-            return None
+        return _resolve_material_catalog(catalog, game_dir)
 
     def install_exported_vmf_assets(
         self,
@@ -213,160 +202,18 @@ class ExportAndCompileService:
         game_dir: str | Path | None = None,
         include_detail_vbsp: bool = False,
     ) -> InstalledVmfAssetsResult:
-        target_vmf = Path(vmf_path)
-        resolved_game_dir = Path(game_dir) if game_dir is not None else None
-        overview_root = overview_root_for_vmf(target_vmf, resolved_game_dir)
-        vmf_text = VMFWriter().to_text(document)
-        source_game_dir = resolved_game_dir if is_empires_game_dir(resolved_game_dir) else None
-        installed = install_custom_terrain_materials(
-            overview_root, vmf_text, source_game_dir=source_game_dir
-        )
-        detail_path: Path | None = None
-        if include_detail_vbsp:
-            if (overview_root / "detail.vbsp").is_file():
-                detail_path = install_detail_vbsp(overview_root, vmf_text=vmf_text)
-            elif source_game_dir is not None and (source_game_dir / "detail.vbsp").is_file():
-                detail_file = install_detail_vbsp(source_game_dir, vmf_text=vmf_text)
-                detail_path = detail_file
-                if detail_file is not None and overview_root.resolve() != source_game_dir.resolve():
-                    target_detail = overview_root / detail_file.name
-                    target_detail.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(detail_file, target_detail)
-                    detail_path = target_detail
-        return InstalledVmfAssetsResult(
-            overview_root=overview_root,
-            installed_materials=installed,
-            detail_vbsp_path=detail_path,
+        return _install_exported_vmf_assets(
+            vmf_path, document, game_dir=game_dir, include_detail_vbsp=include_detail_vbsp
         )
 
     def export_terrain_vmf(self, request: TerrainVmfExportRequest) -> TerrainVmfExportResult:
-        starter_profile = gui_starter_profile(request.state)
-        catalog = self._resolve_catalog(request.catalog, request.game_dir)
-        document = build_styled_terrain_vmf_document(
-            request.state, request.terrain, starter_profile, catalog=catalog
-        )
-        write_vmf_file(document, request.output_path, overwrite=request.overwrite)
-        assets = self.install_exported_vmf_assets(
-            request.output_path, document, game_dir=request.game_dir, include_detail_vbsp=False
-        )
-        vis_summary = summarize_terrain_vis_blockers(request.state, request.terrain)
-        return TerrainVmfExportResult(
-            output_path=request.output_path,
-            document=document,
-            overview_root=assets.overview_root,
-            installed_materials=assets.installed_materials,
-            vis_summary=vis_summary,
-            vis_status_text=vis_summary.status_text,
-            status_message=f"Terrain VMF exported to {request.output_path} ({vis_summary.status_text}).",
-        )
+        return _export_terrain_vmf(request, write_vmf_file_fn=write_vmf_file)
 
     def export_starter_vmf(self, request: StarterVmfExportRequest) -> StarterVmfExportResult:
-        profile_spec = get_compile_profile_spec(request.compile_profile)
-        starter_profile = replace(
-            gui_starter_profile(request.state),
-            enable_vis_optimization=bool(profile_spec.enable_vis_optimization),
-        )
-        build_res = build_empires_starter_document(
-            request.state,
-            request.terrain,
-            starter_profile,
-            catalog=self._resolve_catalog(request.catalog, request.game_dir),
-        )
-        document = build_res.require_document()
-        write_vmf_file(document, request.output_path, overwrite=request.overwrite)
-        self.install_exported_vmf_assets(
-            request.output_path, document, game_dir=request.game_dir, include_detail_vbsp=True
-        )
-        clean_map_name = sanitize_map_name(request.output_path.stem)
-        overview_root = overview_root_for_vmf(request.output_path, request.game_dir)
-        if build_res.cubemap_fallback is not None:
-            stage_fallback_cubemaps(overview_root, build_res.cubemap_fallback)
-        deployed_cfg = write_map_config(
-            clean_map_name,
-            request.state.map_config_text,
-            overview_root,
-            remove_if_blank=False,
-            overwrite=True,
-        )
-        deployed_skybox: tuple[Path, ...] = ()
-        if request.state.skybox is not None:
-            deployed_skybox = copy_skybox_files(
-                ensure_skybox_files(request.state.skybox),
-                overview_root / SKYBOX_GAME_SUBDIR,
-            )
-        eff_appearance = None if is_empires_game_dir(request.game_dir) else request.appearance_rgb
-        vtf_path, vmt_path, overview_txt = write_overview_assets(
-            request.state,
-            request.terrain.heightfield,
-            clean_map_name,
-            overview_root,
-            terrain=request.terrain,
-            appearance_rgb=eff_appearance,
-            texture_game_dir=request.game_dir,
-            profile=starter_profile,
-        )
-        res_path = write_map_res_file(clean_map_name, overview_root)
-        cubemap_count = build_res.cubemap_plan.count if build_res.cubemap_plan is not None else 0
-        cubemap_status = (
-            f"Cubemaps: {cubemap_count} env_cubemaps placed (offline HDR/LDR fallback staged)."
-            if cubemap_count > 0
-            else "Cubemaps: automatic placement disabled."
-        )
-        return StarterVmfExportResult(
-            output_path=request.output_path,
-            clean_map_name=clean_map_name,
-            overview_root=overview_root,
-            document=document,
-            build_result=build_res,
-            overview_vtf_path=vtf_path,
-            overview_vmt_path=vmt_path,
-            overview_txt_path=overview_txt,
-            res_file_path=res_path,
-            deployed_map_cfg_path=deployed_cfg,
-            deployed_skybox_files=deployed_skybox,
-            vis_status_text=build_res.vis_optimization_summary.status_text,
-            cubemap_count=cubemap_count,
-            cubemap_status_text=cubemap_status,
-            status_message=(
-                f"Empires starter candidate exported to {request.output_path}. "
-                "Not verified in a running Empires match."
-            ),
-        )
+        return _export_starter_vmf(request, write_vmf_file_fn=write_vmf_file)
 
     def export_minimap(self, request: MinimapExportRequest) -> MinimapExportResult:
-        target = request.output_path
-        if target.suffix.lower() not in (".png", ".tga"):
-            target = target.with_suffix(".png")
-        if request.rendered_rgb_override is None:
-            if request.terrain is None:
-                raise ValueError("No terrain generated.")
-            starter_profile = gui_starter_profile(request.state)
-            eff_appearance = None if is_empires_game_dir(request.game_dir) else request.appearance_rgb
-            size_px = (
-                int(request.size_px)
-                if request.size_px is not None
-                else max(1024, int(request.state.minimap_width_px), int(request.state.minimap_height_px))
-            )
-            written = export_minimap_image(
-                request.state,
-                request.terrain.heightfield,
-                target,
-                terrain=request.terrain,
-                appearance_rgb=eff_appearance,
-                texture_game_dir=request.game_dir,
-                profile=starter_profile,
-                size_px=size_px,
-                include_overlays=request.include_overlays,
-            )
-        else:
-            arr = np.ascontiguousarray(request.rendered_rgb_override, dtype=np.uint8)
-            if arr.ndim != 3 or arr.shape[2] != 3:
-                raise ValueError("rendered_rgb_override must have shape (H, W, 3)")
-            buf = io.BytesIO()
-            fmt = "TGA" if target.suffix.lower() == ".tga" else "PNG"
-            Image.fromarray(arr, mode="RGB").save(buf, format=fmt)
-            written = atomic_write_bytes(target, buf.getvalue())
-        return MinimapExportResult(output_path=written, status_message=f"Minimap exported to {written}")
+        return _export_minimap(request)
 
     def patch_vmf_skybox(self, request: VmfSkyboxPatchRequest) -> VmfSkyboxPatchServiceResult:
         return self._vmf_io.patch_vmf_skybox(request)
@@ -431,6 +278,7 @@ class ExportAndCompileService:
         game_path: Path,
         launcher: tuple[str, ...],
         working_directory: Path,
+        extra_foliage_models: Sequence[str] = (),
     ) -> tuple[LightingCompileRequest | None, CompileDiagnostic | None]:
         vvis, vrad = find_lighting_executables(compiler_path, game_path)
         if vvis is not None and vrad is not None:
@@ -443,6 +291,7 @@ class ExportAndCompileService:
                     game_path=game_path,
                     launcher=launcher,
                     working_directory=working_directory,
+                    extra_foliage_models=tuple(extra_foliage_models),
                 ),
                 None,
             )
@@ -538,16 +387,70 @@ class ExportAndCompileService:
         temp_base = request.staging_base_dir or (Path(tempfile.gettempdir()) / "mapire_compile")
         profile_spec = get_compile_profile_spec(request.compile_profile)
 
-        if vmf_path is None or not vmf_path.is_file() or source_document is None:
-            starter_profile = replace(
-                gui_starter_profile(request.state),
-                enable_vis_optimization=bool(profile_spec.enable_vis_optimization),
-            )
+        scaled_batch = ResolvedScaledMprefabBatch(model_path_overrides={}, extra_pak_files={}, results=())
+        if any(abs(float(m.scale) - 1.0) >= 1e-6 for m in request.state.mprefab_instances):
+            try:
+                scaled_batch = resolve_scaled_mprefab_variants_for_procedural(
+                    request.state.mprefab_definitions,
+                    request.state.mprefab_instances,
+                    game_dir=request.game_dir,
+                    compiler_executable=request.compiler_executable,
+                    configured_launcher=resolution.launcher,
+                    wine_executable=request.wine_executable,
+                    host_platform=request.host_platform,
+                )
+            except (CoreError, MprefabScaleBakeError, OSError, ValueError) as exc:
+                return CompilePreparationResult(
+                    False,
+                    launch_resolution=resolution,
+                    error_code="mprefab_scale_bake_failed",
+                    error_message=f"Scaled .mprefab bake failed: {exc}",
+                )
+
+        starter_profile_for_props = replace(
+            gui_starter_profile(request.state),
+            enable_vis_optimization=bool(profile_spec.enable_vis_optimization),
+        )
+        stock_batch = ResolvedScaledStockPropBatch(
+            model_path_overrides={}, extra_pak_files={}, foliage_model_paths=(), results=()
+        )
+        if any(abs(float(p.scale) - 1.0) >= 1e-6 for p in request.state.manual_props) or any(
+            ov.replacement is not None and abs(float(ov.replacement.scale) - 1.0) >= 1e-6
+            for ov in request.state.generated_prop_overrides
+        ):
+            try:
+                stock_batch = resolve_scaled_stock_props_for_procedural(
+                    request.state,
+                    request.terrain.heightfield,
+                    starter_profile_for_props,
+                    game_dir=request.game_dir,
+                    compiler_executable=request.compiler_executable,
+                    configured_launcher=resolution.launcher,
+                    wine_executable=request.wine_executable,
+                    host_platform=request.host_platform,
+                )
+            except (CoreError, StockPropScaleBakeError, OSError, ValueError) as exc:
+                return CompilePreparationResult(
+                    False,
+                    launch_resolution=resolution,
+                    error_code="stock_prop_scale_bake_failed",
+                    error_message=f"Scaled stock-prop bake failed: {exc}",
+                )
+
+        if (
+            vmf_path is None
+            or not vmf_path.is_file()
+            or source_document is None
+            or scaled_batch.model_path_overrides
+            or stock_batch.model_path_overrides
+        ):
             starter_res = build_empires_starter_document(
                 request.state,
                 request.terrain,
-                starter_profile,
+                starter_profile_for_props,
                 catalog=self._resolve_catalog(request.catalog, request.game_dir),
+                scaled_mprefab_models=scaled_batch.model_path_overrides or None,
+                scaled_prop_models=stock_batch.model_path_overrides or None,
             )
             if not starter_res.success or starter_res.document is None:
                 detail = "; ".join(f"{d.code}: {d.message}" for d in starter_res.diagnostics)
@@ -646,13 +549,16 @@ class ExportAndCompileService:
                 ),
             )
 
+        merged_extra_pak = {**scaled_batch.extra_pak_files, **stock_batch.extra_pak_files}
         base_roots = (overview_root,) if overview_root == wrapper_path.parent else (overview_root, wrapper_path.parent)
-        compile_game_dir, pak_roots, mprefab_bundles = resolve_isolated_mprefab_compile_context(
+        compile_game_dir, pak_roots, mprefab_bundles = resolve_alpine_compile_context(
+            request.state,
             request.game_dir,
             temp_base / clean_map_name,
             collect_referenced_mprefab_bundle_paths(request.state.mprefab_definitions, request.state.mprefab_instances),
             resolution.launcher,
             base_roots,
+            extra_game_files=merged_extra_pak or None,
         )
 
         try:
@@ -677,9 +583,17 @@ class ExportAndCompileService:
             game_path=compile_game_dir,
             launcher=resolution.launcher,
             working_directory=wrapper_path.parent,
+            extra_foliage_models=stock_batch.foliage_model_paths,
         )
         pak_request = (
-            PakRequest(vbsp_request.output_bsp_path, request.game_dir, search_roots=pak_roots, map_name=clean_map_name, mprefab_bundles=mprefab_bundles)
+            PakRequest(
+                vbsp_request.output_bsp_path,
+                request.game_dir,
+                search_roots=pak_roots,
+                map_name=clean_map_name,
+                mprefab_bundles=mprefab_bundles,
+                extra_pak_entries=tuple(sorted(merged_extra_pak.items())),
+            )
             if lighting_request is not None
             else None
         )
@@ -751,9 +665,34 @@ class ExportAndCompileService:
         from .vmf_scene.compile_staging import (
             discover_and_stage_vmf_custom_asset_dirs,
             extract_vmf_cubemap_fog_color,
+            collect_referenced_alpine_mprefab_bundle_paths,
+            stage_referenced_alpine_moon_assets,
             stage_vmf_compile_minimap,
         )
         try:
+            vmf_mp_instances = request.overlay.mprefab_instances()
+            vmf_scaled_batch = (
+                resolve_scaled_mprefab_variants_for_vmf(
+                    vmf_mp_instances,
+                    game_dir=request.game_dir,
+                    compiler_executable=request.compiler_executable,
+                    configured_launcher=resolution.launcher,
+                    wine_executable=request.wine_executable,
+                    host_platform=request.host_platform,
+                )
+                if any(abs(float(m.scale) - 1.0) >= 1e-6 for m in vmf_mp_instances)
+                else ResolvedScaledMprefabBatch(model_path_overrides={}, extra_pak_files={}, results=())
+            )
+            vmf_stock_batch = resolve_scaled_stock_props_for_vmf(
+                request.source_vmf_path,
+                request.overlay,
+                apply_cordon=use_cordon,
+                game_dir=request.game_dir,
+                compiler_executable=request.compiler_executable,
+                configured_launcher=resolution.launcher,
+                wine_executable=request.wine_executable,
+                host_platform=request.host_platform,
+            )
             vmf_export = self._vmf_io.export_scene(
                 VmfSceneExportRequest(
                     source_vmf_path=request.source_vmf_path,
@@ -761,26 +700,45 @@ class ExportAndCompileService:
                     procedural_objects=request.procedural_objects or (),
                     output_vmf_path=staged_vmf_path,
                     apply_cordon=use_cordon,
+                    scaled_mprefab_models=vmf_scaled_batch.model_path_overrides or None,
+                    scaled_stock_props=vmf_stock_batch.model_path_overrides or None,
                 )
             )
+            stock_pak_files = (
+                filter_stock_prop_pak_files_for_vmf(staged_vmf_path, vmf_stock_batch.extra_pak_files)
+                if use_cordon
+                else dict(vmf_stock_batch.extra_pak_files)
+            )
+            vmf_merged_extra_pak = {**vmf_scaled_batch.extra_pak_files, **stock_pak_files}
             install_custom_terrain_materials(staging_dir, source_game_dir=request.game_dir if is_empires_game_dir(request.game_dir) else None)
             stage_vmf_compile_minimap(staging_dir, clean_map_name, request.minimap_snapshot)
             cleanup_compile_artifacts(staged_vmf_path, strict_bsp=True)
             custom_asset_dirs = discover_and_stage_vmf_custom_asset_dirs(Path(request.source_vmf_path), request.game_dir, staging_dir)
+            alpine_staged = stage_referenced_alpine_moon_assets(staged_vmf_path, staging_dir)
+            vmf_search_dirs = (*custom_asset_dirs, staging_dir) if (alpine_staged and staging_dir not in custom_asset_dirs) else custom_asset_dirs
+            vmf_bundle_paths = tuple(
+                dict.fromkeys(
+                    (
+                        *collect_vmf_mprefab_bundle_paths(vmf_mp_instances),
+                        *collect_referenced_alpine_mprefab_bundle_paths(staged_vmf_path),
+                    )
+                )
+            )
             vmf_compile_game_dir, vmf_pak_roots, vmf_mp_bundles = resolve_isolated_mprefab_compile_context(
                 request.game_dir,
                 staging_dir,
-                collect_vmf_mprefab_bundle_paths(request.overlay.mprefab_instances()),
+                vmf_bundle_paths,
                 resolution.launcher,
                 (staging_dir,),
-                extra_search_dirs=custom_asset_dirs,
+                extra_search_dirs=vmf_search_dirs,
+                extra_game_files=vmf_merged_extra_pak or None,
             )
             vbsp_request = VBSPCompileRequest(
                 input_vmf_path=staged_vmf_path, compiler_executable=request.compiler_executable,
                 game_path=vmf_compile_game_dir, launcher=resolution.launcher,
                 working_directory=staging_dir, reject_leaks=bool(use_cordon),
             )
-        except (CoreError, OSError, ValueError, RuntimeError) as exc:
+        except (CoreError, MprefabScaleBakeError, StockPropScaleBakeError, OSError, ValueError, RuntimeError) as exc:
             return CompilePreparationResult(False, launch_resolution=resolution, error_code="compile_setup_failed", error_message=str(exc))
         profile_spec = get_compile_profile_spec(request.compile_profile)
         lighting_request, lighting_warning = self._build_lighting_stage(
@@ -790,10 +748,18 @@ class ExportAndCompileService:
             game_path=vmf_compile_game_dir,
             launcher=resolution.launcher,
             working_directory=staging_dir,
+            extra_foliage_models=vmf_stock_batch.foliage_model_paths,
         )
         pak_search_roots = tuple(dict.fromkeys((*vmf_pak_roots, *custom_asset_dirs)))
         pak_request = (
-            PakRequest(vbsp_request.output_bsp_path, request.game_dir, search_roots=pak_search_roots, map_name=clean_map_name, mprefab_bundles=vmf_mp_bundles)
+            PakRequest(
+                vbsp_request.output_bsp_path,
+                request.game_dir,
+                search_roots=pak_search_roots,
+                map_name=clean_map_name,
+                mprefab_bundles=vmf_mp_bundles,
+                extra_pak_entries=tuple(sorted(vmf_merged_extra_pak.items())),
+            )
             if lighting_request is not None
             else None
         )

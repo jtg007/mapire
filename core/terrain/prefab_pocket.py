@@ -4,7 +4,7 @@ Provides two tightly unified capabilities in pure Core + NumPy (zero Qt/Source/U
 
 1. :func:`carve_u_cliff_pocket_on_grid`: smooth C2 quintic flat-pad + U-shaped cliff pocket carving
    on a heightfield grid (zero displacement cracks/seams). Shared directly by both user-triggered
-   ``SculptKind.POCKET`` strokes for flattening a pad and carving a U-shaped cliff pocket.
+   ``SculptKind.POCKET`` strokes and the pre-carved casemate slots of ``Mountain Fortress``.
 2. :func:`build_prefab_pocket_strokes` & :func:`apply_prefab_pocket_stroke`: builds serializable,
    symmetry-aware ``SculptStroke(kind=SculptKind.POCKET, ...)`` entries applied via the existing
    atomic ``AddSculptStrokes`` / ``CompoundCommand`` Undo/Redo pipeline so ``Preview = Export``
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..layout import Point2D, SymmetryMode
-from ..mprefab import MprefabDefinition, MprefabInstance, mprefab_symmetric_yaw
+from ..mprefab import MprefabDefinition, MprefabInstance, mprefab_symmetric_yaw, scale_bounds_hu
 from ..terrain_settings import SculptFalloff, SculptKind, SculptStroke
 from .heightfield import HeightField
 
@@ -143,7 +143,7 @@ def carve_u_cliff_pocket_on_grid(
     w = (1.0 - _quintic_smoothstep(norm_dist)) * strength
 
     # When carving into a cliff behind the prefab, gently flare the front mouth open slightly wider so
-    # steep side cliffs never pinch in front of the prefab opening.
+    # steep side cliffs never pinch in front of the casemate firing arc.
     in_front_cone = (lx > hl * 0.35) & (ex_front < front_run)
     if bool(in_front_cone.any()):
         mouth_flare_hw = hw + 0.35 * np.clip(ex_front, 0.0, front_run)
@@ -249,7 +249,8 @@ def build_prefab_pocket_stroke(
 
     rad = math.radians(float(instance.yaw_degrees) % 360.0)
     c, s = math.cos(rad), math.sin(rad)
-    bmin, bmax = definition.bounds_min_hu, definition.bounds_max_hu
+    sc = float(getattr(instance, "scale", 1.0))
+    bmin, bmax = scale_bounds_hu(definition.bounds_min_hu, definition.bounds_max_hu, sc)
     lcx = 0.5 * (float(bmin[0]) + float(bmax[0]))
     lcy = 0.5 * (float(bmin[1]) + float(bmax[1]))
     cx = float(instance.x) + lcx * c - lcy * s
@@ -258,9 +259,9 @@ def build_prefab_pocket_stroke(
     step_x = float(field.world_width_hu) / max(int(field.grid_width) - 1, 1)
     step_y = float(field.world_height_hu) / max(int(field.grid_height) - 1, 1)
     grid_pad = max(step_x, step_y) * 0.75
-    margin = max(16.0, float(pad_margin_hu))
-    half_len = max(48.0, 0.5 * (float(bmax[0]) - float(bmin[0])) + max(margin, grid_pad))
-    half_wid = max(48.0, 0.5 * (float(bmax[1]) - float(bmin[1])) + max(margin, grid_pad))
+    margin = max(16.0, float(pad_margin_hu) * sc)
+    half_len = max(48.0 * min(1.0, sc), 0.5 * (float(bmax[0]) - float(bmin[0])) + max(margin, grid_pad))
+    half_wid = max(48.0 * min(1.0, sc), 0.5 * (float(bmax[1]) - float(bmin[1])) + max(margin, grid_pad))
 
     # Local +X = forward opening, local +Y = right side half-extent.
     center_pt = Point2D(round(cx, 3), round(cy, 3))
@@ -275,7 +276,7 @@ def build_prefab_pocket_stroke(
     eff_skirt = (
         float(skirt_hu)
         if skirt_hu is not None
-        else max(224.0, min(512.0, max(half_len, half_wid) * 1.05))
+        else max(128.0, min(1024.0, max(half_len, half_wid) * 1.05))
     )
     return SculptStroke(
         kind=SculptKind.POCKET,

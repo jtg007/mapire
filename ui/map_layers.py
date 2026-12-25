@@ -60,6 +60,7 @@ class MapOverlayFlags:
     skybox: bool = False
     wireframe: bool = False
     vis_blockers: bool = False
+    hide_clip_volumes: bool = False
 
 
 @dataclass(frozen=True)

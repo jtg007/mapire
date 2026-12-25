@@ -4,6 +4,16 @@ Major milestones in **Mapire**'s development, newest first.
 
 ---
 
+## v3.0.0-beta.1 — Native Rust + `wgpu` Source Engine &amp; Empires Studio
+
+- **Native Mapire 3 Studio (`omni/`):** Brand-new standalone Rust 2024 + `wgpu` + `egui` desktop editor (`mapire` + `mapire-cli`) for Windows and Linux — zero Python runtime required, deterministic `f64`/`libm` geometry, crash-resilient `.mapire` projects, and non-destructive `.vmf` roundtrip.
+- **Full Brushwork, Displacements &amp; Live Terrain Tools:** Hammer-style solid modeling (Block, Arch, Polygon, Extrude, Clip, Hollow, CSG, Face Edit, Entity I/O), 6-biome landscapes (**Highlands**, **Alpine / Mountain Fortress**, **Canyon**, **Coast**, **Islands**, **Mesa**) with "Whole map" &amp; border-closed ridges, live 1-stroke **River** carving with even 60° valley banks and automatic flat-floor conversion, seamless track-bench **Roads**, and automatic VIS-blocker trimming when digging into hills.
+- **3D Skyboxes, Water &amp; In-Editor Playtest:** 6-biome 3D skybox outer rings with verified undivided `sky_camera` fog, 360° HDR/LDR panorama importer, Direct3D9 7-face water cubemaps, real-time `wgpu` shadow/WVT preview, and built-in Walk/Drive Playtest (`F5` / `Shift+F5`).
+- **Empires 2.39 Authoring, Asset Pipeline &amp; Compiling:** Build-grid heatmaps, 13 Empires &amp; Bot zones, 1024px minimap editor, symmetry/economy/tactical audits, 3D voxel leak radar, Propper++ brush baking, True-Scale `.mdl`/`.phy` rebaking, Blender `.mprefab`/`.glb` StudioMDL import, BSP decompiler &amp; 1-click rescue, FastDL `.bsp.bz2` packaging, and hardened native Windows/Linux `vbsp`/`vvis`/`vrad` (`++`) compilation.
+- **Lean 8-Tool MCP Server &amp; Migration:** Compact stdio/IPC MCP server (`mapire-cli mcp`) with live viewport ghost previews, 4-panel visual QA contact sheets, 3D-Chalk (`M`), and Mapire 2 `.tgv2.json` migration (`python -m tools.export_omni_map`).
+
+---
+
 ## v2.3.0 — Complete Non-Destructive VMF Editor (VMF 0–6), Map Zones Symmetry &amp; Stability Fixes
 
 ### Full Non-Destructive VMF Editor (`VMF 0`–`VMF 6`)

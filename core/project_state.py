@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from .brush_entities import BrushEntityRecord
+from .convex_brush import ConvexBrush
 from .layout import (
     AllowedSpawnModels,
     Base,
@@ -28,6 +30,7 @@ from .terrain_settings import TerrainAnalysisSettings, TerrainSettings
 from .texture_settings import TextureSettings
 
 if TYPE_CHECKING:
+    from .scene.overlay_types import AddedEntity
     from .terrain.results import TerrainResult
 
 
@@ -98,9 +101,14 @@ class ProjectState:
     map_zones: tuple[MapZone, ...] = field(default_factory=tuple)
     # Serializable, symmetry-capable architectural prefabs (bridges, bunkers, retaining walls; outside generation_inputs).
     structures: tuple[StructurePrefab, ...] = field(default_factory=tuple)
-    # Imported Blender .mprefab bundle definitions & placed instances (outside generation_inputs).
+    # Imported Blender/mapire-asset-forge .mprefab bundle definitions & placed instances (outside generation_inputs).
     mprefab_definitions: tuple[MprefabDefinition, ...] = field(default_factory=tuple)
     mprefab_instances: tuple[MprefabInstance, ...] = field(default_factory=tuple)
+    # Mathematically watertight 3D convex brushes & multi-solid FGD brush entities (outside generation_inputs).
+    convex_brushes: tuple[ConvexBrush, ...] = field(default_factory=tuple)
+    brush_entities: tuple[BrushEntityRecord, ...] = field(default_factory=tuple)
+    # Canonical Source point entities (path_track, move_rope, keyframe_rope, info_overlay, prop_dynamic_override; outside generation_inputs).
+    added_entities: tuple["AddedEntity", ...] = field(default_factory=tuple)
     # What each team starts a match with (``emp_info_params``: reinforcements and resources); equal for both teams.
     starting_tickets: int = 400
     starting_resources: int = 1000
@@ -156,6 +164,17 @@ class ProjectState:
             object.__setattr__(self, "mprefab_definitions", tuple(self.mprefab_definitions))
         if isinstance(self.mprefab_instances, (list, tuple)):
             object.__setattr__(self, "mprefab_instances", tuple(self.mprefab_instances))
+        if isinstance(self.convex_brushes, (list, tuple)):
+            object.__setattr__(self, "convex_brushes", tuple(self.convex_brushes))
+        if isinstance(self.brush_entities, (list, tuple)):
+            object.__setattr__(self, "brush_entities", tuple(self.brush_entities))
+        if isinstance(self.added_entities, (list, tuple)):
+            norm_added = (
+                tuple(sorted(self.added_entities, key=lambda e: e.entity_id))
+                if len(self.added_entities) > 1
+                else tuple(self.added_entities)
+            )
+            object.__setattr__(self, "added_entities", norm_added)
 
     @property
     def terrain(self) -> "TerrainResult | None":

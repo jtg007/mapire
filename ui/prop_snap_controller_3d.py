@@ -40,12 +40,14 @@ from core import (
     SnapMode,
     build_snap_line_poses,
     resolve_smart_prop_snap,
+    scale_bounds_hu,
 )
 
 from .ghost_gizmo_3d import GhostInstance3D, _append_beam_segment, build_obb_wireframe_mesh
 from .mesh_3d import ColoredMesh, build_brush_ring_mesh
 from .mprefab_service import MPREFAB_GL_SCOPE, mprefab_placement_poses, resolve_mprefab_ground_z
 from .mprefab_viewport_bridge import _poses_to_ghosts_and_mesh, build_mprefab_selection_overlay_3d
+from .stock_prop_scale_worker import prewarm_widget_stock_prop_scales
 from .tools import EditorTool, Selection, SelectionKind
 from .viewport_header_style import StudioDropdownButton
 
@@ -442,12 +444,14 @@ class PropSnapController3D:
             defn = next((d for d in state.mprefab_definitions if inst is not None and d.asset_id == inst.asset_id), None)
             if inst is None or defn is None:
                 return True, None
+            inst_scale = float(getattr(inst, "scale", 1.0))
+            bmin_s, bmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, inst_scale)
             sol = self.resolve_for_bounds(
                 viewport,
                 field,
                 viewport._drag_current_world,
-                bounds_min_hu=defn.bounds_min_hu,
-                bounds_max_hu=defn.bounds_max_hu,
+                bounds_min_hu=bmin_s,
+                bounds_max_hu=bmax_s,
                 manual_yaw_degrees=inst.yaw_degrees,
                 manual_z_offset_hu=inst.z_offset_hu,
                 exclude_ids=(f"mprefab:{inst.instance_id}",),
@@ -463,6 +467,7 @@ class PropSnapController3D:
                 viewport.symmetry_mode,
                 counterpart_asset_id=inst.counterpart_asset_id,
                 skin=inst.skin,
+                scale=inst_scale,
             )
             ghosts, mesh = _poses_to_ghosts_and_mesh(
                 poses, field, has_cached_fn=has_cached, z_scale=viewport.canvas.z_scale, water_level_hu=water_z
@@ -476,12 +481,14 @@ class PropSnapController3D:
             hover = viewport._hover_world
             if defn is None or hover is None:
                 return True, None
+            place_scale = float(getattr(bridge.placement, "scale", 1.0))
+            pbmin_s, pbmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, place_scale)
             sol = self.resolve_for_bounds(
                 viewport,
                 field,
                 hover,
-                bounds_min_hu=defn.bounds_min_hu,
-                bounds_max_hu=defn.bounds_max_hu,
+                bounds_min_hu=pbmin_s,
+                bounds_max_hu=pbmax_s,
                 manual_yaw_degrees=bridge.placement.yaw_degrees,
                 manual_z_offset_hu=bridge.placement.z_offset_hu,
             )
@@ -492,8 +499,8 @@ class PropSnapController3D:
                     Point2D(sol.x, sol.y),
                     start_world_z=start_wz,
                     terrain_z_fn=self._terrain_z_fn(field),
-                    bounds_min_hu=defn.bounds_min_hu,
-                    bounds_max_hu=defn.bounds_max_hu,
+                    bounds_min_hu=pbmin_s,
+                    bounds_max_hu=pbmax_s,
                     base_yaw_degrees=start_yaw,
                     ctrl_bypass=sol.ctrl_bypassed,
                 )
@@ -501,7 +508,15 @@ class PropSnapController3D:
                 for lp in line_poses:
                     all_poses.extend(
                         mprefab_placement_poses(
-                            state, field, defn.asset_id, lp.x, lp.y, lp.yaw_degrees, lp.z_offset_hu, viewport.symmetry_mode
+                            state,
+                            field,
+                            defn.asset_id,
+                            lp.x,
+                            lp.y,
+                            lp.yaw_degrees,
+                            lp.z_offset_hu,
+                            viewport.symmetry_mode,
+                            scale=place_scale,
                         )
                     )
                 ghosts, mesh = _poses_to_ghosts_and_mesh(
@@ -512,7 +527,15 @@ class PropSnapController3D:
                 return True, mesh
 
             poses = mprefab_placement_poses(
-                state, field, defn.asset_id, sol.x, sol.y, sol.yaw_degrees, sol.z_offset_hu, viewport.symmetry_mode
+                state,
+                field,
+                defn.asset_id,
+                sol.x,
+                sol.y,
+                sol.yaw_degrees,
+                sol.z_offset_hu,
+                viewport.symmetry_mode,
+                scale=place_scale,
             )
             ghosts, mesh = _poses_to_ghosts_and_mesh(
                 poses, field, has_cached_fn=has_cached, z_scale=viewport.canvas.z_scale, water_level_hu=water_z
@@ -539,12 +562,14 @@ class PropSnapController3D:
             return False
         field = viewport._terrain.heightfield if viewport._terrain is not None else None
         bypass = is_ctrl_freehand_active(modifiers)
+        place_scale = float(getattr(bridge.placement, "scale", 1.0))
+        pbmin_s, pbmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, place_scale)
         sol = self.resolve_for_bounds(
             viewport,
             field,
             raw_xy,
-            bounds_min_hu=defn.bounds_min_hu,
-            bounds_max_hu=defn.bounds_max_hu,
+            bounds_min_hu=pbmin_s,
+            bounds_max_hu=pbmax_s,
             manual_yaw_degrees=bridge.placement.yaw_degrees,
             manual_z_offset_hu=bridge.placement.z_offset_hu,
             ctrl_bypass=bypass,
@@ -563,8 +588,8 @@ class PropSnapController3D:
                 Point2D(sol.x, sol.y),
                 start_world_z=start_wz,
                 terrain_z_fn=self._terrain_z_fn(field),
-                bounds_min_hu=defn.bounds_min_hu,
-                bounds_max_hu=defn.bounds_max_hu,
+                bounds_min_hu=pbmin_s,
+                bounds_max_hu=pbmax_s,
                 base_yaw_degrees=start_yaw,
                 ctrl_bypass=bypass,
             )
@@ -572,6 +597,7 @@ class PropSnapController3D:
                 lambda: viewport.controller.add_mprefab_instances_batch(
                     defn.asset_id,
                     tuple((p.x, p.y, p.yaw_degrees, p.z_offset_hu) for p in poses),
+                    scale=place_scale,
                     symmetry_mode=viewport.symmetry_mode,
                 )
             )
@@ -590,6 +616,7 @@ class PropSnapController3D:
                 sol.y,
                 yaw_degrees=sol.yaw_degrees,
                 z_offset_hu=sol.z_offset_hu,
+                scale=place_scale,
                 symmetry_mode=viewport.symmetry_mode,
             )
         )
@@ -613,10 +640,12 @@ class PropSnapController3D:
         model_path: str | None,
         manual_yaw: float,
         manual_z: float,
+        scale: float = 1.0,
         exclude_prop_id: str | None = None,
         ctrl_bypass: bool | None = None,
     ) -> PropSnapSolution:
         bmin, bmax = _manual_prop_bounds_3d(viewport.canvas, kind_id, model_path)
+        bmin, bmax = scale_bounds_hu(bmin, bmax, float(scale))
         return self.resolve_for_bounds(
             viewport,
             field,
@@ -638,6 +667,7 @@ class PropSnapController3D:
         """Build smart-snapped/stacked 3D hover ghost + contact glow for standard ManualProp."""
 
         bar = viewport.tool_options_bar
+        prop_scale = float(getattr(bar, "prop_scale", 1.0))
         sol = self.resolve_manual_prop_3d(
             viewport,
             field,
@@ -646,6 +676,7 @@ class PropSnapController3D:
             model_path=bar.prop_model_path,
             manual_yaw=bar.prop_yaw_degrees,
             manual_z=bar.prop_z_offset_hu,
+            scale=prop_scale,
         )
         mesh = viewport._ghost_gizmo_3d._build_prop_ghosts_overlay(
             viewport,
@@ -657,6 +688,7 @@ class PropSnapController3D:
             z_offset_hu=sol.z_offset_hu,
             model_path=bar.prop_model_path,
             symmetry_mode=viewport.symmetry_mode,
+            scale=prop_scale,
             tint_rgb=(0.38, 0.90, 0.56),
             line_thickness_hu=7.0,
         )
@@ -675,6 +707,7 @@ class PropSnapController3D:
             prop = viewport.controller.prop(sel.object_id)
         except StopIteration:
             return None
+        prop_scale = float(getattr(prop, "scale", 1.0))
         sol = self.resolve_manual_prop_3d(
             viewport,
             field,
@@ -683,6 +716,7 @@ class PropSnapController3D:
             model_path=getattr(prop, "model_path", None),
             manual_yaw=prop.yaw_degrees,
             manual_z=prop.z_offset_hu,
+            scale=prop_scale,
             exclude_prop_id=prop.prop_id,
         )
         from core import SymmetryMode
@@ -697,6 +731,7 @@ class PropSnapController3D:
             z_offset_hu=sol.z_offset_hu,
             model_path=getattr(prop, "model_path", None),
             symmetry_mode=SymmetryMode.OFF,
+            scale=prop_scale,
             tint_rgb=(0.42, 0.92, 0.84),
             line_thickness_hu=7.5,
         )
@@ -707,6 +742,7 @@ class PropSnapController3D:
 
         bar = viewport.tool_options_bar
         field = viewport._terrain.heightfield if viewport._terrain is not None else None
+        prop_scale = float(getattr(bar, "prop_scale", 1.0))
         sol = self.resolve_manual_prop_3d(
             viewport,
             field,
@@ -715,6 +751,7 @@ class PropSnapController3D:
             model_path=bar.prop_model_path,
             manual_yaw=bar.prop_yaw_degrees,
             manual_z=bar.prop_z_offset_hu,
+            scale=prop_scale,
             ctrl_bypass=is_ctrl_freehand_active(modifiers),
         )
         prop = viewport._try_result(
@@ -726,10 +763,12 @@ class PropSnapController3D:
                 variant=bar.prop_variant,
                 z_offset_hu=sol.z_offset_hu,
                 model_path=bar.prop_model_path,
+                scale=prop_scale,
                 symmetry_mode=viewport.symmetry_mode,
             )
         )
         if prop is not None:
+            prewarm_widget_stock_prop_scales(viewport, viewport.controller.state, (prop.prop_id,))
             viewport.toggle_buttons["props"].setChecked(True)
             viewport._set_selection_3d(Selection.prop(prop.prop_id))
             note = f" [{sol.hud_badge}]" if sol.hud_badge else ""

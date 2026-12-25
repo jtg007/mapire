@@ -1,0 +1,60 @@
+[workspace]
+resolver = "3"
+members = [
+    "xtask",
+    "crates/app",
+    "crates/map",
+    "crates/commands",
+    "crates/source",
+    "crates/session",
+    "crates/mcp",
+    "crates/view",
+    "crates/checks",
+    "crates/logic",
+    "crates/terrain",
+]
+
+[workspace.package]
+version = "3.0.0-beta.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+
+# `--cfg ci` is for GitHub Actions: it skips the tests that need an installed Empires, and the time
+# limits that a shared, slow computer cannot keep. `cargo xtask check` always runs everything.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ci)'] }
+
+[workspace.dependencies]
+blake3 = { version = "1", features = ["pure"] }
+egui = { version = "0.38", features = ["default_fonts", "serde"] }
+egui-wgpu = { version = "0.38", default-features = false, features = ["winit"] }
+egui-winit = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+egui_kittest = { version = "0.38", features = ["wgpu"] }
+egui_tiles = "0.19"
+glam = { version = "0.34", default-features = false, features = ["all-types", "libm", "serde"] }
+interprocess = "2.4"
+proptest = { version = "1", default-features = false, features = ["std"] }
+rfd = "0.18"
+rmcp = { version = "3.15", default-features = false, features = ["server", "transport-io"] }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "io-util", "macros", "sync", "time"] }
+toml = "0.8"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "gles", "vulkan", "wgsl"] }
+winit = "0.30"
+
+[profile.dev]
+panic = "unwind"
+debug = 0
+
+# Terrain shaping is pure number crunching; without optimization every test map takes seconds.
+[profile.dev.package.omni-terrain]
+opt-level = 2
+
+[profile.test]
+debug = 0
+
+[profile.release]
+panic = "unwind"

@@ -20,6 +20,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from ..block_zones import CLIP_MATERIAL_ALL, VmfBlockVolume
+from ..convex_brush import ConvexBrush
 from ..map_zones import DEFAULT_HURT_DAMAGE, MapZoneKind
 from .bvh_composite import CompositeBVH, displacement_z_deltas_changed
 from .interfaces import (
@@ -34,13 +35,17 @@ from .overlay import (
 from .overlay_history import OverlaySidecarMetadata
 from .procedural_zones import ZoneModelResolver
 from .vmf_backend_ops import (
-    build_add_overlay_route, build_block_volume_box,
-    build_move_object_overlay, build_place_faction_commander_overlay,
-    build_resource_node_overlay, build_set_object_kv_overlay,
-    compute_analysis_anchors, find_block_volume_ids_at, rebuild_surface_from_displacements,
+    VmfBackendWave3OpsMixin,
+    build_move_object_overlay, build_set_object_kv_overlay,
+    compute_analysis_anchors, rebuild_surface_from_displacements,
 )
 from .vmf_balance_audit import VmfMirrorAxis
 from .vmf_displacements import VmfDisplacementEngine
+from .vmf_effective_bounds import (
+    rebuild_surface_for_convex_brushes,
+    rebuild_surface_for_mprefabs,
+    sync_effective_surface_bounds,
+)
 from .vmf_materials import FaceMaterialOverride, apply_face_material_overrides_to_mesh
 from .vmf_overlay_domains import (
     OverlayChangeMask,
@@ -52,19 +57,36 @@ from .vmf_overlay_domains import (
 )
 from .vmf_prefabs import commander_ground_clearance_hu
 from .vmf_quick_hide import (
-    VmfQuickHideState, build_solid_side_lookup, filter_triangle_mesh_quick_hide,
-    quick_hide_apply_hide, quick_hide_apply_isolate, quick_hide_hidden_object_ids,
-    quick_hide_prune, quick_hide_remap_object_ids, quick_hide_unhide_all,
+    VmfQuickHideState, build_solid_side_lookup,
+    quick_hide_apply_hide, quick_hide_apply_isolate,
+    quick_hide_remap_object_ids, quick_hide_unhide_all,
+)
+from .vmf_visibility import (
+    compute_effective_hidden_side_ids,
+    compute_effective_isolated_side_ids,
+    compute_filtered_display_mesh,
+    compute_hidden_object_ids,
+    compute_valid_mesh_side_ids,
+    compute_vmf_inspection_volumes,
+    filter_visible_inspection_volumes,
+    prune_backend_quick_hide_state,
 )
 from .vmf_rebase import sync_entity_fingerprints_for_overlay
 from .vmf_routes import VmfOverlayRoute
+from .vmf_world_brush_thaw import (
+    BaseVmfSolidSnapshot,
+    compute_replaced_side_ids,
+    index_base_solids_lookup,
+    rebuild_surface_for_replaced_solids,
+    sync_replaced_solid_fingerprints,
+)
 from .vmf_surface_store import (
     LayeredObjectStore, MeshSurfaceQuery, VMF_WAVE1_CAPABILITIES, VMF_WAVE2_CAPABILITIES,
     VMF_WAVE3_CAPABILITIES, VMF_WAVE4_CAPABILITIES, VmfBaseSceneData, VmfLoadStats,
 )
 
 
-class VmfOverlaySceneBackend:
+class VmfOverlaySceneBackend(VmfBackendWave3OpsMixin):
     """``SceneBackend`` backed by a compiled read-only VMF base + non-destructive overlay layer."""
 
     def __init__(
@@ -80,8 +102,15 @@ class VmfOverlaySceneBackend:
         self._disp_engine = VmfDisplacementEngine(base.mesh, base.displacement_patches)
         self._applied_disp_deltas: tuple[dict[str, object], ...] = ()
         self._applied_face_mat_overrides: tuple[FaceMaterialOverride, ...] = ()
+        self._applied_convex_brushes: tuple[ConvexBrush, ...] = ()
+        self._applied_brush_entities: tuple[Any, ...] = ()
+        self._applied_mprefabs: tuple[Any, ...] = ()
+        self._applied_replaced_solid_ids: tuple[int, ...] = ()
+        self._replaced_side_ids: frozenset[int] = frozenset()
+        self._base_solids_by_id, self._side_to_base_solid_id, self._solid_id_to_side_ids = index_base_solids_lookup(base)
         self._live_disp_revision: int = 0
         self._material_revision: int = 0
+        self._convex_brush_revision: int = 0
         self._hidden_visgroup_ids: frozenset[int] = frozenset()
         self._isolated_visgroup_id: int | None = None
         self._visgroup_revision: int = 0
@@ -90,6 +119,8 @@ class VmfOverlaySceneBackend:
         self._quick_hide: VmfQuickHideState = VmfQuickHideState()
         self._valid_side_ids_cache: tuple[int, frozenset[int]] | None = None
         bvh = base.bvh if base.bvh is not None else CompositeBVH.from_mesh(base.mesh)
+        self._base_has_mesh: bool = bool(base.mesh is not None and int(base.mesh.triangle_count) > 0)
+        self._base_full_static_bvh = bvh.static_bvh if isinstance(bvh, CompositeBVH) else bvh
         self._surface = MeshSurfaceQuery(bvh, base.bounds, base.primary_heightfield, revision=1)
         self._objects = LayeredObjectStore(base.objects, base_revision=1, overlay_revision=0)
         self._base_by_hammer_id: dict[int, SceneObject] = {
@@ -123,10 +154,18 @@ class VmfOverlaySceneBackend:
     def displacement_engine(self) -> VmfDisplacementEngine: return self._disp_engine
 
     @property
+    def effective_bounds(self):
+        """Authoritative live playable ``SceneBounds`` (Single Source of Truth)."""
+        return self._surface.bounds
+
+    @property
     def displacement_revision(self) -> int: return self._live_disp_revision
 
     @property
     def material_revision(self) -> int: return self._material_revision
+
+    @property
+    def convex_brush_revision(self) -> int: return self._convex_brush_revision
 
     @property
     def hidden_visgroup_ids(self) -> frozenset[int]: return self._hidden_visgroup_ids
@@ -169,54 +208,45 @@ class VmfOverlaySceneBackend:
             return frozenset()
         return self._side_to_solid_sides.get(sid, frozenset((sid,)))
 
+    def replaced_side_ids(self) -> frozenset[int]: return self._replaced_side_ids
+
+    def base_solid_by_id(self, solid_id: int) -> BaseVmfSolidSnapshot | None:
+        return self._base_solids_by_id.get(int(solid_id))
+
+    def base_solid_for_side_id(self, side_id: int) -> BaseVmfSolidSnapshot | None:
+        sid = self._side_to_base_solid_id.get(int(side_id))
+        return self._base_solids_by_id.get(sid) if sid is not None else None
+
     def effective_hidden_side_ids(self) -> frozenset[int]:
-        vg_hidden = (
-            self._base.visgroups.hidden_side_ids(
-                hidden_ids=self._hidden_visgroup_ids, isolated_id=self._isolated_visgroup_id
-            )
-            if (self._base.visgroups is not None and self.visgroup_filter_active)
-            else frozenset()
+        return compute_effective_hidden_side_ids(
+            self._base.visgroups,
+            hidden_visgroup_ids=self._hidden_visgroup_ids,
+            isolated_visgroup_id=self._isolated_visgroup_id,
+            quick_hide=self._quick_hide,
+            replaced_side_ids=self._replaced_side_ids,
         )
-        return vg_hidden | self._quick_hide.hidden_side_ids
 
     def effective_isolated_side_ids(self) -> frozenset[int] | None:
-        vg_iso: frozenset[int] | None = None
-        if self._base.visgroups is not None and self._isolated_visgroup_id is not None:
-            exp_h, iso_a = self._base.visgroups.resolve_filter_sets(
-                hidden_ids=self._hidden_visgroup_ids, isolated_id=self._isolated_visgroup_id
-            )
-            eff_a = (iso_a - exp_h) if iso_a is not None else frozenset()
-            vg_iso = frozenset(
-                int(sid)
-                for sid, vgs in self._base.visgroups.side_visgroup_map().items()
-                if bool(vgs & eff_a)
-            )
-        qh_iso = self._quick_hide.isolated_side_ids if self._quick_hide.isolated_active else None
-        if vg_iso is None:
-            return qh_iso
-        if qh_iso is None:
-            return vg_iso
-        return vg_iso & qh_iso
+        return compute_effective_isolated_side_ids(
+            self._base.visgroups,
+            hidden_visgroup_ids=self._hidden_visgroup_ids,
+            isolated_visgroup_id=self._isolated_visgroup_id,
+            quick_hide=self._quick_hide,
+            replaced_side_ids=self._replaced_side_ids,
+        )
 
     def _compute_display_mesh(
         self, base_mesh: TriangleMeshData, face_mat_overrides: tuple[FaceMaterialOverride, ...]
     ) -> TriangleMeshData | None:
-        cur: TriangleMeshData | None = (
-            apply_face_material_overrides_to_mesh(base_mesh, face_mat_overrides) if face_mat_overrides else None
+        return compute_filtered_display_mesh(
+            base_mesh,
+            face_mat_overrides,
+            visgroups=self._base.visgroups,
+            hidden_visgroup_ids=self._hidden_visgroup_ids,
+            isolated_visgroup_id=self._isolated_visgroup_id,
+            quick_hide=self._quick_hide,
+            replaced_side_ids=self._replaced_side_ids,
         )
-        if self._base.visgroups is not None and self.visgroup_filter_active:
-            src = cur if cur is not None else base_mesh
-            filtered = self._base.visgroups.filter_triangle_mesh(
-                src, hidden_ids=self._hidden_visgroup_ids, isolated_id=self._isolated_visgroup_id,
-            )
-            if filtered is not None and filtered is not base_mesh:
-                cur = filtered
-        if self._quick_hide.is_active:
-            src = cur if cur is not None else base_mesh
-            filtered_qh = filter_triangle_mesh_quick_hide(src, self._quick_hide)
-            if filtered_qh is not base_mesh:
-                cur = filtered_qh
-        return cur
 
     def _sync_solid_visibility_mesh(self) -> None:
         if self._domain_tracker.record_solid_visibility(
@@ -248,20 +278,14 @@ class VmfOverlaySceneBackend:
         return self._apply_quick_hide_state(quick_hide_unhide_all())
 
     def _valid_mesh_side_ids(self) -> frozenset[int]:
-        bvh_id = id(self._surface.bvh)
-        if self._valid_side_ids_cache is not None and self._valid_side_ids_cache[0] == bvh_id:
-            return self._valid_side_ids_cache[1]
-        sids = self._surface.bvh.mesh.source_ids
-        valid = frozenset(int(x) for x in np.unique(sids[sids >= 0])) if sids.size > 0 else frozenset()
-        self._valid_side_ids_cache = (bvh_id, valid)
+        valid, self._valid_side_ids_cache = compute_valid_mesh_side_ids(
+            self._surface.bvh, self._valid_side_ids_cache
+        )
         return valid
 
     def _prune_quick_hide_state(self, state: VmfQuickHideState) -> VmfQuickHideState:
-        from .vmf_object_adapters import iter_all_vmf_selection_refs
-        valid_objs = frozenset(obj.object_id for obj in self._objects.active_objects())
         valid_sides = self._valid_mesh_side_ids() if (state.hidden_side_ids or state.isolated_side_ids) else None
-        valid_refs = frozenset(iter_all_vmf_selection_refs(self, include_entities=False)) if (state.hidden_refs or state.isolated_refs) else None
-        return quick_hide_prune(state, valid_object_ids=valid_objs, valid_side_ids=valid_sides, valid_refs=valid_refs)
+        return prune_backend_quick_hide_state(self, state, valid_sides=valid_sides)
 
     def prune_quick_hide(self) -> bool:
         """Remove Quick-Hide references to non-existent entity/non-entity/solid IDs."""
@@ -288,29 +312,21 @@ class VmfOverlaySceneBackend:
         return self.set_visgroup_filter(hidden_ids=(), isolated_id=None)
 
     def visgroup_hidden_object_ids(self) -> frozenset[str]:
-        active = self._objects.active_objects()
-        vg_hidden = (
-            self._base.visgroups.hidden_object_ids(
-                active, hidden_ids=self._hidden_visgroup_ids, isolated_id=self._isolated_visgroup_id,
-            )
-            if (self._base.visgroups is not None and self.visgroup_filter_active)
-            else frozenset()
+        return compute_hidden_object_ids(
+            self._objects.active_objects(),
+            visgroups=self._base.visgroups,
+            hidden_visgroup_ids=self._hidden_visgroup_ids,
+            isolated_visgroup_id=self._isolated_visgroup_id,
+            quick_hide=self._quick_hide,
         )
-        qh_hidden = quick_hide_hidden_object_ids(active, self._quick_hide) if self._quick_hide.is_active else frozenset()
-        if not vg_hidden:
-            return qh_hidden
-        if not qh_hidden:
-            return vg_hidden
-        return vg_hidden | qh_hidden
 
     def visible_inspection_volumes(self) -> tuple[InspectionVolume, ...]:
-        vols = self.inspection_volumes()
-        if self._base.visgroups is None or not self.visgroup_filter_active:
-            return vols
-        hidden_vids = self._base.visgroups.hidden_volume_ids(
-            vols, hidden_ids=self._hidden_visgroup_ids, isolated_id=self._isolated_visgroup_id,
+        return filter_visible_inspection_volumes(
+            self.inspection_volumes(),
+            visgroups=self._base.visgroups,
+            hidden_visgroup_ids=self._hidden_visgroup_ids,
+            isolated_visgroup_id=self._isolated_visgroup_id,
         )
-        return tuple(v for v in vols if v.volume_id not in hidden_vids) if hidden_vids else vols
 
     @property
     def base_data(self) -> VmfBaseSceneData:
@@ -381,20 +397,7 @@ class VmfOverlaySceneBackend:
         return compute_analysis_anchors(self._objects.active_objects(), self._base.anchors)
 
     def inspection_volumes(self) -> tuple[InspectionVolume, ...]:
-        overlay_vols = tuple(
-            InspectionVolume(
-                volume_id=vol.volume_id,
-                category=vol.category,
-                classname="worldspawn",
-                bounds_min=vol.bounds_min,
-                bounds_max=vol.bounds_max,
-                label=vol.label,
-            )
-            for vol in self.overlay.block_volumes()
-        )
-        if not overlay_vols:
-            return self._base.inspection_volumes
-        return self._base.inspection_volumes + overlay_vols
+        return compute_vmf_inspection_volumes(self._base.inspection_volumes, self.overlay)
 
     def load_warnings(self) -> tuple[SceneWarning, ...]:
         return self._base.warnings + self._reconciliation.warnings
@@ -413,7 +416,7 @@ class VmfOverlaySceneBackend:
     ) -> None:
         mesh = self._disp_engine.current_mesh()
         self._surface = rebuild_surface_from_displacements(
-            self._surface, mesh=mesh, base_bounds=self._base.bounds,
+            self._surface, mesh=mesh, base_bounds=self._surface.bounds,
             display_mesh=self._compute_display_mesh(mesh, face_mat_overrides),
             changed_xy_aabb=changed_xy_aabb, z_changed=z_changed,
         )
@@ -423,6 +426,8 @@ class VmfOverlaySceneBackend:
 
     def _compile_overlay(self, doc: VmfOverlayDocument) -> None:
         self._domain_tracker.record_overlay(doc, self._base_by_hammer_id)
+        geom_changed = False
+        brush_hf_refreshed = False
 
         disp_changed = doc.displacement_deltas != self._applied_disp_deltas
         mat_changed = doc.face_material_overrides != self._applied_face_mat_overrides
@@ -432,6 +437,7 @@ class VmfOverlaySceneBackend:
             self._applied_disp_deltas = doc.displacement_deltas
             self._applied_face_mat_overrides = doc.face_material_overrides
             self._rebuild_surface_from_displacements(doc.face_material_overrides, z_changed=z_changed)
+            geom_changed = True
             if mat_changed:
                 self._material_revision += 1
         elif mat_changed:
@@ -441,10 +447,36 @@ class VmfOverlaySceneBackend:
             )
             self._material_revision += 1
 
+        if doc.replaced_world_solid_ids != self._applied_replaced_solid_ids:
+            self._applied_replaced_solid_ids = doc.replaced_world_solid_ids
+            self._replaced_side_ids = compute_replaced_side_ids(doc.replaced_world_solid_ids, self._solid_id_to_side_ids)
+            self._surface = rebuild_surface_for_replaced_solids(
+                self._surface, base_full_static_bvh=self._base_full_static_bvh, replaced_side_ids=self._replaced_side_ids,
+                base_bounds=self._surface.bounds,
+                display_mesh=self._compute_display_mesh(self._surface.bvh.mesh, doc.face_material_overrides),
+            )
+            self._visgroup_revision += 1
+            self._zone_cache.clear()
+            self._sync_solid_visibility_mesh()
+            geom_changed = True
+
+        if doc.convex_brushes != self._applied_convex_brushes or doc.brush_entities != self._applied_brush_entities:
+            self._applied_convex_brushes, self._applied_brush_entities = doc.convex_brushes, doc.brush_entities
+            self._surface, brush_hf_refreshed = rebuild_surface_for_convex_brushes(self._surface, self._base, doc, base_has_mesh=self._base_has_mesh)
+            self._zone_cache.clear()
+            self._convex_brush_revision += 1
+            geom_changed = True
+        cur_mps = doc.mprefab_instances()
+        if cur_mps != self._applied_mprefabs:
+            self._applied_mprefabs = cur_mps
+            self._surface = rebuild_surface_for_mprefabs(self._surface, doc)
+            geom_changed = True
+
         self._reconciliation = reconcile_overlay_with_base(
             doc,
             base_sha256=self._base.source_vmf_sha256,
             base_hammer_ids=self._base_hammer_ids,
+            base_solid_ids=frozenset(self._base_solids_by_id.keys()) if self._base_solids_by_id else None,
         )
 
         overlay_objs, hidden_base_ids = compile_manual_overlay_objects(doc, self._base_by_hammer_id)
@@ -463,6 +495,12 @@ class VmfOverlaySceneBackend:
         if proc_all:
             overlay_objs.extend(proc_all)
         self._objects = self._objects.with_overlay(tuple(overlay_objs), hidden_frozen)
+        self._surface = sync_effective_surface_bounds(
+            self._surface, self._base, doc,
+            active_objects=self._objects.active_objects(),
+            geometry_changed=(geom_changed and not brush_hf_refreshed),
+            base_has_mesh=self._base_has_mesh,
+        )
         if self._quick_hide.is_active:
             self.prune_quick_hide()
 
@@ -486,6 +524,7 @@ class VmfOverlaySceneBackend:
         """Apply a new immutable overlay snapshot without rebuilding base geometry or base spatial index."""
         doc = replace(doc, camera_bookmarks=(), mirror_axis=None) if (doc.camera_bookmarks or doc.mirror_axis is not None) else doc
         doc = sync_entity_fingerprints_for_overlay(doc, self._base_by_hammer_id)
+        doc = sync_replaced_solid_fingerprints(doc, self._base_solids_by_id)
         if record_history:
             self._history.commit(doc, transaction_key=preview_key)
         else:
@@ -629,206 +668,6 @@ class VmfOverlaySceneBackend:
             return False
         self.apply_overlay(nxt, record_history=True)
         return True
-
-    # ------------------------------------------------------------------ Wave-3 Displacement & Gameplay Tools
-
-    def preview_displacement_brush(
-        self,
-        mode: str,
-        x: float,
-        y: float,
-        *,
-        radius_hu: float,
-        strength: float,
-        target_z: float | None = None,
-        falloff: str = "soft",
-    ) -> bool:
-        """Fast in-place displacement brush dab for 60 FPS live 3D sculpting (does not push undo)."""
-        if not self._disp_engine.has_displacements:
-            return False
-        changed = self._disp_engine.apply_brush(
-            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
-        )
-        if changed:
-            self._live_disp_revision += 1
-        return changed
-
-    def commit_displacement_preview(self, *, reground_objects: bool = True) -> bool:
-        """Commit live displacement edits (+ optional auto-reground) in one atomic Undo step."""
-        from .vmf_reground import commit_displacement_preview_with_reground
-
-        committed, _res = commit_displacement_preview_with_reground(self, reground_objects=reground_objects)
-        return committed
-
-    def cancel_displacement_preview(self) -> None:
-        """Discard uncommitted live displacement drag dabs and restore last committed deltas."""
-        self._disp_engine.load_overlay_deltas(self._applied_disp_deltas)
-        self._live_disp_revision += 1
-
-    def apply_displacement_stroke(
-        self,
-        mode: str,
-        points: tuple[tuple[float, float], ...],
-        *,
-        radius_hu: float,
-        strength: float,
-        target_z: float | None = None,
-        falloff: str = "soft",
-        reground_objects: bool = True,
-    ) -> bool:
-        """Apply a full displacement sculpt/alpha/ramp/cliff/roughen stroke as one atomic Undo step."""
-        if not self._disp_engine.has_displacements or not points:
-            return False
-        if not self._disp_engine.apply_stroke_points(
-            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
-        ):
-            return False
-        return self.commit_displacement_preview(reground_objects=reground_objects)
-
-    def clear_displacement_deltas(self) -> bool:
-        """Revert all non-destructive displacement sculpt/alpha deltas back to base VMF."""
-        if not self.overlay.displacement_deltas:
-            return False
-        self.apply_overlay(self.overlay.with_displacement_deltas(()), record_history=True)
-        return True
-
-    def apply_auto_slope_alpha(
-        self,
-        *,
-        slope_start_deg: float = 22.0,
-        slope_full_deg: float = 42.0,
-        min_z_hu: float | None = None,
-        max_z_hu: float | None = None,
-        invert: bool = False,
-    ) -> int:
-        """Compute displacement blend alpha from slope/altitude and commit as one atomic Undo step."""
-        if not self._disp_engine.has_displacements:
-            return 0
-        updated = self._disp_engine.apply_auto_slope_alpha(
-            slope_start_deg=slope_start_deg,
-            slope_full_deg=slope_full_deg,
-            min_z_hu=min_z_hu,
-            max_z_hu=max_z_hu,
-            invert=invert,
-        )
-        if updated > 0:
-            self.commit_displacement_preview()
-        return updated
-
-    def carve_cliff_pocket(self, spec: Any, *, record_history: bool = True) -> int:
-        """Carve a flat Z=0 pad + U-shaped cliff pocket into VMF displacements in 1 atomic Undo step."""
-        if not self._disp_engine.has_displacements:
-            return 0
-        updated = self._disp_engine.apply_cliff_pocket(spec)
-        if updated > 0:
-            deltas = self._disp_engine.to_overlay_deltas()
-            self.apply_overlay(self.overlay.with_displacement_deltas(deltas), record_history=record_history)
-        return updated
-
-    def add_overlay_route(
-        self,
-        points: tuple[tuple[float, float], ...],
-        *,
-        width_hu: float = 512.0,
-        add_decal: bool = True,
-        paint_blend_alpha: bool = True,
-        overlay_material: str = "",
-    ) -> VmfOverlayRoute:
-        """Record a non-destructive route polyline (optionally painting blend alpha) as one Undo step."""
-        new_doc, route = build_add_overlay_route(
-            self.overlay, self._disp_engine, points,
-            width_hu=width_hu, add_decal=add_decal,
-            paint_blend_alpha=paint_blend_alpha, overlay_material=overlay_material,
-        )
-        self.apply_overlay(new_doc, record_history=True)
-        return route
-
-    def place_faction_commander(self, faction: str, x: float, y: float, *, z: float | None = None) -> SceneObject:
-        """Move existing BE/NF commander or create one with safe Empires ground clearance."""
-        nxt, oid = build_place_faction_commander_overlay(
-            self.overlay, self._objects.active_objects(kind="commander"),
-            self._base_by_hammer_id, self._surface, faction, x, y, z=z,
-        )
-        self.apply_overlay(nxt, record_history=True)
-        obj = self._objects.get(oid)
-        assert obj is not None
-        return obj
-
-    def add_resource_node(
-        self, x: float, y: float, *, z: float | None = None, rate_per_second: float = 2.0,
-        prop_model: str = "models/props_wasteland/rockcliff01b.mdl",
-    ) -> tuple[SceneObject, SceneObject]:
-        """Add a linked ``emp_resource_point`` + ``emp_resource_point_prop`` pair as one Undo step."""
-        doc3, pt_id, prop_id = build_resource_node_overlay(
-            self.overlay, self._surface, x, y, z=z, rate_per_second=rate_per_second, prop_model=prop_model,
-        )
-        self.apply_overlay(doc3, record_history=True)
-        pt_obj = self._objects.get(pt_id)
-        prop_obj = self._objects.get(prop_id)
-        assert pt_obj is not None and prop_obj is not None
-        return pt_obj, prop_obj
-
-    def add_block_volume_box(
-        self,
-        x0: float,
-        y0: float,
-        x1: float,
-        y1: float,
-        *,
-        ref_z: float | None = None,
-        full_height: bool = False,
-        material: str = CLIP_MATERIAL_ALL,
-        height_hu: float | None = None,
-        label: str | None = None,
-        zone_kind: MapZoneKind | str | None = None,
-        team: str = "ALL",
-        damage: int = DEFAULT_HURT_DAMAGE,
-        nav_tags: str = "",
-        points_xy: Sequence[tuple[float, float]] = (),
-    ) -> VmfBlockVolume:
-        """Add one non-destructive zone volume (clip, Empires rule, or bot nav) in 1 Undo step."""
-        doc = self.overlay
-        vol = build_block_volume_box(
-            doc, self._surface, x0, y0, x1, y1,
-            ref_z=ref_z, full_height=full_height, material=material, height_hu=height_hu,
-            label=label, zone_kind=zone_kind, team=team, damage=damage, nav_tags=nav_tags, points_xy=points_xy,
-        )
-        self.apply_overlay(doc.with_block_volumes((vol,)), record_history=True)
-        return vol
-
-    def add_block_volume_polygon(
-        self, points_xy: Sequence[tuple[float, float]], *, ref_z: float | None = None, full_height: bool = False,
-        material: str = CLIP_MATERIAL_ALL, height_hu: float | None = None, label: str | None = None,
-        zone_kind: MapZoneKind | str | None = None, team: str = "ALL", damage: int = DEFAULT_HURT_DAMAGE, nav_tags: str = "",
-    ) -> VmfBlockVolume:
-        """Add one polygon-footprint non-destructive zone volume to the VMF overlay (1 Undo step)."""
-        if len(points_xy) < 3:
-            raise ValueError("Polygon zone requires at least 3 vertices")
-        xs, ys = [float(p[0]) for p in points_xy], [float(p[1]) for p in points_xy]
-        return self.add_block_volume_box(
-            min(xs), min(ys), max(xs), max(ys), ref_z=ref_z, full_height=full_height, material=material,
-            height_hu=height_hu, label=label, zone_kind=zone_kind, team=team, damage=damage, nav_tags=nav_tags, points_xy=points_xy,
-        )
-
-    def remove_block_volumes_at(
-        self, x: float, y: float, *, radius_hu: float = 0.0, z: float | None = None, max_z: float | None = None
-    ) -> int:
-        """Remove visible Mapire-created block volumes intersecting ``(x, y)`` (optionally filtered by ``z``/``max_z``)."""
-        hits = find_block_volume_ids_at(
-            self.overlay, x, y, radius_hu=radius_hu, z=z, max_z=max_z, quick_hide=self._quick_hide
-        )
-        if not hits:
-            return 0
-        self.apply_overlay(self.overlay.without_block_volumes(hits), record_history=True)
-        return len(hits)
-
-    def clear_block_volumes(self) -> int:
-        """Remove all Mapire-created block volumes in one Undo step."""
-        count = len(self.overlay.block_volumes())
-        if count == 0:
-            return 0
-        self.apply_overlay(self.overlay.without_all_block_volumes(), record_history=True)
-        return count
 
     def undo(self) -> bool:
         prev = self._history.undo()

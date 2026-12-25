@@ -65,6 +65,8 @@ def _run_smoke_check() -> int:
 
     if is_frozen_build() or is_native_env_required() or configured_backend_mode() == "native":
         require_native_backend()
+        for cap in ("textures", "vmf_scan", "geometry", "spatial"):
+            require_native_backend(capability=cap)
 
     release_info = load_release_info()
     state = new_project_state()

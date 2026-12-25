@@ -295,8 +295,13 @@ def generate_water_cubemap_vtf_bytes(r: int, g: int, b: int, size: int = 32) -> 
     """Encode a Source VTF v7.2 7-face DXT1 sky cubemap (exact binary match to ``cubemap_generic.vtf``)."""
 
     horizon = np.array([float(r), float(g), float(b)], dtype=np.float32)
-    zenith = np.clip(horizon * np.array([0.62, 0.78, 1.04], dtype=np.float32) + np.array([10.0, 18.0, 32.0], dtype=np.float32), 0.0, 255.0)
-    nadir = np.clip(horizon * np.array([0.24, 0.32, 0.36], dtype=np.float32), 8.0, 90.0)
+    luma = 0.2126 * float(r) + 0.7152 * float(g) + 0.0722 * float(b)
+    if luma < 75.0:
+        zenith = np.clip(horizon * np.array([0.36, 0.44, 0.58], dtype=np.float32), 4.0, 56.0)
+        nadir = np.clip(horizon * np.array([0.22, 0.28, 0.34], dtype=np.float32), 4.0, 36.0)
+    else:
+        zenith = np.clip(horizon * np.array([0.62, 0.78, 1.04], dtype=np.float32) + np.array([10.0, 18.0, 32.0], dtype=np.float32), 0.0, 255.0)
+        nadir = np.clip(horizon * np.array([0.24, 0.32, 0.36], dtype=np.float32), 8.0, 90.0)
     return _encode_cubemap_vtf_bytes(horizon, zenith, nadir, size=size)
 
 
@@ -333,18 +338,41 @@ def generate_fallback_cubemap_vtf_bytes(
     clamped_scale = min(1.0, max(0.1, scale))
 
     base_horizon = np.array([float(r), float(g), float(b)], dtype=np.float32)
-    horizon = np.clip(base_horizon * clamped_scale, 12.0, 224.0)
-    zenith = np.clip(
-        (base_horizon * np.array([0.60, 0.76, 1.02], dtype=np.float32) + np.array([8.0, 14.0, 26.0], dtype=np.float32))
-        * clamped_scale,
-        12.0,
-        228.0,
-    )
-    if ground_rgb is not None:
-        gr, gg, gb = ground_rgb
-        nadir = np.clip(np.array([float(gr), float(gg), float(gb)], dtype=np.float32) * clamped_scale, 10.0, 140.0)
+    luma = 0.2126 * float(r) + 0.7152 * float(g) + 0.0722 * float(b)
+    if luma < 75.0:
+        # Nocturnal moonlight indigo calibration (zenith darker than misty horizon, deep slate nadir).
+        horizon = np.clip(base_horizon * clamped_scale, 6.0, 96.0)
+        zenith = np.clip(
+            base_horizon * np.array([0.34, 0.42, 0.56], dtype=np.float32) * clamped_scale,
+            4.0,
+            48.0,
+        )
+        if ground_rgb is not None:
+            gr, gg, gb = ground_rgb
+            nadir = np.clip(
+                np.array([float(gr), float(gg), float(gb)], dtype=np.float32) * (clamped_scale * 0.55),
+                4.0,
+                44.0,
+            )
+        else:
+            nadir = np.clip(
+                base_horizon * np.array([0.24, 0.28, 0.34], dtype=np.float32) * clamped_scale,
+                4.0,
+                32.0,
+            )
     else:
-        nadir = np.clip(base_horizon * np.array([0.34, 0.35, 0.31], dtype=np.float32) * clamped_scale, 14.0, 108.0)
+        horizon = np.clip(base_horizon * clamped_scale, 12.0, 224.0)
+        zenith = np.clip(
+            (base_horizon * np.array([0.60, 0.76, 1.02], dtype=np.float32) + np.array([8.0, 14.0, 26.0], dtype=np.float32))
+            * clamped_scale,
+            12.0,
+            228.0,
+        )
+        if ground_rgb is not None:
+            gr, gg, gb = ground_rgb
+            nadir = np.clip(np.array([float(gr), float(gg), float(gb)], dtype=np.float32) * clamped_scale, 10.0, 140.0)
+        else:
+            nadir = np.clip(base_horizon * np.array([0.34, 0.35, 0.31], dtype=np.float32) * clamped_scale, 14.0, 108.0)
     return _encode_cubemap_vtf_bytes(horizon, zenith, nadir, size=size)
 
 

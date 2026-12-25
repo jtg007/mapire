@@ -3,7 +3,7 @@
 Displays imported and discovered ``.mprefab`` bundles with transparent ``256×256`` ``preview.png``
 tiles, Hammer-unit / Soldier (72 HU) / Tank (160 HU) scale comparisons, convex solid / VIS blocker /
 zone counts, optional ``BE ↔ NF`` symmetry counterpart binding, asynchronous ``.blend`` hot-reload
-via an external ``forge`` CLI, and one-click placement into the 2D & 3D viewports.
+via sibling ``mapire-asset-forge``, and one-click placement into the 2D & 3D viewports.
 
 Zero synchronous disk I/O on the Qt main thread and zero ``source.*`` or ``tools.*`` imports.
 """
@@ -36,7 +36,15 @@ from PySide6.QtWidgets import (
 
 from core import MprefabDefinition
 
-from .mprefab_service import MprefabBuildOutcome, MprefabCatalogItem, MprefabLibraryService
+from .glb_import_dialog import GlbImportDialog
+from .glb_import_worker import GlbImportRunner
+from .mprefab_service import (
+    DEFAULT_GLB_SCALE_PRESET,
+    GlbImportOutcome,
+    MprefabBuildOutcome,
+    MprefabCatalogItem,
+    MprefabLibraryService,
+)
 from .mprefab_worker import MprefabForgeBuildRunner, MprefabScanRunner
 
 PREVIEW_TILE_PX = 128
@@ -107,8 +115,10 @@ class BlenderPrefabsDialog(QDialog):
         *,
         service: MprefabLibraryService | None = None,
         project_dir_provider: Callable[[], Path | None] | None = None,
+        game_dir_provider: Callable[[], Path | None] | None = None,
         extra_scan_dirs: Sequence[Path] = (),
         subprocess_runner: Callable[..., Any] | None = None,
+        glb_compile_runner: Callable[..., Any] | None = None,
         auto_scan: bool = True,
         parent: QWidget | None = None,
     ) -> None:
@@ -116,6 +126,7 @@ class BlenderPrefabsDialog(QDialog):
         self._controller = controller
         self._service = service or MprefabLibraryService()
         self._project_dir_provider = project_dir_provider
+        self._game_dir_provider = game_dir_provider
         self._custom_scan_dirs: list[Path] = [Path(d) for d in extra_scan_dirs]
         self._items_by_id: dict[str, MprefabCatalogItem] = {}
         self._selected_asset_id: str | None = None
@@ -132,6 +143,14 @@ class BlenderPrefabsDialog(QDialog):
             subprocess_runner=subprocess_runner,
         )
         self._build_runner.build_completed.connect(self._on_build_completed)
+
+        self._glb_runner = GlbImportRunner(
+            self._service,
+            self,
+            compile_runner=glb_compile_runner,
+        )
+        self._glb_runner.status_changed.connect(self._on_glb_status_changed)
+        self._glb_runner.compile_completed.connect(self._on_glb_compile_completed)
 
         self.setWindowTitle("Blender Prefabs (.mprefab)")
         self.setMinimumSize(820, 520)
@@ -158,6 +177,14 @@ class BlenderPrefabsDialog(QDialog):
         self.import_button.setToolTip("Import a compiled .mprefab archive or unpacked prefab folder into this project.")
         self.import_button.clicked.connect(self._choose_import_file)
 
+        self.import_glb_button = QPushButton("Import .glb…", self)
+        self.import_glb_button.setObjectName("toolOptionPrimary")
+        self.import_glb_button.setFixedHeight(28)
+        self.import_glb_button.setToolTip(
+            "Import a glTF 2.0 .glb model directly (native PBR->DX9 conversion + 3-way collision validation)."
+        )
+        self.import_glb_button.clicked.connect(self._choose_import_glb)
+
         self.scan_folder_button = QPushButton("Scan Folder…", self)
         self.scan_folder_button.setObjectName("toolOptionAction")
         self.scan_folder_button.setFixedHeight(28)
@@ -182,6 +209,7 @@ class BlenderPrefabsDialog(QDialog):
         self.search_edit.textChanged.connect(self._rebuild_tile_list)
 
         for w in (
+            self.import_glb_button,
             self.import_button,
             self.scan_folder_button,
             self.compile_blend_button,
@@ -270,7 +298,7 @@ class BlenderPrefabsDialog(QDialog):
         self.hot_reload_button.setFixedHeight(28)
         self.hot_reload_button.setEnabled(False)
         self.hot_reload_button.setToolTip(
-            "Reload .mprefab from disk (or recompile from linked .blend if external forge CLI is available)."
+            "Reload .mprefab from disk, or recompile from linked .glb / .blend source."
         )
         self.hot_reload_button.clicked.connect(self._hot_reload_selected)
 
@@ -338,7 +366,7 @@ class BlenderPrefabsDialog(QDialog):
         status = self._service.forge_status()
         self.compile_blend_button.setEnabled(status.available and not self._build_runner.is_running)
         self.compile_blend_button.setToolTip(
-            "Compile a Blender .blend file via external prefab compiler CLI (forge build)."
+            "Compile a Blender .blend file via sibling mapire-asset-forge (forge build)."
             if status.available
             else status.message
         )
@@ -390,14 +418,50 @@ class BlenderPrefabsDialog(QDialog):
             imported_defs=self._imported_defs(),
         )
 
+    def import_glb_async(
+        self,
+        glb_path: str | Path,
+        *,
+        asset_id: str | None = None,
+        output_path: str | Path | None = None,
+        scale_preset: str | float = DEFAULT_GLB_SCALE_PRESET,
+        collision_mode: str = "auto",
+        surfaceprop: str = "concrete",
+        hot_reload: bool = False,
+    ) -> bool:
+        """Import or hot-reload a ``.glb`` directly into a canonical ``.mprefab`` off the main thread."""
+
+        if self._closed:
+            return False
+        if self._glb_runner.is_compiling:
+            self.status_label.setText("A .glb import is already running…")
+            return False
+        self.import_glb_button.setEnabled(False)
+        self.hot_reload_button.setEnabled(False)
+        gdir = self._game_dir_provider() if self._game_dir_provider is not None else None
+        return self._glb_runner.start_compile(
+            glb_path,
+            asset_id=asset_id,
+            output_path=output_path,
+            scale_preset=scale_preset,
+            collision_mode=collision_mode,
+            surfaceprop=surfaceprop,
+            game_dir=gdir,
+            imported_defs=self._imported_defs(),
+            auto_place=False,
+            hot_reload=hot_reload,
+        )
+
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
         self._scan_runner.wait_for_idle(timeout_ms)
         self._build_runner.wait_for_idle(timeout_ms)
+        self._glb_runner.wait_for_idle(timeout_ms)
 
     def shutdown(self) -> None:
         self._closed = True
         self._scan_runner.shutdown()
         self._build_runner.shutdown()
+        self._glb_runner.shutdown()
 
     def done(self, result: int) -> None:  # noqa: N802 - Qt API name
         self.shutdown()
@@ -451,6 +515,31 @@ class BlenderPrefabsDialog(QDialog):
         self._register_item_in_project(outcome.item, emit_reload=True, hot_reload=True)
         self.status_label.setText(f"Built & reloaded {outcome.item.asset_id}.")
         self.message.emit(f"Built & reloaded Blender prefab {outcome.item.asset_id}.")
+
+    @Slot(str)
+    def _on_glb_status_changed(self, text: str) -> None:
+        if not self._closed:
+            self.status_label.setText(text)
+
+    @Slot(object, bool, bool)
+    def _on_glb_compile_completed(self, outcome: GlbImportOutcome, _auto_place: bool, hot_reload: bool) -> None:
+        if self._closed:
+            return
+        self.import_glb_button.setEnabled(True)
+        if not outcome.ok or outcome.item is None:
+            msg = outcome.error or "Failed to import .glb model."
+            self.status_label.setText(f".glb import rejected: {msg}")
+            self.message.emit(f".glb import failed: {msg}")
+            if self.isVisible():
+                QMessageBox.warning(self, ".glb Import Failed", msg)
+            self._update_detail_pane(self.selected_item())
+            return
+        already = hot_reload or any(d.asset_id == outcome.item.asset_id for d in self._imported_defs())
+        self._register_item_in_project(outcome.item, emit_reload=True, hot_reload=already)
+        warn_note = f" ({len(outcome.warnings)} collision warning)" if outcome.warnings else ""
+        verb = "Hot-reloaded" if already else "Imported"
+        self.status_label.setText(f"{verb} .glb -> {outcome.item.asset_id}{warn_note}.")
+        self.message.emit(f"{verb} .glb prefab {outcome.item.asset_id}{warn_note}.")
 
     def _register_item_in_project(
         self,
@@ -546,8 +635,10 @@ class BlenderPrefabsDialog(QDialog):
         status_tag = "In Project" if item.is_imported else "Discovered (not yet imported)"
         if item.is_missing_on_disk:
             status_tag = "Missing bundle on disk"
+        src_tag = item.source_format.upper()
         self.detail_badge_label.setText(
-            f"{item.definition.kind.upper()} · {item.definition.surfaceprop} · {status_tag}"
+            f"{item.definition.kind.upper()} · {src_tag} · {item.definition.surfaceprop} · "
+            f"Collision: {item.definition.collision_mode} · {status_tag}"
         )
         self.detail_dims_label.setText(item.dimensions_summary())
         self.detail_stats_label.setText(
@@ -569,14 +660,36 @@ class BlenderPrefabsDialog(QDialog):
             self._syncing_counterpart = False
 
         self.place_button.setEnabled(not item.is_missing_on_disk)
-        can_reload = (not self._build_runner.is_running) and (
+        can_reload = (not self._build_runner.is_running) and (not self._glb_runner.is_compiling) and (
             (item.bundle_path is not None and item.bundle_path.exists())
+            or (bool(item.source_glb_path) and Path(item.source_glb_path).is_file())
             or (bool(item.source_blend_path) and self._forge_available)
         )
         self.hot_reload_button.setEnabled(can_reload)
         self.remove_button.setEnabled(item.is_imported)
 
     # ------------------------------------------------------------------ Actions
+
+    def _choose_import_glb(self) -> None:
+        start_dir = str(self._effective_scan_dirs()[0]) if self._effective_scan_dirs() else ""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import 3D Model (.glb)",
+            start_dir,
+            "glTF 2.0 Binary (*.glb);;All files (*)",
+        )
+        if not path:
+            return
+        dlg = GlbImportDialog(Path(path), service=self._service, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            opts = dlg.selected_options()
+            self.import_glb_async(
+                opts.glb_path,
+                asset_id=opts.asset_id,
+                scale_preset=opts.scale_preset,
+                collision_mode=opts.collision_mode,
+                surfaceprop=opts.surfaceprop,
+            )
 
     def _choose_import_file(self) -> None:
         start_dir = str(self._effective_scan_dirs()[0]) if self._effective_scan_dirs() else ""
@@ -648,6 +761,17 @@ class BlenderPrefabsDialog(QDialog):
     def _hot_reload_selected(self) -> None:
         item = self.selected_item()
         if item is None:
+            return
+        if item.source_glb_path and Path(item.source_glb_path).is_file():
+            self.import_glb_async(
+                Path(item.source_glb_path),
+                asset_id=item.asset_id,
+                output_path=item.bundle_path,
+                scale_preset=item.definition.scale_mode,
+                collision_mode=item.definition.collision_mode if item.definition.collision_mode == "nonsolid" else "auto",
+                surfaceprop=item.definition.surfaceprop,
+                hot_reload=True,
+            )
             return
         if item.source_blend_path and Path(item.source_blend_path).is_file() and self._forge_available:
             self.compile_blend_async(

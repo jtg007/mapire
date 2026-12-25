@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -108,6 +108,28 @@ class SurfaceHit:
     source_id: int | None = None
     distance_hu: float = 0.0
 
+    @staticmethod
+    def normalize_side_id(source_id: int | None) -> int | None:
+        """Return a valid non-negative VMF ``side_id`` as ``int``, or ``None`` if absent/negative."""
+        if source_id is None or isinstance(source_id, bool):
+            return None
+        sid = int(source_id)
+        return sid if sid >= 0 else None
+
+    @property
+    def valid_side_id(self) -> int | None:
+        """Return a valid non-negative VMF ``side_id`` for this hit, or ``None``."""
+        return self.normalize_side_id(self.source_id)
+
+    @classmethod
+    def resolve_valid_side_id(cls, hit: SurfaceHit | Any | None) -> int | None:
+        """Safely extract a valid non-negative VMF ``side_id`` from a hit (or ``None``)."""
+        if hit is None:
+            return None
+        if isinstance(hit, cls):
+            return hit.valid_side_id
+        return cls.normalize_side_id(getattr(hit, "source_id", None))
+
 
 @dataclass(frozen=True)
 class SceneObject:
@@ -129,6 +151,7 @@ class SceneObject:
     locked: bool = False
     hammer_id: int | None = None
     label: str = ""
+    scale: float = 1.0
 
     @property
     def footprint_radius_hu(self) -> float:
@@ -137,7 +160,7 @@ class SceneObject:
             rx = 0.5 * max(0.0, self.bounds_max[0] - self.bounds_min[0])
             ry = 0.5 * max(0.0, self.bounds_max[1] - self.bounds_min[1])
             return max(8.0, math.hypot(rx, ry))
-        return 32.0
+        return 32.0 * max(0.25, float(self.scale))
 
 
 @dataclass(frozen=True)

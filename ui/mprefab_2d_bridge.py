@@ -13,8 +13,9 @@ from typing import Any
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 
-from core import Point2D, ProjectState, mprefab_world_obb_tuple
+from core import Point2D, ProjectState, mprefab_world_obb_tuple, quantize_mprefab_scale, scale_bounds_hu
 
+from .mprefab_scale_worker import prewarm_widget_mprefab_scales
 from .mprefab_service import (
     MprefabGhostPose,
     mprefab_footprint_corners_2d,
@@ -47,6 +48,7 @@ def hit_test_mprefab_2d(
             defn.bounds_max_hu,
             (inst.x, inst.y, 0.0),
             inst.yaw_degrees,
+            scale=float(getattr(inst, "scale", 1.0)),
         )
         dx, dy = px - cx, py - cy
         lx = dx * c + dy * s
@@ -80,8 +82,9 @@ def draw_mprefabs_2d(
         defn = def_map.get(inst.asset_id)
         if defn is None:
             continue
+        bmin_s, bmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, float(getattr(inst, "scale", 1.0)))
         corners, tip = mprefab_footprint_corners_2d(
-            inst.x, inst.y, inst.yaw_degrees, defn.bounds_min_hu, defn.bounds_max_hu
+            inst.x, inst.y, inst.yaw_degrees, bmin_s, bmax_s
         )
         poly = QPolygonF([world_to_screen(cx, cy) for cx, cy in corners])
         is_sel = inst.instance_id in selected_ids
@@ -151,8 +154,9 @@ def draw_mprefabs_minimap(
         defn = def_map.get(inst.asset_id)
         if defn is None:
             continue
+        bmin_s, bmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, float(getattr(inst, "scale", 1.0)))
         corners, _ = mprefab_footprint_corners_2d(
-            inst.x, inst.y, inst.yaw_degrees, defn.bounds_min_hu, defn.bounds_max_hu
+            inst.x, inst.y, inst.yaw_degrees, bmin_s, bmax_s
         )
         poly = QPolygonF([world_to_mini(cx, cy) for cx, cy in corners])
         fill_col = (
@@ -186,6 +190,39 @@ def bind_mprefab_2d_signals(editor: Any, bridge_cls: type[Any]) -> None:
     sel_bar.mprefab_vis_toggled.connect(lambda v: _upd(emit_vis_blockers=v))
     sel_bar.mprefab_zones_toggled.connect(lambda v: _upd(emit_zones=v))
 
+    def _preview_scale_2d(val: float) -> None:
+        sel = editor.selection
+        if sel is None or sel.kind is not SelectionKind.MPREFAB:
+            return
+        editor._try(
+            lambda: editor.controller.preview_mprefab_scale(
+                (sel.object_id,), val, symmetry_mode=editor.symmetry_mode
+            )
+        )
+        editor.update()
+
+    def _commit_scale_2d(val: float) -> None:
+        sel = editor.selection
+        if sel is None or sel.kind is not SelectionKind.MPREFAB:
+            return
+        if editor._try(
+            lambda: editor.controller.commit_mprefab_scale_preview(
+                (sel.object_id,), val, symmetry_mode=editor.symmetry_mode
+            )
+        ):
+            prewarm_widget_mprefab_scales(editor, editor.controller.state, (sel.object_id,))
+            editor._sync_prop_options()
+            editor.update()
+
+    def _cancel_scale_2d() -> None:
+        if editor.controller.cancel_mprefab_scale_preview():
+            editor._sync_prop_options()
+            editor.update()
+
+    sel_bar.mprefab_scale_previewed.connect(_preview_scale_2d)
+    sel_bar.mprefab_scale_committed.connect(_commit_scale_2d)
+    sel_bar.mprefab_scale_cancelled.connect(_cancel_scale_2d)
+
     def _carve_pocket_2d() -> None:
         sel = editor.selection
         if sel is None or sel.kind is not SelectionKind.MPREFAB:
@@ -198,6 +235,7 @@ def bind_mprefab_2d_signals(editor: Any, bridge_cls: type[Any]) -> None:
     sel_bar.mprefab_carve_pocket_requested.connect(_carve_pocket_2d)
     chip.yaw_changed.connect(lambda y: (setattr(editor._mprefab_placement, "yaw_degrees", float(y)), editor.update()))
     chip.z_offset_changed.connect(lambda z: (setattr(editor._mprefab_placement, "z_offset_hu", float(z)), editor.update()))
+    chip.scale_changed.connect(lambda s: (setattr(editor._mprefab_placement, "scale", quantize_mprefab_scale(s)), editor.update()))
     chip.cancel_requested.connect(editor.cancel_mprefab_placement)
 
 
@@ -217,6 +255,7 @@ def draw_map_editor_mprefabs_2d(editor: Any, painter: QPainter) -> None:
             editor._mprefab_placement.yaw_degrees,
             editor._mprefab_placement.z_offset_hu,
             editor.symmetry_mode,
+            scale=float(getattr(editor._mprefab_placement, "scale", 1.0)),
         )
     if not state.mprefab_instances and not ghosts:
         return

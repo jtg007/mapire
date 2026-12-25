@@ -44,6 +44,9 @@ class ModelMaterial:
     no_cull: bool = False
     tint_rgb: tuple[float, float, float] = (1.0, 1.0, 1.0)
     unlit: bool = False
+    additive: bool = False
+    vertex_alpha: bool = False
+    alpha_scale: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -354,6 +357,32 @@ def _parse_model_vmt(vmt_text: str) -> tuple[str | None, bool, bool, bool, tuple
     return base, alpha_test, translucent, no_cull, tint
 
 
+def _parse_model_vmt_transparency(vmt_text: str) -> tuple[bool, bool, float]:
+    """Parse ``(additive, vertex_alpha, alpha_scale)`` from a Source model VMT."""
+    params: dict[str, str] = {}
+    for line in vmt_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        match = _VMT_KV_RE.match(stripped)
+        if match:
+            params[match.group(1).lower()] = match.group(2).strip()
+
+    def _truthy(key: str) -> bool:
+        return params.get(key, "").strip().strip('"').lower() in ("1", "true", "yes")
+
+    additive = _truthy("$additive")
+    vertex_alpha = _truthy("$vertexalpha")
+    alpha_scale = 1.0
+    raw_alpha = params.get("$alpha", "").strip().strip('"')
+    if raw_alpha:
+        try:
+            alpha_scale = max(0.0, min(1.0, float(raw_alpha)))
+        except ValueError:
+            alpha_scale = 1.0
+    return additive, vertex_alpha, alpha_scale
+
+
 class GameModelLibrary:
     """Read-only, thread-safe cached loader for Empires + HL2 StudioMDL assets & their textures."""
 
@@ -450,9 +479,14 @@ class GameModelLibrary:
         no_cull = False
         tint = (1.0, 1.0, 1.0)
         unlit = False
+        additive = False
+        vertex_alpha = False
+        alpha_scale = 1.0
         if vmt_bytes is not None:
             vmt_str = vmt_bytes.decode("latin-1", errors="replace")
             base, alpha_test, translucent, no_cull, tint = _parse_model_vmt(vmt_str)
+            additive, vertex_alpha, alpha_scale = _parse_model_vmt_transparency(vmt_str)
+            no_cull = no_cull or additive or vertex_alpha
             unlit = _is_unlit_vmt(vmt_str)
             if base:
                 vtf_bytes = _read_mat(f"materials/{base}.vtf")
@@ -470,6 +504,9 @@ class GameModelLibrary:
             no_cull=no_cull,
             tint_rgb=tint,
             unlit=unlit,
+            additive=additive,
+            vertex_alpha=vertex_alpha,
+            alpha_scale=alpha_scale,
         )
         if extra_reader is None:
             with self._lock:
@@ -552,9 +589,19 @@ class GameModelLibrary:
         vvd_bytes = self._read_model_file(stem + ".vvd")
         vtx_bytes = self._read_model_file(stem + ".dx90.vtx") or self._read_model_file(stem + ".dx80.vtx")
         if mdl_bytes is None or vvd_bytes is None or vtx_bytes is None:
+            parsed_ext = None
+            if "alpine_" in key:
+                try:
+                    from .alpine_env_pack import load_alpine_mprefab_parsed_model
+
+                    parsed_ext = load_alpine_mprefab_parsed_model(
+                        key, skin=skin_i, max_texture_px=self.max_texture_px
+                    )
+                except Exception:
+                    parsed_ext = None
             with self._lock:
-                self._models[cache_key] = None
-            return None
+                self._models[cache_key] = parsed_ext
+            return parsed_ext
 
         parsed = self._build_parsed_model(key, mdl_bytes, vvd_bytes, vtx_bytes, skin=skin_i)
         with self._lock:
@@ -613,9 +660,14 @@ class ScopedModelLibrary:
         no_cull = False
         tint = (1.0, 1.0, 1.0)
         unlit = False
+        additive = False
+        vertex_alpha = False
+        alpha_scale = 1.0
         if vmt_bytes is not None:
             vmt_str = vmt_bytes.decode("latin-1", errors="replace")
             base_tex, alpha_test, translucent, no_cull, tint = _parse_model_vmt(vmt_str)
+            additive, vertex_alpha, alpha_scale = _parse_model_vmt_transparency(vmt_str)
+            no_cull = no_cull or additive or vertex_alpha
             unlit = _is_unlit_vmt(vmt_str)
             if base_tex:
                 vtf_bytes = self._read_extra(f"materials/{base_tex}.vtf")
@@ -632,6 +684,9 @@ class ScopedModelLibrary:
             no_cull=no_cull,
             tint_rgb=tint,
             unlit=unlit,
+            additive=additive,
+            vertex_alpha=vertex_alpha,
+            alpha_scale=alpha_scale,
         )
         with self._lock:
             self._materials[cache_key] = mat

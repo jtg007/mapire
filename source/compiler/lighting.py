@@ -83,6 +83,7 @@ class LightingCompileRequest:
     threads: int | None = None
     timeout_seconds: float | None = 1800.0
     working_directory: Path | None = None
+    extra_foliage_models: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("bsp_path", "vvis_executable", "vrad_executable", "game_path"):
@@ -113,6 +114,7 @@ class LightingCompileRequest:
             raise CompileRequestError("invalid_threads", "threads must be a positive integer or None")
         if self.compile_profile is not None and not isinstance(self.compile_profile, CompileProfile):
             object.__setattr__(self, "compile_profile", parse_compile_profile(self.compile_profile))
+        object.__setattr__(self, "extra_foliage_models", tuple(str(m) for m in self.extra_foliage_models if str(m).strip()))
 
     @classmethod
     def from_profile(
@@ -127,6 +129,7 @@ class LightingCompileRequest:
         threads: int | None = None,
         timeout_seconds: float | None = 1800.0,
         working_directory: Path | None = None,
+        extra_foliage_models: Sequence[str] = (),
     ) -> "LightingCompileRequest":
         """Construct a ``LightingCompileRequest`` from a named ``CompileProfile``."""
 
@@ -146,6 +149,7 @@ class LightingCompileRequest:
             threads=threads,
             timeout_seconds=timeout_seconds,
             working_directory=working_directory,
+            extra_foliage_models=tuple(extra_foliage_models),
         )
 
     @property
@@ -205,7 +209,7 @@ class LightingCompileService:
 
         if request.static_prop_lighting:
             try:
-                install_foliage_rad(request.game_path)
+                install_foliage_rad(request.game_path, extra_models=request.extra_foliage_models)
             except CompileRequestError as error:
                 diag = CompileDiagnostic(error.code, error.message)
                 preflight_fail = CompileResult(
@@ -467,6 +471,8 @@ class AtmosphereLightingSetup:
     sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE
     farz_hu: int = DEFAULT_SAFE_FARZ_HU
     tonemap_rate: float | None = None
+    light_environment_light_hdr: str = "-1 -1 -1 1"
+    light_environment_ambient_hdr: str = "-1 -1 -1 1"
 
     def tonemap_io_commands(self, targetname: str = "tonemap_global") -> tuple[tuple[str, str], ...]:
         """Return Source ``logic_auto`` ``OnMapSpawn`` I/O tuples configuring ``env_tonemap_controller``."""
@@ -523,7 +529,10 @@ def build_synced_atmosphere_setup(
     sun_yaw_degrees: float | None = None,
     sun_light: str | None = None,
     ambient_light: str | None = None,
+    sun_light_hdr: str | None = None,
+    ambient_light_hdr: str | None = None,
     fog_color: str | None = None,
+    fog_color2: str | None = None,
     fallback_fog_color: str | None = None,
     fog_max_density: float = DEFAULT_FOG_MAX_DENSITY,
     sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE,
@@ -531,6 +540,8 @@ def build_synced_atmosphere_setup(
     world_width_hu: float | None = None,
     world_height_hu: float | None = None,
     max_height_span_hu: float = 4096.0,
+    farz_min_hu: int | None = None,
+    preserve_fog_distances: bool = False,
     skybox_outer_half_x_hu: float | None = None,
     skybox_outer_half_y_hu: float | None = None,
     sky_fog_start_hu: float | None = None,
@@ -616,7 +627,8 @@ def build_synced_atmosphere_setup(
     eff_fog_start = float(fog_start_hu)
     eff_fog_end = float(fog_end_hu)
     if (
-        world_width_hu is not None
+        not preserve_fog_distances
+        and world_width_hu is not None
         and world_height_hu is not None
         and skybox_outer_half_x_hu is not None
         and skybox_outer_half_y_hu is not None
@@ -635,9 +647,9 @@ def build_synced_atmosphere_setup(
         eff_fog_end = float(sky_fog_end_hu)
 
     eff_max_density = clamp_fog_max_density(fog_max_density)
-    fog_color2 = derive_secondary_fog_color(resolved_fog, sun_light=eff_sun)
+    eff_fog_color2 = fog_color2 if fog_color2 is not None else derive_secondary_fog_color(resolved_fog, sun_light=eff_sun)
     fog_dir = sun_fog_direction(yaw)
-    fog_blend = fog_color2 != resolved_fog
+    fog_blend = eff_fog_color2 != resolved_fog
     tonemap = derive_tonemap_setup(pitch, sun_brightness=sun_brightness, ambient_brightness=amb_brightness)
 
     eff_farz = (
@@ -645,11 +657,13 @@ def build_synced_atmosphere_setup(
         if world_width_hu is not None and world_height_hu is not None
         else DEFAULT_SAFE_FARZ_HU
     )
+    if farz_min_hu is not None:
+        eff_farz = max(eff_farz, int(farz_min_hu))
 
     return AtmosphereLightingSetup(
         skyname=active_skyname,
         horizon_fog_color=resolved_fog,
-        horizon_fog_color2=fog_color2,
+        horizon_fog_color2=eff_fog_color2,
         fog_blend=fog_blend,
         fog_dir=fog_dir,
         fog_start_hu=eff_fog_start,
@@ -679,6 +693,8 @@ def build_synced_atmosphere_setup(
         sun_spread_angle=float(sun_spread_angle),
         farz_hu=eff_farz,
         tonemap_rate=float(tonemap_rate) if tonemap_rate is not None else None,
+        light_environment_light_hdr=sun_light_hdr if sun_light_hdr is not None else "-1 -1 -1 1",
+        light_environment_ambient_hdr=ambient_light_hdr if ambient_light_hdr is not None else "-1 -1 -1 1",
     )
 
 
@@ -703,8 +719,8 @@ def build_light_environment_entity(
             ("angles", f"{pitch_str} {yaw_str} 0"),
             ("_light", setup.light_environment_light),
             ("_ambient", setup.light_environment_ambient),
-            ("_lightHDR", "-1 -1 -1 1"),
-            ("_ambientHDR", "-1 -1 -1 1"),
+            ("_lightHDR", setup.light_environment_light_hdr),
+            ("_ambientHDR", setup.light_environment_ambient_hdr),
             ("_lightscaleHDR", "1"),
             ("_AmbientScaleHDR", "1"),
             ("SunSpreadAngle", format_float(setup.sun_spread_angle)),

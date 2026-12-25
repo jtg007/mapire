@@ -359,7 +359,7 @@ def ui_icon(name: str, size: int = 16, color: str = DEFAULT_ICON_INK) -> QIcon:
 
 
 def archetype_icon(key: str, size: int = 20) -> QIcon:
-    """Crisp 2× HiDPI landscape mini-thumbnail icon for the 5 biome archetypes (+ custom)."""
+    """Crisp 2× HiDPI landscape mini-thumbnail icon for the 6 biome archetypes (+ custom)."""
 
     w = max(16, int(round(size * 1.35)))
     h = max(14, int(size))
@@ -435,7 +435,7 @@ def archetype_icon(key: str, size: int = 20) -> QIcon:
         sky.setColorAt(1.0, QColor("#5d7288"))
         painter.fillRect(rect, sky)
         painter.setPen(Qt.PenStyle.NoPen)
-        # High mountain peaks with snow caps and green valley plateau
+        # Alpine peaks with snow caps and green valley plateau
         painter.setBrush(QColor("#5b6570"))
         painter.drawPolygon(QPolygonF([
             QPointF(0, h), QPointF(w * 0.22, h * 0.24), QPointF(w * 0.48, h * 0.62),
@@ -464,6 +464,30 @@ def archetype_icon(key: str, size: int = 20) -> QIcon:
         ]))
         painter.setBrush(QColor("#c79362"))
         painter.drawRect(QRectF(0, h * 0.72, w, h * 0.30))
+    elif k == "mountain_fortress":
+        sky.setColorAt(0.0, QColor("#1f2938"))
+        sky.setColorAt(1.0, QColor("#45576c"))
+        painter.fillRect(rect, sky)
+        painter.setPen(Qt.PenStyle.NoPen)
+        # Massive symmetric divide massif + twin citadel passes
+        painter.setBrush(QColor("#4e5968"))
+        painter.drawPolygon(QPolygonF([
+            QPointF(0, h), QPointF(0, h * 0.36), QPointF(w * 0.24, h * 0.56),
+            QPointF(w * 0.50, h * 0.16), QPointF(w * 0.76, h * 0.56),
+            QPointF(w, h * 0.36), QPointF(w, h),
+        ]))
+        painter.setBrush(QColor("#cdd8e6"))
+        painter.drawPolygon(QPolygonF([QPointF(w * 0.41, h * 0.34), QPointF(w * 0.50, h * 0.16), QPointF(w * 0.59, h * 0.34)]))
+        painter.setBrush(QColor("#36414f"))
+        painter.drawRect(QRectF(0, h * 0.74, w, h * 0.28))
+    elif k == "wip":
+        # Neutral muted placeholder icon for work-in-progress archetypes
+        painter.fillRect(rect, QColor("#1b1e24"))
+        painter.setPen(QPen(QColor("#6c7482"), 1.2, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline(QPolygonF([
+            QPointF(w * 0.14, h * 0.72), QPointF(w * 0.38, h * 0.40),
+            QPointF(w * 0.56, h * 0.60), QPointF(w * 0.86, h * 0.34),
+        ]))
     else:
         # Custom hand-tuned profile icon
         painter.fillRect(rect, QColor("#1f232b"))

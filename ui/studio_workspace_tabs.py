@@ -13,20 +13,16 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractSpinBox,
-    QApplication,
     QFrame,
-    QLineEdit,
-    QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
-    QTextEdit,
     QWidget,
 )
 
-from core import CoreError, Point2D, SymmetryFixOptions, SymmetryMode, resolve_symmetry_mode
+from core import CoreError, SymmetryFixOptions, SymmetryMode, resolve_symmetry_mode
 
 from .branding import ui_icon
+from .chalk_tool_controller import mount_chalk_toggle_on_tool_rail
 from .collapsible_drawer import ActivePageStack
 from .command_palette_popup import CommandPaletteController
 from .main_window_chrome import (
@@ -38,13 +34,9 @@ from .main_window_chrome import (
     sync_workspace_tool_availability,
 )
 from .map_overlay import TOOL_INFO, VIEW_3D
-from .procedural_selection_card import describe_procedural_selection
-from .simple_mode import map_check_items
-from .studio_clipboard import (
-    ProceduralClipboardSnapshot,
-    copy_procedural_selection,
-    paste_procedural_clipboard_at,
-)
+from .studio_clipboard import ProceduralClipboardSnapshot
+from .studio_exclusive_ops import wire_exclusive_studio_signals
+from .studio_guardians_ops import wire_studio_guardians_signals
 from .studio_shortcut_guards import (
     ActiveDragShortcutFilter as _ActiveDragShortcutFilter,
     find_ambiguous_window_shortcuts,
@@ -54,11 +46,21 @@ from .studio_tab_pages import (
     STUDIO_TAB_LABELS_PROCEDURAL,
     STUDIO_TAB_LABELS_VMF,
 )
-from .tools import EditorTool, SelectionKind
+from .studio_tabs_refresh import (
+    active_procedural_selections,
+    active_procedural_symmetry_mode,
+    active_text_focus_widget,
+    copy_studio_selection,
+    handle_procedural_card_delete,
+    handle_procedural_card_mirror,
+    paste_studio_clipboard_at,
+    refresh_studio_window,
+    sync_procedural_selection_ui as sync_procedural_selection_banners,
+)
+from .tools import EditorTool
 from .viewport_3d import TerrainViewport3D
 from .viewport_context_menu import StudioContextMenuController
 from .vmf_viewport_3d_controller import (
-    cursor_world_xyz_3d,
     has_active_vmf_canvas_gesture_3d,
     pick_vmf_side_id_at_cursor_3d,
 )
@@ -81,6 +83,7 @@ class StudioWorkspaceTabsController:
         self.command_palette_controller = CommandPaletteController(window)
         self._quick_hide_shortcuts: tuple[QShortcut, ...] = ()
         self._drag_shortcut_filter: _ActiveDragShortcutFilter | None = None
+        self._chalk_rail_button: Any = None
 
     def make_scrollable_tab(self, widget: QWidget) -> QScrollArea:
         area = QScrollArea(self._win)
@@ -212,6 +215,26 @@ class StudioWorkspaceTabsController:
         self._install_quick_hide_shortcuts()
         self.command_palette_controller.install_shortcuts()
         self._install_active_drag_shortcut_filter()
+        self._chalk_rail_button = mount_chalk_toggle_on_tool_rail(w.tool_rail, self._on_rail_chalk_toggled)
+        wire_exclusive_studio_signals(w)
+        wire_studio_guardians_signals(w)
+
+    def _on_rail_chalk_toggled(self, checked: bool) -> None:
+        w = self._win
+        if checked:
+            if w._viewport_3d is None or w.map_stack.currentWidget() is not w._viewport_3d:
+                w.map_editor.set_view_mode(VIEW_3D, user=True)
+            if w._viewport_3d is not None:
+                w._viewport_3d._chalk_controller.set_active(True)
+        elif w._viewport_3d is not None:
+            w._viewport_3d._chalk_controller.set_active(False)
+
+    def _sync_chalk_rail_button(self, active: bool) -> None:
+        btn = self._chalk_rail_button
+        if btn is not None and btn.isChecked() != bool(active):
+            btn.blockSignals(True)
+            btn.setChecked(bool(active))
+            btn.blockSignals(False)
 
     def _focus_vmf_inspector_tab(self) -> None:
         w = self._win
@@ -222,63 +245,16 @@ class StudioWorkspaceTabsController:
         self._win.workflow_tabs.setCurrentIndex(0)
 
     def _active_procedural_selections(self) -> list[Any]:
-        w = self._win
-        is_3d = w._viewport_3d is not None and w.map_stack.currentWidget() is w._viewport_3d
-        if is_3d and w._viewport_3d is not None:
-            return list(w._viewport_3d._multi_selection) or (
-                [w._viewport_3d.selection] if w._viewport_3d.selection is not None else []
-            )
-        return list(w.map_editor._multi_selection) or (
-            [w.map_editor.selection] if w.map_editor.selection is not None else []
-        )
+        return active_procedural_selections(self._win)
 
     def _active_procedural_symmetry_mode(self) -> SymmetryMode:
-        w = self._win
-        is_3d = w._viewport_3d is not None and w.map_stack.currentWidget() is w._viewport_3d
-        return w._viewport_3d.symmetry_mode if (is_3d and w._viewport_3d is not None) else w.map_editor.symmetry_mode
+        return active_procedural_symmetry_mode(self._win)
 
     def sync_procedural_selection_ui(self, _selection: Any = None) -> None:
-        w = self._win
-        banners = (
-            w.procedural_world_style_tab.selection_banner,
-            w.procedural_check_tab.selection_banner,
-            w.procedural_build_tab.selection_banner,
-        )
-        if w.session.is_vmf_overlay_mode:
-            w.terrain_workflow_panel.selection_card.set_selections(())
-            for banner in banners:
-                banner.set_selection("")
-            return
-        sels = self._active_procedural_selections()
-        sym = self._active_procedural_symmetry_mode()
-        w.terrain_workflow_panel.selection_card.set_selections(sels, symmetry_mode=sym)
-        desc = describe_procedural_selection(w.project_controller, sels)
-        for banner in banners:
-            if desc is None:
-                banner.set_selection("")
-            else:
-                banner.set_selection(desc[0], subtitle=desc[1], accent_color=desc[2])
+        sync_procedural_selection_banners(self._win)
 
     def _on_procedural_card_mirror(self) -> None:
-        w = self._win
-        if w.session.is_vmf_overlay_mode:
-            return
-        sels = [s for s in self._active_procedural_selections() if w.project_controller.selection_exists(s)]
-        if not sels:
-            return
-        sym = self.effective_symmetry_mode(self._active_procedural_symmetry_mode())
-        try:
-            res = w.project_controller.mirror_selections(sels, symmetry_mode=sym)
-        except CoreError as exc:
-            w.statusBar().showMessage(f"Mirror failed: {exc}")
-            return
-        if res.changed:
-            w._schedule_auto_terrain_update()
-            w.statusBar().showMessage(
-                f"Mirrored selection ({res.mode.value}: {res.created} created, {res.synced} synced).", 2500
-            )
-        else:
-            w.statusBar().showMessage(f"Selection already mirrored ({res.mode.value}).", 2500)
+        handle_procedural_card_mirror(self, self._win)
 
     def _on_procedural_card_focus(self, x: float, y: float, z: float) -> None:
         w = self._win
@@ -287,21 +263,7 @@ class StudioWorkspaceTabsController:
             w._viewport_3d.focus_world(x, y, z)
 
     def _on_procedural_card_delete(self) -> None:
-        w = self._win
-        if w.session.is_vmf_overlay_mode:
-            return
-        sels = [s for s in self._active_procedural_selections() if w.project_controller.selection_exists(s)]
-        if not sels:
-            return
-        sym = self._active_procedural_symmetry_mode()
-        w.project_controller.delete_selections(sels, symmetry_mode=sym)
-        if w._viewport_3d is not None:
-            w._viewport_3d._multi_selection = []
-            w._viewport_3d._set_selection_3d(None)
-        w.map_editor._multi_selection = []
-        w.map_editor._set_selection(None)
-        w._schedule_auto_terrain_update()
-        self.sync_procedural_selection_ui()
+        handle_procedural_card_delete(self._win)
 
     def _install_active_drag_shortcut_filter(self) -> None:
         w = self._win
@@ -321,6 +283,8 @@ class StudioWorkspaceTabsController:
             if has_active_vmf_canvas_gesture_3d(vp.canvas):
                 return True
             if getattr(vp._sculpt_3d, "is_active", False):
+                return True
+            if getattr(getattr(vp, "_chalk_controller", None), "is_dragging", False):
                 return True
             if any(
                 x is not None
@@ -456,7 +420,14 @@ class StudioWorkspaceTabsController:
             )
             self.z_cutaway_controller.attach_3d(vp)
             w._vmf_presenter.connect_viewport_3d(vp)
+            vp._chalk_controller.bind_store(w.workspace.chalk_annotations)
+            vp._chalk_controller.active_changed.connect(self._sync_chalk_rail_button)
+            if hasattr(w, "mcp_live_hud"):
+                vis = w.mcp_live_hud.traces_visible
+                vp.canvas._collab_overlay_3d.show_traces = vis
+                vp.canvas._collab_overlay_3d.show_chalk = vis
             vp.set_tool(w.map_editor.current_tool, emit=False)
+            vp.set_overlay_flags(w.map_editor.overlay_flags)
             vp.set_symmetry_mode(w.map_editor.symmetry_mode, emit=False)
             vp.set_snap_grid_hu(w.map_editor.snap_grid_hu, emit=False)
             vp.set_snap_mode(w.map_editor.snap_mode, emit=False)
@@ -704,187 +675,12 @@ class StudioWorkspaceTabsController:
             w.map_editor._position_floating_controls()
 
     def refresh_window(self) -> None:
-        w = self._win
-        ctrl = w.project_controller
-        session = w.session
-        gen_running = w._terrain_bridge.running
-        w._sync_symmetry_from_state()
-        w.map_editor.refresh()
-        if w._viewport_3d is not None and w.map_stack.currentWidget() is w._viewport_3d:
-            if ctrl.terrain_result is None and not session.is_vmf_overlay_mode:
-                w.map_stack.setCurrentWidget(w.map_editor)
-            else:
-                w._sync_viewport_3d_scene()
-
-        sculpt_pending = ctrl.sculpt_views_pending
-        w.analysis_panel.set_result(ctrl.analysis)
-        if not sculpt_pending:
-            w._rush_bridge.sync_or_request()
-        check_items = map_check_items(
-            ctrl.analysis,
-            ctrl.terrain_result,
-            ctrl.terrain_analysis,
-            ctrl.sightlines,
-            terrain_stale=ctrl.terrain_generation_pending,
-            vmf_backend=session.scene_controller.vmf_backend if session.is_vmf_overlay_mode else None,
-        )
-        w.map_check_panel.set_items(check_items)
-        if not session.is_vmf_overlay_mode:
-            w.procedural_check_tab.update_health_summary(
-                check_items,
-                has_terrain=(ctrl.terrain_result is not None),
-                terrain_stale=ctrl.terrain_generation_pending,
-            )
-
-        io_running = w.io_busy
-        act = w._workspace.action_state(
-            generation_running=gen_running,
-            cubemap_running=w._export_presenter.cubemap_running,
-            io_running=io_running,
-            product_name=w._release_info.product_name,
-        )
-        display_art = session.display_artifacts
-
-        w.terrain_workflow_panel.refresh(
-            ctrl.state,
-            ctrl.terrain_result,
-            ctrl.minimap_result,
-            gen_running,
-            act.compile_terrain_available,
-            draft_state=ctrl.state,
-            terrain_stale=ctrl.terrain_generation_pending,
-            starter_compile_available=act.compile_starter_available,
-            launch_empires_available=act.launch_empires_available,
-            launch_empires_tooltip=act.launch_empires_tooltip,
-            build_cubemaps_available=act.build_cubemaps_available,
-            build_cubemaps_tooltip=act.build_cubemaps_tooltip,
-            vis_status_text=(
-                "Updating VIS summary…" if sculpt_pending else w._workspace.vis_status_text()
-            ),
-        )
-        w.terrain_workflow_panel.set_compile_resolution(display_art.launch_resolution)
-        w.terrain_analysis_panel.set_result(
-            ctrl.terrain_result,
-            ctrl.terrain_analysis,
-            ctrl.terrain_analysis_error,
-            sightlines=ctrl.sightlines,
-            sightlines_error=ctrl.sightlines_error,
-        )
-        if session.pending_map_config_text is None:
-            w.artifacts_panel.set_map_config(ctrl.state.map_name, ctrl.state.map_config_text)
-        else:
-            w.artifacts_panel.map_config_widget.set_map_name(ctrl.state.map_name)
-        w.artifacts_panel.set_cubemap_action_state(
-            act.build_cubemaps_available,
-            act.build_cubemaps_tooltip,
-            busy=w._export_presenter.cubemap_running,
-            status_text=display_art.cubemap_status_text,
-        )
-        w.artifacts_panel.set_state(display_art, terrain_stale=ctrl.terrain_generation_pending)
-
-        actions = w._actions
-        actions["save"].setEnabled(act.can_save)
-        actions["undo"].setEnabled(act.can_undo)
-        actions["redo"].setEnabled(act.can_redo)
-        actions["generate_terrain"].setEnabled(act.procedural_active and not gen_running)
-        actions["compare_seeds"].setEnabled(act.procedural_active and not gen_running)
-        actions["batch_textures"].setEnabled(act.procedural_active)
-        actions["fix_symmetry"].setEnabled(act.procedural_active)
-        actions["open_vmf_scene"].setEnabled(not io_running and not session.compile_state.running)
-        actions["import_bsp_scene"].setEnabled(not io_running and not session.compile_state.running)
-        actions["export_vmf_scene"].setEnabled(act.can_export_vmf_scene)
-        actions["close_vmf_scene"].setEnabled(act.vmf_overlay_active and not io_running)
-        actions["export_minimap"].setEnabled(act.can_export_minimap)
-        actions["export_vmf"].setEnabled(act.can_export_terrain_vmf)
-        actions["compile_vmf"].setEnabled(act.compile_vmf_action_enabled)
-        actions["export_starter_vmf"].setEnabled(act.can_export_starter_vmf)
-        actions["compile_starter"].setEnabled(
-            act.procedural_active and not gen_running and act.compile_starter_available
-        )
-        actions["cancel_compile"].setEnabled(act.cancel_compile_enabled)
-        actions["launch_empires"].setEnabled(act.launch_empires_available)
-        actions["build_cubemaps"].setEnabled(act.build_cubemaps_available)
-
-        can_compile_or_play = (
-            session.compile_state.running
-            or act.launch_empires_available
-            or (act.procedural_active and not gen_running and act.compile_starter_available)
-            or (act.vmf_overlay_active and act.compile_vmf_action_enabled)
-        )
-        cp_act = actions.get("compile_and_play")
-        if cp_act is not None:
-            cp_act.setEnabled(bool(can_compile_or_play))
-            if session.compile_state.running:
-                cp_act.setText("Cancel Compile")
-                cp_act.setToolTip("Stop the running VBSP / VVIS / VRAD compile job.")
-            elif act.launch_empires_available and not session.is_dirty and not ctrl.terrain_generation_pending:
-                cp_act.setText("Play in Empires")
-                cp_act.setToolTip("Compiled map is up to date — launch directly in Empires (F9).")
-            else:
-                cp_act.setText("Compile && Play")
-                cp_act.setToolTip("1-Click Compile & Play (F9): compile and launch directly in Empires.")
-
-        state = ctrl.state
-        has_map_content = bool(
-            act.vmf_overlay_active
-            or ctrl.terrain_result is not None
-            or state.bases
-            or state.routes
-            or state.resources
-            or state.junctions
-            or state.manual_props
-            or state.structures
-            or state.mprefab_instances
-            or state.map_zones
-        )
-        w.minimap_dock.set_has_map_content(has_map_content)
-        w.quickstart_overlay.set_empty_project_eligible(not has_map_content and not gen_running)
-
-        # Live status dot on the Check tab (index 2) without changing tabText contract
-        if w.workflow_tabs.count() > 2:
-            if not has_map_content:
-                w.workflow_tabs.setTabIcon(2, ui_icon("check_tab", 13, "#969fae"))
-                w.workflow_tabs.setTabToolTip(2, "Check — generate or open a map to inspect playability")
-            else:
-                warn_count = sum(1 for _sec, lvl, _txt in check_items if lvl in ("warn", "error"))
-                if warn_count > 0:
-                    w.workflow_tabs.setTabIcon(2, ui_icon("status_warn", 12))
-                    w.workflow_tabs.setTabToolTip(
-                        2, f"Check — {warn_count} playability notice{'s' if warn_count != 1 else ''}"
-                    )
-                else:
-                    w.workflow_tabs.setTabIcon(2, ui_icon("status_ok", 12))
-                    w.workflow_tabs.setTabToolTip(2, "Check — all playability checks passed")
-
-        size_lbl = getattr(w, "status_map_size_label", None)
-        if size_lbl is not None:
-            if act.vmf_overlay_active:
-                scene_name = session.vmf_source_path.name if session.vmf_source_path is not None else "VMF"
-                size_lbl.setText(f"VMF · {scene_name}")
-            else:
-                size_lbl.setText(f"{state.map_width_hu / 1024:g}k × {state.map_height_hu / 1024:g}k HU")
-
-        w.terrain_workflow_panel.setEnabled(act.procedural_active)
-        w.minimap_panel.setEnabled(True)
-        w.minimap_panel.set_scene_backend(
-            w.scene_controller.vmf_backend if act.vmf_overlay_active else None,
-            preview_package=session.vmf_preview_package if act.vmf_overlay_active else None,
-        )
-        w.skybox_panel.setEnabled(act.procedural_active)
-        w.textures_panel.setEnabled(act.procedural_active)
-        sync_workspace_tool_availability(w.tool_rail, w.map_editor, w._viewport_3d, act.allowed_tools)
-        self.sync_mode_shortcuts(act.vmf_overlay_active)
-        w._update_route_inspector()
-        self.sync_procedural_selection_ui()
-        w.setWindowTitle(act.window_title)
+        refresh_studio_window(self, self._win)
 
     # ------------------------------------------------------------------ Studio Clipboard (Ctrl+C / Ctrl+V)
 
     def _active_text_focus_widget(self):
-        fw = QApplication.focusWidget()
-        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
-            return fw
-        return None
+        return active_text_focus_widget()
 
     def has_clipboard_items(self) -> bool:
         w = self._win
@@ -893,87 +689,10 @@ class StudioWorkspaceTabsController:
         return self._procedural_clipboard is not None and not self._procedural_clipboard.is_empty
 
     def copy_selection(self, *, from_shortcut: bool = True) -> bool:
-        w = self._win
-        if self.has_active_drag_gesture():
-            return False
-        if from_shortcut:
-            fw = self._active_text_focus_widget()
-            if fw is not None and hasattr(fw, "copy"):
-                fw.copy()
-                return True
-        if w.session.is_vmf_overlay_mode:
-            return w._vmf_presenter.selection_presenter.on_copy_selection()
-        is_3d = w._viewport_3d is not None and w.map_stack.currentWidget() is w._viewport_3d
-        if is_3d and w._viewport_3d is not None:
-            sels = w._viewport_3d._multi_selection or ([w._viewport_3d.selection] if w._viewport_3d.selection is not None else [])
-        else:
-            sels = w.map_editor._multi_selection or ([w.map_editor.selection] if w.map_editor.selection is not None else [])
-        snap = copy_procedural_selection(w.project_controller, sels)
-        if snap is None or snap.is_empty:
-            w.statusBar().showMessage("Nothing selected to copy.")
-            return False
-        self._procedural_clipboard = snap
-        w.statusBar().showMessage(
-            f"Copied {snap.total_count} object{'s' if snap.total_count != 1 else ''} — press Ctrl+V to paste at cursor."
-        )
-        return True
+        return copy_studio_selection(self, self._win, from_shortcut=from_shortcut)
 
     def paste_clipboard_at(self, world_xyz: tuple[float, float, float] | None = None) -> bool:
-        w = self._win
-        if self.has_active_drag_gesture():
-            return False
-        if world_xyz is None:
-            fw = self._active_text_focus_widget()
-            if fw is not None and hasattr(fw, "paste"):
-                fw.paste()
-                return True
-        is_3d = w._viewport_3d is not None and w.map_stack.currentWidget() is w._viewport_3d
-        if world_xyz is not None:
-            target_xyz = (float(world_xyz[0]), float(world_xyz[1]), float(world_xyz[2]))
-        elif is_3d and w._viewport_3d is not None:
-            target_xyz = cursor_world_xyz_3d(w._viewport_3d.canvas)
-        else:
-            target_xyz = w.map_editor.cursor_world_xyz()
-
-        if w.session.is_vmf_overlay_mode:
-            return w._vmf_presenter.selection_presenter.on_paste_at(
-                target_xyz, ground_snap=(world_xyz is None and not is_3d)
-            )
-        if self._procedural_clipboard is None or self._procedural_clipboard.is_empty:
-            w.statusBar().showMessage("Clipboard is empty — copy an object first with Ctrl+C.")
-            return False
-        sym = w._viewport_3d.symmetry_mode if (is_3d and w._viewport_3d is not None) else w.map_editor.symmetry_mode
-        created = paste_procedural_clipboard_at(
-            w.project_controller,
-            self._procedural_clipboard,
-            Point2D(target_xyz[0], target_xyz[1]),
-            symmetry_mode=sym,
-        )
-        if not created:
-            return False
-        if is_3d and w._viewport_3d is not None:
-            w._viewport_3d._multi_selection = list(created)
-            w._viewport_3d._set_selection_3d(created[0], preserve_multi=len(created) > 1)
-        else:
-            w.map_editor._multi_selection = list(created)
-            w.map_editor._set_selection(created[0], preserve_multi=len(created) > 1)
-            w.map_editor.refresh()
-        if any(
-            s.kind not in (
-                SelectionKind.PROP,
-                SelectionKind.PROP_ZONE,
-                SelectionKind.MAP_ZONE,
-                SelectionKind.STRUCTURE,
-                SelectionKind.MPREFAB,
-            )
-            for s in created
-        ):
-            w._schedule_auto_terrain_update()
-        w.statusBar().showMessage(
-            f"Pasted {len(created)} object{'s' if len(created) != 1 else ''} at "
-            f"({target_xyz[0]:.0f}, {target_xyz[1]:.0f}) (Ctrl+Z to undo)"
-        )
-        return True
+        return paste_studio_clipboard_at(self, self._win, world_xyz=world_xyz)
 
 
 __all__ = ["StudioWorkspaceTabsController", "find_ambiguous_window_shortcuts"]

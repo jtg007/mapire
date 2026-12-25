@@ -1,4 +1,4 @@
-"""Pure-core contract for Blender ``.mprefab`` bundles (Schema v1).
+"""Pure-core contract for Blender/mapire-asset-forge ``.mprefab`` bundles (Schema v1).
 
 Defines Qt-/Source-free domain models, strict validation, canonical JSON serialization,
 BE <-> NF counterpart resolution, and non-destructive VMF overlay sidecar helpers
@@ -17,15 +17,36 @@ from typing import TYPE_CHECKING, Any, Literal, Mapping
 
 from .layout import Point2D, SymmetryMode
 from .map_zones import MapZoneKind
+from .mprefab_collision import (
+    MprefabCollisionHull,
+    hull_bounds_from_collision_hulls,
+    parse_collision_hulls,
+)
 from .mprefab_geometry import (
     MprefabAABB,
     WorldMprefabZone,
     collect_mprefab_build_obstacles,
+    collect_mprefab_playtest_obbs,
     collect_vmf_mprefab_build_obstacles,
+    collect_vmf_mprefab_playtest_obbs,
     inscribed_world_vis_aabb,
+    mprefab_symmetric_yaw,
+    mprefab_symmetry_bucket_key,
     mprefab_world_obb_tuple,
+    resolve_mprefab_counterpart_asset_id,
     resolve_mprefab_world_vis_blockers,
+    resolve_rotated_obbs_xy,
     transform_mprefab_zone_to_world,
+)
+from .mprefab_scaling import (
+    MPREFAB_SCALE_DEFAULT,
+    MPREFAB_SCALE_MAX,
+    MPREFAB_SCALE_MIN,
+    MPREFAB_SCALE_STEP,
+    is_identity_scale,
+    quantize_mprefab_scale,
+    scale_bounds_hu,
+    validate_mprefab_scale,
 )
 
 if TYPE_CHECKING:
@@ -118,6 +139,21 @@ def _as_vec3(raw: Any, field_name: str) -> Vec3:
     if not all(math.isfinite(v) for v in vals):
         raise ValueError(f"Non-finite coordinates in '{field_name}': {raw!r}")
     return vals
+
+
+def _parse_hull_bounds(raw: Any) -> tuple[tuple[Vec3, Vec3], ...]:
+    if not raw:
+        return ()
+    out: list[tuple[Vec3, Vec3]] = []
+    for item in raw:
+        if isinstance(item, Mapping):
+            mn, mx = _as_vec3(item["min"], "hull.min"), _as_vec3(item["max"], "hull.max")
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            mn, mx = _as_vec3(item[0], "hull[0]"), _as_vec3(item[1], "hull[1]")
+        else:
+            continue
+        out.append(((min(mn[0], mx[0]), min(mn[1], mx[1]), min(mn[2], mx[2])), (max(mn[0], mx[0]), max(mn[1], mx[1]), max(mn[2], mx[2]))))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -244,6 +280,11 @@ class MprefabDefinition:
     zones: tuple[MprefabZone, ...] = ()
     has_preview: bool = False
     source_blend_path: str = ""
+    source_glb_path: str = ""
+    source_glb_sha256: str = ""
+    source_format: str = ""
+    collision_hull_bounds_hu: tuple[tuple[Vec3, Vec3], ...] = ()
+    collision_hulls: tuple[MprefabCollisionHull, ...] = ()
     counterpart_asset_id: str = ""
     scale_mode: str = "metric"
     hu_per_blender_unit: float = 39.3700787
@@ -287,6 +328,15 @@ class MprefabDefinition:
         object.__setattr__(self, "zones", tuple(self.zones))
         object.__setattr__(self, "has_preview", bool(self.has_preview))
         object.__setattr__(self, "source_blend_path", str(self.source_blend_path or "").strip())
+        object.__setattr__(self, "source_glb_path", str(self.source_glb_path or "").strip())
+        object.__setattr__(self, "source_glb_sha256", str(self.source_glb_sha256 or "").strip().lower())
+        object.__setattr__(self, "source_format", str(self.source_format or "").strip().lower())
+        parsed_hulls = parse_collision_hulls(self.collision_hulls)
+        parsed_bounds = _parse_hull_bounds(self.collision_hull_bounds_hu)
+        if not parsed_bounds and parsed_hulls:
+            parsed_bounds = hull_bounds_from_collision_hulls(parsed_hulls)
+        object.__setattr__(self, "collision_hull_bounds_hu", parsed_bounds)
+        object.__setattr__(self, "collision_hulls", parsed_hulls)
         object.__setattr__(self, "counterpart_asset_id", counterpart)
         object.__setattr__(self, "scale_mode", str(self.scale_mode or "metric").strip() or "metric")
         scale_val = float(self.hu_per_blender_unit)
@@ -328,7 +378,17 @@ class MprefabDefinition:
 
     @property
     def is_solid(self) -> bool:
-        return self.collision_solid_count > 0
+        return self.collision_solid_count > 0 and self.collision_mode != "nonsolid"
+
+    @property
+    def effective_source_format(self) -> str:
+        if self.source_format in ("glb", "blend"):
+            return self.source_format
+        if self.source_glb_path:
+            return "glb"
+        if self.source_blend_path:
+            return "blend"
+        return "blend"
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -360,6 +420,18 @@ class MprefabDefinition:
             out["has_preview"] = True
         if self.source_blend_path:
             out["source_blend_path"] = self.source_blend_path
+        if self.source_glb_path:
+            out["source_glb_path"] = self.source_glb_path
+        if self.source_glb_sha256:
+            out["source_glb_sha256"] = self.source_glb_sha256
+        if self.source_format:
+            out["source_format"] = self.source_format
+        if self.collision_hull_bounds_hu:
+            out["collision_hull_bounds_hu"] = [
+                [[round(v, 4) for v in mn], [round(v, 4) for v in mx]] for mn, mx in self.collision_hull_bounds_hu
+            ]
+        if self.collision_hulls:
+            out["collision_hulls"] = [h.to_dict() for h in self.collision_hulls]
         if self.counterpart_asset_id:
             out["counterpart_asset_id"] = self.counterpart_asset_id
         if self.scale_mode != "metric":
@@ -397,6 +469,11 @@ class MprefabDefinition:
             zones=tuple(MprefabZone.from_dict(z) for z in data.get("zones", ())),
             has_preview=bool(data.get("has_preview", False)),
             source_blend_path=str(data.get("source_blend_path") or ""),
+            source_glb_path=str(data.get("source_glb_path") or ""),
+            source_glb_sha256=str(data.get("source_glb_sha256") or ""),
+            source_format=str(data.get("source_format") or ""),
+            collision_hull_bounds_hu=_parse_hull_bounds(data.get("collision_hull_bounds_hu")),
+            collision_hulls=parse_collision_hulls(data.get("collision_hulls")),
             counterpart_asset_id=str(data.get("counterpart_asset_id") or ""),
             scale_mode=str(data.get("scale_mode") or "metric"),
             hu_per_blender_unit=float(data.get("hu_per_blender_unit", 39.3700787)),
@@ -449,6 +526,11 @@ class MprefabDefinition:
         geom = manifest.get("geometry") if isinstance(manifest.get("geometry"), Mapping) else {}
         coll = manifest.get("collision") if isinstance(manifest.get("collision"), Mapping) else {}
         scale = manifest.get("scale") if isinstance(manifest.get("scale"), Mapping) else {}
+        src = manifest.get("source") if isinstance(manifest.get("source"), Mapping) else {}
+        src_fmt = str(src.get("format") or "").strip().lower()
+        src_glb = str(src.get("path") or "") if src_fmt == "glb" else str(src.get("glb_path") or "")
+        src_sha = str(src.get("sha256") or "") if src_fmt == "glb" else ""
+        src_blend = str(source_blend_path) if source_blend_path else (str(src.get("path") or "") if src_fmt == "blend" else "")
 
         return cls(
             asset_id=asset_id,
@@ -470,7 +552,12 @@ class MprefabDefinition:
             vis_blockers=tuple(MprefabVisBlocker.from_dict(vb) for vb in manifest.get("vis_blockers", ())),
             zones=tuple(MprefabZone.from_dict(z) for z in manifest.get("zones", ())),
             has_preview=bool(manifest.get("preview")),
-            source_blend_path=str(source_blend_path) if source_blend_path else "",
+            source_blend_path=src_blend,
+            source_glb_path=src_glb,
+            source_glb_sha256=src_sha,
+            source_format=src_fmt,
+            collision_hull_bounds_hu=_parse_hull_bounds(coll.get("hull_bounds_hu")),
+            collision_hulls=parse_collision_hulls(coll.get("hulls")),
             counterpart_asset_id=counterpart_asset_id,
             scale_mode=str(scale.get("mode") or "metric"),
             hu_per_blender_unit=float(scale.get("hu_per_blender_unit", 39.3700787)),
@@ -487,6 +574,7 @@ class MprefabInstance:
     y: float
     yaw_degrees: float = 0.0
     z_offset_hu: float = 0.0
+    scale: float = MPREFAB_SCALE_DEFAULT
     skin: int = 0
     solid: bool = True
     emit_vis_blockers: bool = True
@@ -502,6 +590,7 @@ class MprefabInstance:
         x, y, yaw, z_off = float(self.x), float(self.y), float(self.yaw_degrees) % 360.0, float(self.z_offset_hu)
         if not all(math.isfinite(v) for v in (x, y, yaw, z_off)):
             raise ValueError("MprefabInstance coordinates/yaw/z_offset must be finite")
+        q_scale = validate_mprefab_scale(self.scale, strict_grid=False)
         cp = str(self.counterpart_asset_id or "").strip()
         if cp:
             cp = validate_mprefab_asset_id(cp)
@@ -511,6 +600,7 @@ class MprefabInstance:
         object.__setattr__(self, "y", y)
         object.__setattr__(self, "yaw_degrees", yaw)
         object.__setattr__(self, "z_offset_hu", z_off)
+        object.__setattr__(self, "scale", q_scale)
         object.__setattr__(self, "skin", max(0, int(self.skin)))
         object.__setattr__(self, "solid", bool(self.solid))
         object.__setattr__(self, "emit_vis_blockers", bool(self.emit_vis_blockers))
@@ -536,6 +626,8 @@ class MprefabInstance:
         }
         if abs(self.z_offset_hu) > 1e-4:
             out["z_offset_hu"] = round(self.z_offset_hu, 4)
+        if not is_identity_scale(self.scale):
+            out["scale"] = round(float(self.scale), 2)
         if self.skin != 0:
             out["skin"] = int(self.skin)
         if not self.solid:
@@ -561,6 +653,7 @@ class MprefabInstance:
             y=float(data["y"]),
             yaw_degrees=float(data.get("yaw_degrees", 0.0)),
             z_offset_hu=float(data.get("z_offset_hu", 0.0)),
+            scale=float(data.get("scale", MPREFAB_SCALE_DEFAULT)),
             skin=int(data.get("skin", 0)),
             solid=bool(data.get("solid", True)),
             emit_vis_blockers=bool(data.get("emit_vis_blockers", True)),
@@ -580,6 +673,7 @@ class VmfMprefabInstance:
     model_path: str
     origin: Vec3
     angles: Vec3 = (0.0, 0.0, 0.0)
+    scale: float = MPREFAB_SCALE_DEFAULT
     skin: int = 0
     solid: bool = True
     emit_vis_blockers: bool = True
@@ -589,6 +683,10 @@ class VmfMprefabInstance:
     vis_blockers: tuple[MprefabVisBlocker, ...] = ()
     zones: tuple[MprefabZone, ...] = ()
     label: str = ""
+    source_format: str = ""
+    collision_mode: str = ""
+    collision_hull_bounds_hu: tuple[tuple[Vec3, Vec3], ...] = ()
+    collision_hulls: tuple[MprefabCollisionHull, ...] = ()
 
     def __post_init__(self) -> None:
         iid = str(self.instance_id or "").strip() or "mprefab_001"
@@ -597,6 +695,7 @@ class VmfMprefabInstance:
         orig = _as_vec3(self.origin, "origin")
         ang = _as_vec3(self.angles, "angles")
         ang = (ang[0], ang[1] % 360.0, ang[2])
+        q_scale = validate_mprefab_scale(self.scale, strict_grid=False)
         bmin = _as_vec3(self.bounds_min_hu, "bounds_min_hu")
         bmax = _as_vec3(self.bounds_max_hu, "bounds_max_hu")
         norm_min = (min(bmin[0], bmax[0]), min(bmin[1], bmax[1]), min(bmin[2], bmax[2]))
@@ -607,6 +706,7 @@ class VmfMprefabInstance:
         object.__setattr__(self, "model_path", mpath)
         object.__setattr__(self, "origin", orig)
         object.__setattr__(self, "angles", ang)
+        object.__setattr__(self, "scale", q_scale)
         object.__setattr__(self, "skin", max(0, int(self.skin)))
         object.__setattr__(self, "solid", bool(self.solid))
         object.__setattr__(self, "emit_vis_blockers", bool(self.emit_vis_blockers))
@@ -616,6 +716,27 @@ class VmfMprefabInstance:
         object.__setattr__(self, "vis_blockers", tuple(self.vis_blockers))
         object.__setattr__(self, "zones", tuple(self.zones))
         object.__setattr__(self, "label", str(self.label or "").strip())
+        object.__setattr__(self, "source_format", str(self.source_format or "").strip().lower())
+        object.__setattr__(self, "collision_mode", str(self.collision_mode or "").strip().lower())
+        parsed_hulls = parse_collision_hulls(self.collision_hulls)
+        parsed_bounds = _parse_hull_bounds(self.collision_hull_bounds_hu)
+        if not parsed_bounds and parsed_hulls:
+            parsed_bounds = hull_bounds_from_collision_hulls(parsed_hulls)
+        object.__setattr__(self, "collision_hull_bounds_hu", parsed_bounds)
+        object.__setattr__(self, "collision_hulls", parsed_hulls)
+
+    @property
+    def scaled_bounds_min_hu(self) -> Vec3:
+        return scale_bounds_hu(self.bounds_min_hu, self.bounds_max_hu, self.scale)[0]
+
+    @property
+    def scaled_bounds_max_hu(self) -> Vec3:
+        return scale_bounds_hu(self.bounds_min_hu, self.bounds_max_hu, self.scale)[1]
+
+    @property
+    def scaled_size_hu(self) -> Vec3:
+        mn, mx = scale_bounds_hu(self.bounds_min_hu, self.bounds_max_hu, self.scale)
+        return (mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2])
 
     def to_prefab_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -629,6 +750,8 @@ class VmfMprefabInstance:
             "bounds_min_hu": [round(v, 4) for v in self.bounds_min_hu],
             "bounds_max_hu": [round(v, 4) for v in self.bounds_max_hu],
         }
+        if not is_identity_scale(self.scale):
+            out["scale"] = round(float(self.scale), 2)
         if self.skin != 0:
             out["skin"] = int(self.skin)
         if not self.solid:
@@ -643,6 +766,16 @@ class VmfMprefabInstance:
             out["zones"] = [z.to_dict() for z in self.zones]
         if self.label:
             out["label"] = self.label
+        if self.source_format:
+            out["source_format"] = self.source_format
+        if self.collision_mode:
+            out["collision_mode"] = self.collision_mode
+        if self.collision_hull_bounds_hu:
+            out["collision_hull_bounds_hu"] = [
+                [[round(v, 4) for v in mn], [round(v, 4) for v in mx]] for mn, mx in self.collision_hull_bounds_hu
+            ]
+        if self.collision_hulls:
+            out["collision_hulls"] = [h.to_dict() for h in self.collision_hulls]
         return out
 
     @classmethod
@@ -657,6 +790,7 @@ class VmfMprefabInstance:
             mpath = str(data.get("model_path") or f"{MPREFAB_MODEL_ROOT_POSIX}/{aid}/{aid}.mdl")
             origin = _as_vec3(data["origin"], "origin")
             angles = _as_vec3(data["angles"], "angles") if data.get("angles") is not None else (0.0, 0.0, 0.0)
+            scale = float(data.get("scale", MPREFAB_SCALE_DEFAULT))
             bmin = (
                 _as_vec3(data["bounds_min_hu"], "bounds_min_hu")
                 if data.get("bounds_min_hu") is not None
@@ -678,6 +812,7 @@ class VmfMprefabInstance:
             model_path=mpath,
             origin=origin,
             angles=angles,
+            scale=scale,
             skin=int(data.get("skin", 0)),
             solid=bool(data.get("solid", True)),
             emit_vis_blockers=bool(data.get("emit_vis_blockers", True)),
@@ -687,6 +822,10 @@ class VmfMprefabInstance:
             vis_blockers=vbs,
             zones=zones,
             label=str(data.get("label") or ""),
+            source_format=str(data.get("source_format") or ""),
+            collision_mode=str(data.get("collision_mode") or ""),
+            collision_hull_bounds_hu=_parse_hull_bounds(data.get("collision_hull_bounds_hu")),
+            collision_hulls=parse_collision_hulls(data.get("collision_hulls")),
         )
 
     @classmethod
@@ -697,6 +836,7 @@ class VmfMprefabInstance:
         origin: Vec3,
         *,
         yaw_degrees: float = 0.0,
+        scale: float = MPREFAB_SCALE_DEFAULT,
         skin: int = 0,
         solid: bool = True,
         emit_vis_blockers: bool = True,
@@ -710,8 +850,9 @@ class VmfMprefabInstance:
             model_path=definition.model_path,
             origin=origin,
             angles=(0.0, float(yaw_degrees) % 360.0, 0.0),
+            scale=scale,
             skin=skin,
-            solid=solid,
+            solid=bool(solid and definition.is_solid),
             emit_vis_blockers=emit_vis_blockers,
             emit_zones=emit_zones,
             bounds_min_hu=definition.bounds_min_hu,
@@ -719,6 +860,10 @@ class VmfMprefabInstance:
             vis_blockers=definition.vis_blockers,
             zones=definition.zones,
             label=label,
+            source_format=definition.source_format,
+            collision_mode=definition.collision_mode if definition.source_format == "glb" else "",
+            collision_hull_bounds_hu=definition.collision_hull_bounds_hu,
+            collision_hulls=definition.collision_hulls,
         )
 
 
@@ -777,75 +922,19 @@ def remove_vmf_mprefab(
     return replace(overlay, prefab_instances=kept)
 
 
-# ------------------------------------------------------------------ Counterpart & Symmetry Helpers
-
-
-def resolve_mprefab_counterpart_asset_id(
-    asset_id: str,
-    definitions_by_id: Mapping[str, MprefabDefinition],
-    *,
-    explicit_counterpart: str = "",
-    swap_factions: bool = True,
-) -> str:
-    """Resolve the mirrored ``BE <-> NF`` counterpart ``asset_id`` if one is configured/available."""
-
-    if not swap_factions:
-        return asset_id
-    if explicit_counterpart and (explicit_counterpart in definitions_by_id or not definitions_by_id):
-        return explicit_counterpart
-    defn = definitions_by_id.get(asset_id)
-    if defn is not None and defn.counterpart_asset_id:
-        if defn.counterpart_asset_id in definitions_by_id or not definitions_by_id:
-            return defn.counterpart_asset_id
-    if asset_id.startswith("nf_"):
-        cand = "be_" + asset_id[3:]
-        if cand in definitions_by_id:
-            return cand
-    elif asset_id.startswith("be_"):
-        cand = "nf_" + asset_id[3:]
-        if cand in definitions_by_id:
-            return cand
-    return asset_id
-
-
-def mprefab_symmetry_bucket_key(
-    asset_id: str,
-    definitions_by_id: Mapping[str, MprefabDefinition],
-    *,
-    explicit_counterpart: str = "",
-) -> str:
-    """Return a canonical bucket key pairing ``BE <-> NF`` counterparts into one symmetry group."""
-
-    cp = resolve_mprefab_counterpart_asset_id(
-        asset_id,
-        definitions_by_id,
-        explicit_counterpart=explicit_counterpart,
-        swap_factions=True,
-    )
-    return min(asset_id, cp)
-
-
-def mprefab_symmetric_yaw(yaw_degrees: float, mode: SymmetryMode) -> float:
-    """Compute the mirrored Source yaw angle (degrees, 0..360) for an ``.mprefab`` instance."""
-
-    yaw = float(yaw_degrees) % 360.0
-    if mode is SymmetryMode.POINT_180:
-        return (yaw + 180.0) % 360.0
-    if mode is SymmetryMode.MIRROR_X:
-        return (180.0 - yaw) % 360.0
-    if mode is SymmetryMode.MIRROR_Y:
-        return (-yaw) % 360.0
-    return yaw
-
-
 __all__ = [
     "MPREFAB_ASSET_ID_RE",
     "MPREFAB_MODEL_NAMESPACE",
     "MPREFAB_MODEL_ROOT_POSIX",
     "MPREFAB_PREFAB_KIND",
+    "MPREFAB_SCALE_DEFAULT",
+    "MPREFAB_SCALE_MAX",
+    "MPREFAB_SCALE_MIN",
+    "MPREFAB_SCALE_STEP",
     "MPREFAB_SCHEMA_VERSION",
     "MPREFAB_VIS_BLOCKER_MATERIAL",
     "MprefabAABB",
+    "MprefabCollisionHull",
     "MprefabDefinition",
     "MprefabInstance",
     "MprefabVisBlocker",
@@ -853,19 +942,26 @@ __all__ = [
     "VmfMprefabInstance",
     "WorldMprefabZone",
     "collect_mprefab_build_obstacles",
+    "collect_mprefab_playtest_obbs",
     "collect_vmf_mprefab_build_obstacles",
+    "collect_vmf_mprefab_playtest_obbs",
     "extract_vmf_mprefabs",
     "inscribed_world_vis_aabb",
+    "is_identity_scale",
     "map_mprefab_zone_type",
     "mprefab_symmetric_yaw",
     "mprefab_symmetry_bucket_key",
     "mprefab_world_obb_tuple",
     "next_vmf_mprefab_id",
     "normalize_mprefab_posix_path",
+    "quantize_mprefab_scale",
     "remove_vmf_mprefab",
     "resolve_mprefab_counterpart_asset_id",
     "resolve_mprefab_world_vis_blockers",
+    "resolve_rotated_obbs_xy",
+    "scale_bounds_hu",
     "transform_mprefab_zone_to_world",
     "upsert_vmf_mprefab",
     "validate_mprefab_asset_id",
+    "validate_mprefab_scale",
 ]

@@ -29,13 +29,17 @@ def add_entity_output_to_overlay(
     object_id: str,
     entry: "EntityOutputEntry",
 ) -> "VmfOverlayDocument | None":
-    """Return an updated overlay adding *entry* to *object_id* (base entity or added entity)."""
+    """Return an updated overlay adding *entry* to *object_id* (base entity, added entity, or brush entity)."""
     from .vmf_io_graph import EntityIoOverride
+
+    doc = backend.overlay
+    bent = doc.brush_entity_by_id(object_id) if hasattr(doc, "brush_entity_by_id") else None
+    if bent is not None:
+        return doc.with_brush_entity(bent.with_connections((*bent.connections, entry.as_pair())))
 
     obj = backend.objects.get(object_id)
     if obj is None or obj.locked or obj.origin_layer == "procedural_zone":
         return None
-    doc = backend.overlay
     if obj.hammer_id is not None:
         eid = _next_io_entry_id(doc, obj.hammer_id)
         ov = EntityIoOverride(
@@ -70,10 +74,21 @@ def update_entity_output_in_overlay(
     """Return an updated overlay modifying one existing output row on *object_id*."""
     from .vmf_io_graph import EntityIoOverride
 
+    doc = backend.overlay
+    bent = doc.brush_entity_by_id(object_id) if hasattr(doc, "brush_entity_by_id") else None
+    if bent is not None:
+        if added_index is None:
+            return None
+        idx = int(added_index)
+        if not (0 <= idx < len(bent.connections)):
+            return None
+        conns = list(bent.connections)
+        conns[idx] = entry.as_pair()
+        return doc.with_brush_entity(bent.with_connections(conns))
+
     obj = backend.objects.get(object_id)
     if obj is None or obj.locked or obj.origin_layer == "procedural_zone":
         return None
-    doc = backend.overlay
     if obj.hammer_id is not None:
         hid = obj.hammer_id
         if base_index is not None:
@@ -142,10 +157,20 @@ def remove_entity_output_from_overlay(
     """Return an updated overlay removing one output row non-destructively from *object_id*."""
     from .vmf_io_graph import EntityIoOverride
 
+    doc = backend.overlay
+    bent = doc.brush_entity_by_id(object_id) if hasattr(doc, "brush_entity_by_id") else None
+    if bent is not None:
+        if added_index is None:
+            return None
+        idx = int(added_index)
+        if not (0 <= idx < len(bent.connections)):
+            return None
+        conns = tuple(c for i, c in enumerate(bent.connections) if i != idx)
+        return doc.with_brush_entity(bent.with_connections(conns))
+
     obj = backend.objects.get(object_id)
     if obj is None or obj.locked or obj.origin_layer == "procedural_zone":
         return None
-    doc = backend.overlay
     if obj.hammer_id is not None:
         hid = obj.hammer_id
         if base_index is not None:

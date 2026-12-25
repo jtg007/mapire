@@ -11,6 +11,12 @@ from dataclasses import dataclass, field
 import math
 from pathlib import Path
 import random
+
+from core.stock_prop_scaling import (
+    is_identity_prop_scale,
+    parse_prop_skin_index,
+    validate_scalable_stock_prop,
+)
 from threading import Event
 from typing import Any, Literal, Sequence
 
@@ -239,6 +245,7 @@ class VmfEmpiresService:
         z: float | None = None,
         yaw_deg: float = 0.0,
         z_offset_hu: float = 0.0,
+        scale: float = 1.0,
     ) -> SceneObject | None:
         be = self.scene_controller.vmf_backend
         if be is None:
@@ -258,6 +265,7 @@ class VmfEmpiresService:
             z=eff_z,
             yaw_deg=yaw_deg,
             mirror_axis=self.mirror_axis if self.mirror_axis.enabled else None,
+            scale=scale,
         )
         self._last_placement_result = res
         if not res.primary_object_ids:
@@ -276,6 +284,7 @@ class VmfEmpiresService:
         radius_hu: float = 320.0,
         count: int = 6,
         z_offset_hu: float = 0.0,
+        scale: float = 1.0,
     ) -> tuple[SceneObject, ...]:
         """Scatter a deterministic ground-snapped VMF prop cluster in 1 atomic Undo step."""
         be = self.scene_controller.vmf_backend
@@ -289,6 +298,11 @@ class VmfEmpiresService:
         created_entities: list[AddedEntity] = []
         created_ids: list[str] = []
         base_kv = tuple((str(k), str(v)) for k, v in entry.default_keyvalues)
+        eff_scale = 1.0
+        if not is_identity_prop_scale(scale) and entry.classname.strip().lower() == "prop_static":
+            eff_scale = validate_scalable_stock_prop(
+                entry.classname, entry.model, scale, skin=parse_prop_skin_index(None, base_kv), require_model=True, strict_grid=False
+            )
         for i in range(n):
             angle = (2.0 * math.pi * i / float(n)) + rng.uniform(-0.35, 0.35)
             dist = 0.0 if i == 0 else rad * math.sqrt(rng.uniform(0.15, 1.0))
@@ -306,6 +320,7 @@ class VmfEmpiresService:
                 model=entry.model,
                 keyvalues=base_kv,
                 kind=entry.kind,
+                scale=eff_scale,
             )
             doc = doc.with_added_entity(ent)
             created_entities.append(ent)

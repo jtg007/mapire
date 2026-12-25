@@ -1,0 +1,168 @@
+//! File tool operations (`execute_file_op`), IPC client backend, and GUI handover client.
+
+use std::path::Path;
+
+use omni_session::{Session, SessionHandoverBundle, StarterOptions};
+use serde_json::{Value, json};
+
+use crate::backend::McpBackend;
+use crate::error::McpBridgeError;
+use crate::ipc::ipc_call;
+use crate::protocol::{FileOp, ToolRequest};
+
+pub(crate) fn execute_file_op(
+    session: &mut Session,
+    op: FileOp,
+    path: Option<&str>,
+    starter: Option<&str>,
+) -> Result<Value, McpBridgeError> {
+    let (ipc_ep, is_headless) = session.owner_ipc();
+    let restore_ipc = |sess: &mut Session| {
+        if ipc_ep.is_some() || is_headless {
+            let _ = sess.set_owner_ipc_endpoint(ipc_ep.clone(), is_headless);
+        }
+    };
+    match op {
+        FileOp::New => {
+            *session = match path {
+                Some(p) if !p.trim().is_empty() => Session::new_in(Path::new(p))?,
+                _ => Session::new_in_memory(),
+            };
+            restore_ipc(session);
+            Ok(json!({
+                "op": "new",
+                "project_dir": session.project_dir().map(|p| p.display().to_string()),
+                "blocks": session.map().blocks.len(),
+                "entities": session.map().entities.len(),
+                "selection": session.selection(),
+            }))
+        }
+        FileOp::NewEmpires => {
+            let opts = match starter {
+                Some(spec) => StarterOptions::parse(spec).map_err(McpBridgeError::Protocol)?,
+                None => StarterOptions::default(),
+            };
+            *session = match path {
+                Some(p) if !p.trim().is_empty() => {
+                    Session::new_from_starter_in(&opts, Path::new(p))?
+                }
+                _ => Session::new_from_starter(&opts)?,
+            };
+            restore_ipc(session);
+            Ok(json!({
+                "op": "new_empires",
+                "project_dir": session.project_dir().map(|p| p.display().to_string()),
+                "blocks": session.map().blocks.len(),
+                "entities": session.map().entities.len(),
+                "selection": session.selection(),
+            }))
+        }
+        FileOp::Open => {
+            let p = require_path("open", path)?;
+            session.open_into(Path::new(p))?;
+            restore_ipc(session);
+            Ok(json!({
+                "op": "open",
+                "project_dir": session.project_dir().map(|d| d.display().to_string()),
+                "blocks": session.map().blocks.len(),
+                "entities": session.map().entities.len(),
+                "recovered_from_autosave": session.recovered_from_autosave(),
+                "dirty": session.dirty(),
+                "selection": session.selection(),
+            }))
+        }
+        FileOp::Save => {
+            match path {
+                Some(p) if !p.trim().is_empty() => session.save_as(Path::new(p))?,
+                _ => session.save()?,
+            }
+            Ok(json!({
+                "op": "save",
+                "project_dir": session.project_dir().map(|d| d.display().to_string()),
+                "dirty": session.dirty(),
+                "selection": session.selection(),
+            }))
+        }
+        FileOp::ExportVmf => {
+            let p = require_path("export_vmf", path)?;
+            session.export_vmf(Path::new(p))?;
+            Ok(json!({
+                "op": "export_vmf",
+                "path": p,
+                "blocks": session.map().blocks.len(),
+                "entities": session.map().entities.len(),
+                "selection": session.selection(),
+            }))
+        }
+        FileOp::ImportVmf => {
+            let p = require_path("import_vmf", path)?;
+            *session = Session::import_vmf(Path::new(p))?;
+            restore_ipc(session);
+            Ok(json!({
+                "op": "import_vmf",
+                "source_vmf": session.source_vmf().map(|d| d.display().to_string()),
+                "blocks": session.map().blocks.len(),
+                "entities": session.map().entities.len(),
+                "selection": session.selection(),
+            }))
+        }
+    }
+}
+
+fn require_path<'a>(op_name: &str, path: Option<&'a str>) -> Result<&'a str, McpBridgeError> {
+    match path.map(str::trim) {
+        Some(p) if !p.is_empty() => Ok(p),
+        _ => Err(McpBridgeError::Protocol(format!(
+            "`file` op `{op_name}` requires a non-empty `path`. Expected: {{\"op\":\"{op_name}\",\"path\":\"...\"}}"
+        ))),
+    }
+}
+
+/// Client backend forwarding all 8 MCP tools over `interprocess` local IPC to a live owner.
+pub struct IpcClientBackend {
+    endpoint: String,
+    app_version: String,
+}
+
+impl IpcClientBackend {
+    pub fn new(endpoint: impl Into<String>) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        }
+    }
+
+    pub fn with_version(endpoint: impl Into<String>, app_version: impl Into<String>) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            app_version: app_version.into(),
+        }
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+}
+
+impl McpBackend for IpcClientBackend {
+    fn execute(&self, request: ToolRequest) -> Result<Value, McpBridgeError> {
+        ipc_call(&self.endpoint, &self.app_version, &request)
+    }
+}
+
+/// Requests a running headless `omni mcp` owner at `agent_endpoint` to transfer its live map,
+/// full undo/redo history, and single-owner lock to an opening `omni edit` window (`BAUPLAN.md` §4).
+pub fn request_gui_handover(
+    agent_endpoint: &str,
+    new_gui_endpoint: Option<String>,
+) -> Result<SessionHandoverBundle, McpBridgeError> {
+    let val = ipc_call(
+        agent_endpoint,
+        env!("CARGO_PKG_VERSION"),
+        &ToolRequest::HandoverToGui {
+            new_endpoint: new_gui_endpoint,
+        },
+    )?;
+    serde_json::from_value(val)
+        .map_err(|e| McpBridgeError::Protocol(format!("decode session handover bundle: {e}")))
+}

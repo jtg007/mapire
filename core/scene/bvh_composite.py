@@ -17,235 +17,13 @@ import numpy as np
 
 from ..terrain.heightfield import HeightField
 from .bvh import TriangleBVH, _BVHNode
+from .bvh_heightfield import (
+    derive_primary_heightfield_from_arrays,
+    fill_heightfield_voids,
+    rasterize_bvh_triangles_to_z_grid,
+)
 from .bvh_native import rasterize_triangle_bvh_to_z_grid, refit_native_triangle_bvh
 from .interfaces import SceneBounds, SurfaceHit, TriangleMeshData
-
-
-def fill_heightfield_voids(z_grid: np.ndarray, *, min_z: float) -> np.ndarray:
-    """Fill any non-finite void cells in ``z_grid`` via fast 4-direction dilation."""
-    gh, gw = z_grid.shape
-    valid_mask = np.isfinite(z_grid)
-    if not np.any(valid_mask):
-        out = z_grid.copy()
-        out.fill(float(min_z))
-        return out
-    if np.all(valid_mask):
-        return z_grid
-
-    fallback = float(np.median(z_grid[valid_mask]))
-    filled = z_grid.copy()
-    for _ in range(max(gw, gh)):
-        missing = ~np.isfinite(filled)
-        if not np.any(missing):
-            break
-        nbr_sum = np.zeros_like(filled)
-        nbr_cnt = np.zeros((gh, gw), dtype=np.int32)
-        for sr, dr in ((slice(1, None), slice(None, -1)), (slice(None, -1), slice(1, None))):
-            ok = np.isfinite(filled[sr, :])
-            nbr_sum[dr, :] += np.where(ok, filled[sr, :], 0.0)
-            nbr_cnt[dr, :] += ok
-        for sc, dc in ((slice(1, None), slice(None, -1)), (slice(None, -1), slice(1, None))):
-            ok = np.isfinite(filled[:, sc])
-            nbr_sum[:, dc] += np.where(ok, filled[:, sc], 0.0)
-            nbr_cnt[:, dc] += ok
-        can_fill = missing & (nbr_cnt > 0)
-        if not np.any(can_fill):
-            break
-        filled[can_fill] = nbr_sum[can_fill] / nbr_cnt[can_fill]
-    still_missing = ~np.isfinite(filled)
-    if np.any(still_missing):
-        filled[still_missing] = fallback
-    return filled
-
-
-def rasterize_bvh_triangles_to_z_grid(
-    v0_all: np.ndarray,
-    e1_all: np.ndarray,
-    e2_all: np.ndarray,
-    normals_all: np.ndarray,
-    kinds_all: np.ndarray,
-    tri_min_xy_all: np.ndarray,
-    tri_max_xy_all: np.ndarray,
-    bounds: SceneBounds,
-    *,
-    grid_width: int,
-    grid_height: int,
-    z_grid: np.ndarray | None = None,
-    allow_vertical_fallback: bool = True,
-    tri_mask: np.ndarray | None = None,
-    cell_clip: tuple[int, int, int, int] | None = None,
-) -> np.ndarray:
-    """Rasterize upward-facing non-water BVH triangles into a max-Z ``(gh, gw)`` float64 grid.
-
-    Optional *tri_mask* and *cell_clip* ``(r0, r1, c0, c1)`` restrict rasterization to a
-    dirty patch rectangle during incremental displacement sculpt updates.
-    """
-    gw = max(2, int(grid_width))
-    gh = max(2, int(grid_height))
-    out = np.full((gh, gw), -np.inf, dtype=np.float64) if z_grid is None else z_grid
-    if v0_all.shape[0] == 0:
-        return out
-
-    not_water = kinds_all != TriangleMeshData.KIND_WATER
-    if tri_mask is not None:
-        not_water = not_water & tri_mask
-    is_disp = kinds_all == TriangleMeshData.KIND_DISPLACEMENT
-    nz = normals_all[:, 2]
-    mask = not_water & ((nz >= 0.1) | (is_disp & (np.abs(nz) >= 0.1)))
-    if not np.any(mask):
-        if allow_vertical_fallback:
-            mask = not_water
-        else:
-            return out
-    if not np.any(mask):
-        return out
-
-    v0 = v0_all[mask]
-    e1 = e1_all[mask]
-    e2 = e2_all[mask]
-    tmin = tri_min_xy_all[mask]
-    tmax = tri_max_xy_all[mask]
-    det = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
-    good_det = np.abs(det) > 1e-6
-    v0 = v0[good_det]
-    e1 = e1[good_det]
-    e2 = e2[good_det]
-    tmin = tmin[good_det]
-    tmax = tmax[good_det]
-    det = det[good_det]
-    if v0.shape[0] == 0:
-        return out
-    inv_det = 1.0 / det
-
-    step_x = bounds.width_hu / (gw - 1)
-    step_y = bounds.height_hu / (gh - 1)
-    inv_sx = 1.0 / step_x
-    inv_sy = 1.0 / step_y
-
-    clip_r0, clip_r1, clip_c0, clip_c1 = (
-        cell_clip if cell_clip is not None else (0, gh - 1, 0, gw - 1)
-    )
-    c0 = np.clip(np.ceil((tmin[:, 0] - bounds.min_x) * inv_sx - 1e-5).astype(np.int32), clip_c0, clip_c1)
-    c1 = np.clip(np.floor((tmax[:, 0] - bounds.min_x) * inv_sx + 1e-5).astype(np.int32), clip_c0, clip_c1)
-    r0 = np.clip(np.ceil((tmin[:, 1] - bounds.min_y) * inv_sy - 1e-5).astype(np.int32), clip_r0, clip_r1)
-    r1 = np.clip(np.floor((tmax[:, 1] - bounds.min_y) * inv_sy + 1e-5).astype(np.int32), clip_r0, clip_r1)
-
-    has_cells = (c1 >= c0) & (r1 >= r0)
-    if not np.any(has_cells):
-        return out
-
-    v0 = v0[has_cells]
-    e1 = e1[has_cells]
-    e2 = e2[has_cells]
-    inv_det = inv_det[has_cells]
-    c0, c1, r0, r1 = c0[has_cells], c1[has_cells], r0[has_cells], r1[has_cells]
-    cx = (c1 - c0 + 1).astype(np.int64)
-    cy = (r1 - r0 + 1).astype(np.int64)
-    areas = cx * cy
-
-    small = areas <= 64
-    if np.any(small):
-        s_idx = np.nonzero(small)[0]
-        s_areas = areas[small]
-        chunk_start = 0
-        n_small = int(s_idx.size)
-        while chunk_start < n_small:
-            cum = np.cumsum(s_areas[chunk_start:])
-            cut = int(np.searchsorted(cum, 500_000, side="right"))
-            chunk_end = max(chunk_start + 1, chunk_start + cut)
-            sub = s_idx[chunk_start:chunk_end]
-            sub_areas = s_areas[chunk_start:chunk_end]
-            total = int(sub_areas.sum())
-            tri_rep = np.repeat(sub, sub_areas)
-            starts = np.cumsum(sub_areas) - sub_areas
-            local = np.arange(total, dtype=np.int64) - np.repeat(starts, sub_areas)
-            cx_rep = np.repeat(cx[sub], sub_areas)
-            dr = local // cx_rep
-            dc = local - dr * cx_rep
-            gr = (np.repeat(r0[sub], sub_areas) + dr).astype(np.int32)
-            gc = (np.repeat(c0[sub], sub_areas) + dc).astype(np.int32)
-            px = bounds.min_x + gc * step_x
-            py = bounds.min_y + gr * step_y
-
-            sv0 = v0[tri_rep]
-            se1 = e1[tri_rep]
-            se2 = e2[tri_rep]
-            sidet = inv_det[tri_rep]
-            dx = px - sv0[:, 0]
-            dy = py - sv0[:, 1]
-            u = (dx * se2[:, 1] - dy * se2[:, 0]) * sidet
-            v = (se1[:, 0] * dy - se1[:, 1] * dx) * sidet
-            inside = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0 + 1e-4)
-            if np.any(inside):
-                pz = sv0[inside, 2] + u[inside] * se1[inside, 2] + v[inside] * se2[inside, 2]
-                np.maximum.at(out, (gr[inside], gc[inside]), pz)
-            chunk_start = chunk_end
-
-    large = np.nonzero(~small)[0]
-    if large.size > 0:
-        xs_all = bounds.min_x + np.arange(gw, dtype=np.float64) * step_x
-        ys_all = bounds.min_y + np.arange(gh, dtype=np.float64) * step_y
-        for tid in large.tolist():
-            gc = np.arange(int(c0[tid]), int(c1[tid]) + 1)
-            gr = np.arange(int(r0[tid]), int(r1[tid]) + 1)
-            gx, gy = np.meshgrid(xs_all[gc], ys_all[gr])
-            dx = gx - float(v0[tid, 0])
-            dy = gy - float(v0[tid, 1])
-            sidet = float(inv_det[tid])
-            u = (dx * float(e2[tid, 1]) - dy * float(e2[tid, 0])) * sidet
-            v = (float(e1[tid, 0]) * dy - float(e1[tid, 1]) * dx) * sidet
-            inside = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0 + 1e-4)
-            if np.any(inside):
-                pz = float(v0[tid, 2]) + u[inside] * float(e1[tid, 2]) + v[inside] * float(e2[tid, 2])
-                sub_grid = out[int(r0[tid]) : int(r1[tid]) + 1, int(c0[tid]) : int(c1[tid]) + 1]
-                sub_grid[inside] = np.maximum(sub_grid[inside], pz)
-    return out
-
-
-def derive_primary_heightfield_from_arrays(
-    v0: np.ndarray,
-    e1: np.ndarray,
-    e2: np.ndarray,
-    normals: np.ndarray,
-    kinds: np.ndarray,
-    tri_min_xy: np.ndarray,
-    tri_max_xy: np.ndarray,
-    bounds: SceneBounds,
-    *,
-    grid_width: int = 257,
-    grid_height: int = 257,
-) -> HeightField:
-    """Project upward-facing solid/displacement triangles onto a finite 2D ``HeightField``."""
-    gw = max(2, int(grid_width))
-    gh = max(2, int(grid_height))
-    if v0.shape[0] == 0:
-        return HeightField(
-            np.full((gh, gw), bounds.min_z, dtype=np.float64),
-            world_width_hu=bounds.width_hu,
-            world_height_hu=bounds.height_hu,
-            origin_x_hu=bounds.center_x,
-            origin_y_hu=bounds.center_y,
-        )
-    z_grid = rasterize_bvh_triangles_to_z_grid(
-        v0,
-        e1,
-        e2,
-        normals,
-        kinds,
-        tri_min_xy,
-        tri_max_xy,
-        bounds,
-        grid_width=gw,
-        grid_height=gh,
-    )
-    z_grid = fill_heightfield_voids(z_grid, min_z=bounds.min_z)
-    return HeightField(
-        z_grid,
-        world_width_hu=bounds.width_hu,
-        world_height_hu=bounds.height_hu,
-        origin_x_hu=bounds.center_x,
-        origin_y_hu=bounds.center_y,
-    )
 
 
 def _empty_mesh_like(mesh: TriangleMeshData) -> TriangleMeshData:
@@ -495,24 +273,20 @@ def refit_triangle_bvh_vertex_z(
     return out, changed_aabb
 
 
-def _union_scene_bounds(static_bvh: TriangleBVH, disp_bvh: TriangleBVH) -> SceneBounds:
-    has_s = static_bvh.triangle_count > 0
-    has_d = disp_bvh.triangle_count > 0
-    if has_s and has_d:
-        sb, db = static_bvh.bounds, disp_bvh.bounds
-        return SceneBounds(
-            min(sb.min_x, db.min_x),
-            max(sb.max_x, db.max_x),
-            min(sb.min_y, db.min_y),
-            max(sb.max_y, db.max_y),
-            min(sb.min_z, db.min_z),
-            max(sb.max_z, db.max_z),
-        )
-    if has_s:
-        return static_bvh.bounds
-    if has_d:
-        return disp_bvh.bounds
-    return SceneBounds(-512.0, 512.0, -512.0, 512.0, 0.0, 0.0)
+def _union_scene_bounds(*bvhs: TriangleBVH | None) -> SceneBounds:
+    non_empty = [b.bounds for b in bvhs if b is not None and b.triangle_count > 0]
+    if not non_empty:
+        return SceneBounds(-512.0, 512.0, -512.0, 512.0, 0.0, 0.0)
+    if len(non_empty) == 1:
+        return non_empty[0]
+    return SceneBounds(
+        min(b.min_x for b in non_empty),
+        max(b.max_x for b in non_empty),
+        min(b.min_y for b in non_empty),
+        max(b.max_y for b in non_empty),
+        min(b.min_z for b in non_empty),
+        max(b.max_z for b in non_empty),
+    )
 
 
 def _xy_grid_key(bounds: SceneBounds, grid_width: int, grid_height: int) -> tuple[float, float, float, float, int, int]:
@@ -527,7 +301,7 @@ def _xy_grid_key(bounds: SceneBounds, grid_width: int, grid_height: int) -> tupl
 
 
 class CompositeBVH:
-    """Two-tier BVH splitting immutable static world brushes from dynamic displacements.
+    """Four-tier BVH splitting static world brushes, displacements, convex brushes, and ``.mprefab`` hulls.
 
     Implements the complete :class:`TriangleBVH` query interface with deterministic parity.
     """
@@ -538,13 +312,17 @@ class CompositeBVH:
         displacement_bvh: TriangleBVH,
         full_mesh: TriangleMeshData,
         *,
+        brush_bvh: TriangleBVH | None = None,
+        mprefab_bvh: TriangleBVH | None = None,
         static_hf_cache: tuple[tuple[float, float, float, float, int, int], np.ndarray] | None = None,
         disp_hf_cache: tuple[tuple[float, float, float, float, int, int], np.ndarray] | None = None,
     ) -> None:
         self._static_bvh = static_bvh
         self._disp_bvh = displacement_bvh
+        self._brush_bvh = brush_bvh if (brush_bvh is not None and brush_bvh.triangle_count > 0) else None
+        self._mprefab_bvh = mprefab_bvh if (mprefab_bvh is not None and mprefab_bvh.triangle_count > 0) else None
         self._mesh = full_mesh
-        self._bounds = _union_scene_bounds(static_bvh, displacement_bvh)
+        self._bounds = _union_scene_bounds(static_bvh, displacement_bvh, self._brush_bvh, self._mprefab_bvh)
         self._static_hf_cache = static_hf_cache
         self._disp_hf_cache = disp_hf_cache
         parts: list[TriangleBVH] = []
@@ -552,6 +330,10 @@ class CompositeBVH:
             parts.append(static_bvh)
         if displacement_bvh.triangle_count > 0:
             parts.append(displacement_bvh)
+        if self._brush_bvh is not None:
+            parts.append(self._brush_bvh)
+        if self._mprefab_bvh is not None:
+            parts.append(self._mprefab_bvh)
         self._non_empty_bvhs: tuple[TriangleBVH, ...] = tuple(parts)
 
     @classmethod
@@ -563,13 +345,34 @@ class CompositeBVH:
             mesh,
         )
 
+    @classmethod
+    def from_dynamic_layers(
+        cls,
+        *,
+        brush_mesh: TriangleMeshData | None = None,
+        mprefab_mesh: TriangleMeshData | None = None,
+        leaf_size: int = 32,
+    ) -> "CompositeBVH":
+        """Build a pure dynamic ``CompositeBVH`` for procedural convex brushes & ``.mprefab`` collision hulls."""
+        empty_mesh = TriangleMeshData(
+            vertices=np.zeros((0, 3), dtype=np.float32),
+            indices=np.zeros((0, 3), dtype=np.int32),
+            surface_kinds=np.zeros((0,), dtype=np.uint8),
+            source_ids=np.zeros((0,), dtype=np.int32),
+            face_colors=np.zeros((0, 3), dtype=np.float32),
+        )
+        empty_bvh = TriangleBVH(empty_mesh, leaf_size=leaf_size)
+        b_bvh = TriangleBVH(brush_mesh, leaf_size=leaf_size) if (brush_mesh is not None and brush_mesh.triangle_count > 0) else None
+        m_bvh = TriangleBVH(mprefab_mesh, leaf_size=leaf_size) if (mprefab_mesh is not None and mprefab_mesh.triangle_count > 0) else None
+        return cls(empty_bvh, empty_bvh, empty_mesh, brush_bvh=b_bvh, mprefab_bvh=m_bvh)
+
     @property
     def bounds(self) -> SceneBounds:
         return self._bounds
 
     @property
     def triangle_count(self) -> int:
-        return self._static_bvh.triangle_count + self._disp_bvh.triangle_count
+        return sum(sub.triangle_count for sub in self._non_empty_bvhs)
 
     @property
     def mesh(self) -> TriangleMeshData:
@@ -582,6 +385,74 @@ class CompositeBVH:
     @property
     def displacement_bvh(self) -> TriangleBVH:
         return self._disp_bvh
+
+    @property
+    def brush_bvh(self) -> TriangleBVH | None:
+        return self._brush_bvh
+
+    @property
+    def mprefab_bvh(self) -> TriangleBVH | None:
+        return self._mprefab_bvh
+
+    def with_updated_brushes(
+        self,
+        brush_mesh: TriangleMeshData | None,
+        *,
+        leaf_size: int = 32,
+    ) -> "CompositeBVH":
+        """Create a new immutable ``CompositeBVH`` swapping only the dynamic convex-brush branch."""
+        if brush_mesh is None or brush_mesh.triangle_count == 0:
+            if self._brush_bvh is None:
+                return self
+            new_brush_bvh = None
+        else:
+            new_brush_bvh = TriangleBVH(brush_mesh, leaf_size=leaf_size)
+        return CompositeBVH(
+            self._static_bvh,
+            self._disp_bvh,
+            self._mesh,
+            brush_bvh=new_brush_bvh,
+            mprefab_bvh=self._mprefab_bvh,
+            static_hf_cache=self._static_hf_cache,
+            disp_hf_cache=self._disp_hf_cache,
+        )
+
+    def with_updated_mprefabs(
+        self,
+        mprefab_mesh: TriangleMeshData | None,
+        *,
+        leaf_size: int = 32,
+    ) -> "CompositeBVH":
+        """Create a new immutable ``CompositeBVH`` swapping only the dynamic ``.mprefab`` hull branch."""
+        if mprefab_mesh is None or mprefab_mesh.triangle_count == 0:
+            if self._mprefab_bvh is None:
+                return self
+            new_mp_bvh = None
+        else:
+            new_mp_bvh = TriangleBVH(mprefab_mesh, leaf_size=leaf_size)
+        return CompositeBVH(
+            self._static_bvh,
+            self._disp_bvh,
+            self._mesh,
+            brush_bvh=self._brush_bvh,
+            mprefab_bvh=new_mp_bvh,
+            static_hf_cache=self._static_hf_cache,
+            disp_hf_cache=self._disp_hf_cache,
+        )
+
+    def with_replaced_static_bvh(self, new_static_bvh: TriangleBVH) -> "CompositeBVH":
+        """Create a new immutable ``CompositeBVH`` swapping only ``static_bvh`` (on base-solid thaw/reset)."""
+        if new_static_bvh is self._static_bvh:
+            return self
+        return CompositeBVH(
+            new_static_bvh,
+            self._disp_bvh,
+            self._mesh,
+            brush_bvh=self._brush_bvh,
+            mprefab_bvh=self._mprefab_bvh,
+            static_hf_cache=None,
+            disp_hf_cache=self._disp_hf_cache,
+        )
 
     def iter_triangle_bvhs(self) -> tuple[TriangleBVH, ...]:
         """Return all non-empty underlying ``TriangleBVH`` trees."""
@@ -659,6 +530,8 @@ class CompositeBVH:
             self._static_bvh,
             new_disp_bvh,
             new_full_mesh,
+            brush_bvh=self._brush_bvh,
+            mprefab_bvh=self._mprefab_bvh,
             static_hf_cache=self._static_hf_cache,
             disp_hf_cache=next_disp_hf_cache,
         )
@@ -679,17 +552,14 @@ class CompositeBVH:
             return self._non_empty_bvhs[0].sample_layers_at(
                 x, y, include_water=include_water, min_upward_nz=min_upward_nz
             )
-        s_hits = self._static_bvh.sample_layers_at(
-            x, y, include_water=include_water, min_upward_nz=min_upward_nz
-        )
-        d_hits = self._disp_bvh.sample_layers_at(
-            x, y, include_water=include_water, min_upward_nz=min_upward_nz
-        )
-        if not s_hits:
-            return d_hits
-        if not d_hits:
-            return s_hits
-        merged = sorted((*s_hits, *d_hits), key=lambda h: -h.z)
+        collected: list[SurfaceHit] = []
+        for sub in self._non_empty_bvhs:
+            collected.extend(
+                sub.sample_layers_at(x, y, include_water=include_water, min_upward_nz=min_upward_nz)
+            )
+        if not collected:
+            return ()
+        merged = sorted(collected, key=lambda h: -h.z)
         out: list[SurfaceHit] = []
         last_z: float | None = None
         for hit in merged:
@@ -871,6 +741,11 @@ class CompositeBVH:
             self._disp_hf_cache = (key, disp_z)
 
         combined = np.maximum(static_z, disp_z)
+        if self._brush_bvh is not None and self._brush_bvh.triangle_count > 0:
+            brush_z = rasterize_triangle_bvh_to_z_grid(
+                self._brush_bvh, b, grid_width=gw, grid_height=gh, allow_vertical_fallback=False
+            )
+            combined = np.maximum(combined, brush_z)
         if not np.any(np.isfinite(combined)):
             # Rare fallback when map contains only vertical non-water walls (matches monolithic TriangleBVH)
             for sub in self._non_empty_bvhs:

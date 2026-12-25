@@ -404,7 +404,12 @@ def step_vehicle_vphysics(
     cand_x = state.x + vx * dt
     cand_y = state.y + vy * dt
     cand_x, cand_y = world.resolve_obstacles_xy(
-        cand_x, cand_y, vspec.radius_hu, z=state.z, agent_height_hu=vspec.gunner_eye_z_hu + 24.0
+        cand_x,
+        cand_y,
+        vspec.radius_hu,
+        z=state.z,
+        agent_height_hu=vspec.gunner_eye_z_hu + 24.0,
+        prev_xy=(state.x, state.y),
     )
     cand_x, cand_y, hit_border = world.clamp_world_xy(cand_x, cand_y, vspec.radius_hu)
 
@@ -518,8 +523,109 @@ def step_vehicle_vphysics(
     )
 
 
+def resolve_surface_walls_xy(
+    surface_raycast: object,
+    prev_x: float,
+    prev_y: float,
+    cand_x: float,
+    cand_y: float,
+    agent_radius_hu: float,
+    *,
+    z: float,
+    agent_height_hu: float = 72.0,
+    step_height_hu: float = 36.0,
+) -> tuple[float, float]:
+    """Sweep horizontal BVH rays from ``(prev_x, prev_y)`` to ``(cand_x, cand_y)`` to stop/slide on steep solid walls.
+
+    Ignores driveable/walkable slopes (``|nz| >= 0.65``, i.e. <= ~49 deg), curbs below
+    ``step_height_hu``, and overhead lintels/bridges above ``agent_height_hu``.
+    """
+
+    if not callable(surface_raycast):
+        return float(cand_x), float(cand_y)
+    dx = float(cand_x) - float(prev_x)
+    dy = float(cand_y) - float(prev_y)
+    step_dist = math.hypot(dx, dy)
+    if step_dist <= 1e-6:
+        return float(cand_x), float(cand_y)
+    ux = dx / step_dist
+    uy = dy / step_dist
+    rx = -uy
+    ry = ux
+    ar = max(4.0, float(agent_radius_hu))
+    sh = max(8.0, float(step_height_hu))
+    ah = max(sh + 24.0, float(agent_height_hu))
+    z_lo = float(z) + sh + 12.0
+    z_hi = float(z) + max(sh + 24.0, ah - 12.0)
+    z_levels = (z_lo, z_hi) if z_hi > z_lo + 12.0 else (z_lo,)
+    lateral_probes = (
+        (0.0, ar),
+        (-ar * 0.70, ar * 0.714),
+        (ar * 0.70, ar * 0.714),
+    )
+
+    best_allow = step_dist
+    best_norm: tuple[float, float] | None = None
+    for lat, fwd_ext in lateral_probes:
+        ox = float(prev_x) + rx * lat
+        oy = float(prev_y) + ry * lat
+        ray_len = step_dist + fwd_ext + 1.0
+        for pz in z_levels:
+            hit = surface_raycast((ox, oy, pz), (ux, uy, 0.0), ray_len)
+            if hit is None:
+                continue
+            norm = getattr(hit, "normal", None)
+            if norm is None or len(norm) < 3:
+                continue
+            nx, ny, nz = float(norm[0]), float(norm[1]), float(norm[2])
+            if abs(nz) >= 0.65:
+                continue
+            dist = float(getattr(hit, "distance_hu", ray_len))
+            allow = max(0.0, dist - fwd_ext - 1.0)
+            if allow < best_allow:
+                best_allow = allow
+                h_len = math.hypot(nx, ny)
+                if h_len > 1e-6:
+                    wnx, wny = nx / h_len, ny / h_len
+                    if ux * wnx + uy * wny > 0.0:
+                        wnx, wny = -wnx, -wny
+                    best_norm = (wnx, wny)
+                else:
+                    best_norm = (-ux, -uy)
+
+    if best_norm is None or best_allow >= step_dist:
+        return float(cand_x), float(cand_y)
+
+    cx = float(prev_x) + ux * best_allow
+    cy = float(prev_y) + uy * best_allow
+    rem = max(0.0, step_dist - best_allow)
+    if rem > 1e-4:
+        wnx, wny = best_norm
+        rem_dx = ux * rem
+        rem_dy = uy * rem
+        inward = rem_dx * wnx + rem_dy * wny
+        slide_dx = rem_dx - inward * wnx
+        slide_dy = rem_dy - inward * wny
+        slide_len = math.hypot(slide_dx, slide_dy)
+        if slide_len > 1e-3:
+            sux, suy = slide_dx / slide_len, slide_dy / slide_len
+            blocked_slide = False
+            for pz in z_levels:
+                shit = surface_raycast((cx, cy, pz), (sux, suy, 0.0), slide_len + ar + 1.0)
+                if shit is not None:
+                    sn = getattr(shit, "normal", None)
+                    if sn is not None and abs(float(sn[2])) < 0.65 and float(getattr(shit, "distance_hu", 0.0)) < slide_len + ar:
+                        blocked_slide = True
+                        break
+            if not blocked_slide:
+                cx += slide_dx
+                cy += slide_dy
+    return cx, cy
+
+
 __all__ = [
     "VehicleGroundProbe",
     "probe_vehicle_ground",
+    "resolve_surface_walls_xy",
     "step_vehicle_vphysics",
 ]

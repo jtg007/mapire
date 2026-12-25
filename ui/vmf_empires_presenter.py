@@ -285,6 +285,14 @@ class VmfEmpiresPresenter(QObject):
                     self._last_balance_report = None
                     self._inspector.empires_panel.set_balance_report(None)
             sel = self._workspace.scene_controller.selected_object
+            if sel is None:
+                from core.brush_entities import brush_entity_to_virtual_scene_object
+                from .brush_entity_studio_ops import selected_brush_entity_for_window
+
+                bent = selected_brush_entity_for_window(self._window)
+                if bent is not None:
+                    members = [b for b in be.overlay.convex_brushes if b.brush_entity_id == bent.brush_entity_id]
+                    sel = brush_entity_to_virtual_scene_object(bent, members)
             outgoing = emp.resolve_connections(sel.object_id, include_removed=True) if sel is not None else ()
             incoming = emp.resolve_incoming(sel.object_id) if sel is not None else ()
             self._inspector.io_editor.set_scope(emp.io_overlay_scope)

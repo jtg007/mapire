@@ -341,6 +341,10 @@ class VmfOptimizationPresenter(QObject):
     def on_face_pick_mode_changed(self, mode: str) -> None:
         self._opt.set_face_pick_mode(mode)  # type: ignore[arg-type]
         self._set_3d_face_pick_active(mode != "off")
+        vp3d = self._get_viewport_3d()
+        if vp3d is not None:
+            dst = self._dialog.dst_mat_combo.currentText().strip() if (mode == "paint" and self._dialog is not None) else None
+            vp3d.canvas._brush_face_paint_material = dst or None
         self._inspector.world_style_tab.set_face_pick_active(mode != "off")
         if mode == "eyedropper":
             self._window.statusBar().showMessage("3D Face Eyedropper active — click any brush/displacement in 3D.")

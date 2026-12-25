@@ -41,6 +41,7 @@ from core.scene import (
     select_matching_object_ids,
 )
 
+from .brush_entity_card import BrushEntityInspectorCard
 from .collapsible_drawer import ActivePageStack, CollapsibleAdvancedSection
 from .inspector_model_preview_3d import InspectorModelPreview3DWidget
 from .inspector_ui import inspector_field_label, inspector_section
@@ -49,6 +50,7 @@ from .vmf_batch_edit_bar import VmfBatchEditBar, VmfSingleModelBar
 from .vmf_entity_essential_card import entity_supports_3d_preview
 from .vmf_fgd_kv_editor import VmfFgdKvEditor
 from .vmf_io_editor import VmfIoEditorWidget
+from .vmf_mprefab_card import VmfMprefabInspectorCard
 from .vmf_outliner_panel import VmfOutlinerPanel
 from .vmf_zone_inspector import VmfZoneInspectorWidget
 
@@ -58,6 +60,9 @@ class VmfSceneTabWidget(QWidget):
 
     entity_transform_changed = Signal(str, object, object, bool, bool)
     entity_kv_changed = Signal(str, object, bool)
+    entity_prop_scale_previewed = Signal(float)
+    entity_prop_scale_committed = Signal(float)
+    entity_prop_scale_cancelled = Signal()
     entity_kv_reset_requested = Signal(str, str)
     entity_delete_requested = Signal(str)
     entity_restore_requested = Signal(int)
@@ -88,8 +93,13 @@ class VmfSceneTabWidget(QWidget):
     preview_commit_requested = Signal()
     clear_sculpts_requested = Signal()
     auto_reground_toggled = Signal(bool)
+    mprefab_scale_previewed = Signal(float)
+    mprefab_scale_committed = Signal(float)
+    mprefab_scale_cancelled = Signal()
+    mprefab_carve_pocket_requested = Signal()
+    mprefab_delete_requested = Signal()
 
-    _CONTEXT_MODES: tuple[str, ...] = ("empty", "single", "multi", "zone_route")
+    _CONTEXT_MODES: tuple[str, ...] = ("empty", "single", "multi", "zone_route", "mprefab", "brush")
     _SCENE_VIEW_MODES: tuple[str, ...] = ("inspector", "outliner", "diff")
 
     def __init__(
@@ -204,6 +214,9 @@ class VmfSceneTabWidget(QWidget):
         self.kv_editor = VmfFgdKvEditor(self._context_single_page, settings=settings)
         self.kv_editor.transform_changed.connect(self.entity_transform_changed.emit)
         self.kv_editor.kv_changed.connect(self.entity_kv_changed.emit)
+        self.kv_editor.prop_scale_previewed.connect(self.entity_prop_scale_previewed.emit)
+        self.kv_editor.prop_scale_committed.connect(self.entity_prop_scale_committed.emit)
+        self.kv_editor.prop_scale_cancelled.connect(self.entity_prop_scale_cancelled.emit)
         self.kv_editor.kv_reset_requested.connect(self.entity_kv_reset_requested.emit)
         self.kv_editor.focus_requested.connect(self.focus_object_requested.emit)
         self.kv_editor.duplicate_requested.connect(lambda _oid: self.duplicate_selected_requested.emit())
@@ -250,6 +263,9 @@ class VmfSceneTabWidget(QWidget):
         self.batch_edit_bar.swap_model_requested.connect(self.swap_model_batch_requested.emit)
         self.batch_edit_bar.browse_swap_model_requested.connect(self.browse_swap_model_requested.emit)
         self.batch_edit_bar.batch_kv_requested.connect(self.batch_kv_requested.emit)
+        self.batch_edit_bar.prop_scale_previewed.connect(self.entity_prop_scale_previewed.emit)
+        self.batch_edit_bar.prop_scale_committed.connect(self.entity_prop_scale_committed.emit)
+        self.batch_edit_bar.prop_scale_cancelled.connect(self.entity_prop_scale_cancelled.emit)
         batch_layout.addWidget(self.batch_edit_bar)
         multi_root.addWidget(batch_box)
         self.context_stack.addWidget(self._context_multi_page)
@@ -272,6 +288,29 @@ class VmfSceneTabWidget(QWidget):
         zr_layout.addWidget(self.zone_route_inspector)
         zr_root.addWidget(zr_box)
         self.context_stack.addWidget(self._context_zone_route_page)
+
+        # Context Page 4: Selected Blender .mprefab Instance(s)
+        self._context_mprefab_page = QWidget(self.context_stack)
+        mp_root = QVBoxLayout(self._context_mprefab_page)
+        mp_root.setContentsMargins(0, 0, 0, 0)
+        mp_root.setSpacing(8)
+        self.mprefab_card = VmfMprefabInspectorCard(self._context_mprefab_page)
+        self.mprefab_card.scale_previewed.connect(self.mprefab_scale_previewed.emit)
+        self.mprefab_card.scale_committed.connect(self.mprefab_scale_committed.emit)
+        self.mprefab_card.scale_cancelled.connect(self.mprefab_scale_cancelled.emit)
+        self.mprefab_card.carve_pocket_requested.connect(self.mprefab_carve_pocket_requested.emit)
+        self.mprefab_card.delete_requested.connect(self.mprefab_delete_requested.emit)
+        mp_root.addWidget(self.mprefab_card)
+        self.context_stack.addWidget(self._context_mprefab_page)
+
+        # Context Page 5: Selected ConvexBrush / Multi-Solid FGD Brush Entity (Etappe 3C.3)
+        self._context_brush_page = QWidget(self.context_stack)
+        br_root = QVBoxLayout(self._context_brush_page)
+        br_root.setContentsMargins(0, 0, 0, 0)
+        br_root.setSpacing(8)
+        self.brush_entity_card = BrushEntityInspectorCard(self._context_brush_page)
+        br_root.addWidget(self.brush_entity_card)
+        self.context_stack.addWidget(self._context_brush_page)
 
         insp_root.addWidget(self.context_stack, 0)
 
@@ -794,7 +833,7 @@ class VmfSceneTabWidget(QWidget):
             self.set_context_mode("multi")
         elif len(objs) == 1:
             self.set_context_mode("single")
-        elif self._backend is None or self._context_mode != "zone_route":
+        elif self._backend is None or self._context_mode not in ("zone_route", "brush", "mprefab"):
             self.set_context_mode("empty")
         else:
             self._sync_model_preview_3d()
@@ -810,6 +849,7 @@ class VmfSceneTabWidget(QWidget):
         self._backend = backend
         if entity_catalog is not None:
             self.kv_editor.set_metadata_catalog(entity_catalog)
+            self.brush_entity_card.set_metadata_catalog(entity_catalog)
 
         buttons = (
             self.place_mode_btn,

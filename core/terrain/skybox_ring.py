@@ -31,6 +31,12 @@ from typing import Callable
 import numpy as np
 
 from .canyon import VistaOpening
+from .cloud_abyss_ring import (
+    HORIZON_MODE_CLOUD_ABYSS,
+    HORIZON_MODE_MOUNTAIN_RING,
+    build_cloud_abyss_preview_patches,
+    generate_cloud_abyss_ring,
+)
 from .geology import apply_outer_horizon_lip, radial_horizon_falloff
 from .heightfield import HeightField
 from .noise import _rng, domain_warped_ridged_multifractal, smooth_value_noise_at
@@ -71,8 +77,13 @@ class SkyboxRingSettings:
     hidden_lip_drop_hu: float = DEFAULT_HIDDEN_LIP_DROP_HU
     hidden_lip_trough_hu: float = DEFAULT_HIDDEN_LIP_TROUGH_HU
     inner_ring_power: int = SKYBOX_INNER_MID_POWER
+    horizon_mode: str = HORIZON_MODE_MOUNTAIN_RING
 
     def __post_init__(self) -> None:
+        if self.horizon_mode not in (HORIZON_MODE_MOUNTAIN_RING, HORIZON_MODE_CLOUD_ABYSS):
+            raise ValueError(
+                f"horizon_mode must be {HORIZON_MODE_MOUNTAIN_RING!r} or {HORIZON_MODE_CLOUD_ABYSS!r}"
+            )
         for name, value in (("inner_segments_x", self.inner_segments_x), ("inner_segments_y", self.inner_segments_y)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 2:
                 raise ValueError(f"{name} must be an integer >= 2")
@@ -1459,6 +1470,13 @@ def build_skybox_ring_preview_patches(
     zero stretched-quad striping in the 3D viewport.
     """
 
+    if settings.horizon_mode == HORIZON_MODE_CLOUD_ABYSS:
+        return build_cloud_abyss_preview_patches(
+            field,
+            seed=seed,
+            settings=settings,
+            border_alpha_field=border_alpha_field,
+        )
     ctx = _build_ring_eval_context(
         field,
         seed=seed,
@@ -1910,6 +1928,13 @@ def generate_skybox_ring(
     islands (Islands).
     """
 
+    if settings.horizon_mode == HORIZON_MODE_CLOUD_ABYSS:
+        return generate_cloud_abyss_ring(
+            field,
+            seed=seed,
+            settings=settings,
+            border_alpha_field=border_alpha_field,
+        )
     ctx = _build_ring_eval_context(
         field,
         seed=seed,

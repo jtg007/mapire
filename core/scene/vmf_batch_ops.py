@@ -15,6 +15,12 @@ import math
 import random
 from typing import Mapping, Sequence
 
+from ..stock_prop_scaling import (
+    StockPropScaleError,
+    is_identity_prop_scale,
+    validate_scalable_stock_prop,
+    validate_stock_prop_scale,
+)
 from .interfaces import SceneObject
 from .overlay import AddedEntity, VmfOverlayDocument
 from .vmf_prefabs import commander_ground_clearance_hu
@@ -196,6 +202,7 @@ def duplicate_objects(
             model=str(obj.model or ""),
             keyvalues=tuple(clean_kvs),
             kind=obj.kind,
+            scale=float(getattr(obj, "scale", 1.0)),
         )
         doc = doc.with_added_entity(ent)
         created_ids.append(new_id)
@@ -520,14 +527,92 @@ def align_to_surface_normal_batch(
     )
 
 
+def build_scale_object_overlay(
+    doc: VmfOverlayDocument,
+    obj: SceneObject,
+    scale: float,
+    *,
+    strict_grid: bool = False,
+) -> VmfOverlayDocument:
+    """Validate and apply a non-destructive uniform ``scale`` patch onto *doc* without mutating ``model``."""
+
+    q_scale = validate_scalable_stock_prop(
+        obj.classname,
+        obj.model,
+        scale,
+        kv=obj.kv,
+        require_model=True,
+        strict_grid=strict_grid,
+    )
+    if obj.hammer_id is not None:
+        return doc.with_entity_scale(obj.hammer_id, q_scale)
+    existing = next((e for e in doc.added_entities if e.entity_id == obj.object_id), None)
+    if existing is None:
+        return doc
+    if abs(float(existing.scale) - q_scale) < 1e-6:
+        return doc
+    return doc.with_added_entity(replace(existing, scale=q_scale))
+
+
+def scale_objects_in_overlay(
+    backend: VmfOverlaySceneBackend,
+    object_ids: Sequence[str],
+    scale: float,
+    *,
+    strict_grid: bool = False,
+    strict_targets: bool = False,
+    record_history: bool = True,
+    preview_key: str | None = None,
+) -> VmfBatchResult:
+    """Atomically apply uniform ``0.05``-grid stock-prop ``scale`` across selected ``prop_static`` entities."""
+
+    q_scale = validate_stock_prop_scale(scale, strict_grid=strict_grid)
+    targets, skipped = _dedupe_editable_objects(backend, object_ids)
+    if strict_targets and skipped > 0:
+        raise StockPropScaleError(
+            "UNSCALABLE_TARGET",
+            "One or more target entity IDs are missing, locked, or procedural-zone generated.",
+        )
+    if not targets:
+        return VmfBatchResult(0, (), skipped, "No editable prop_static entities selected.")
+
+    doc = backend.overlay
+    affected: list[str] = []
+    for obj in targets:
+        cl = str(obj.classname or "").strip().lower()
+        if not strict_targets and cl != "prop_static":
+            skipped += 1
+            continue
+        nxt = build_scale_object_overlay(doc, obj, q_scale, strict_grid=strict_grid)
+        if nxt != doc:
+            doc = nxt
+            affected.append(obj.object_id)
+
+    if not affected:
+        return VmfBatchResult(0, (), skipped, f"Selected prop(s) already at {q_scale:.2f}×.")
+
+    eff_key = preview_key if preview_key is not None else "scale_props"
+    backend.apply_overlay(doc, record_history=record_history, preview_key=eff_key)
+    n = len(affected)
+    tag = "reset to 1.00×" if is_identity_prop_scale(q_scale) else f"scaled to {q_scale:.2f}×"
+    return VmfBatchResult(
+        changed_count=n,
+        affected_ids=tuple(affected),
+        skipped_count=skipped,
+        description=f"Prop {tag} on {n} entit{'y' if n == 1 else 'ies'} (Ctrl+Z undoes)",
+    )
+
+
 __all__ = [
     "VmfBatchResult",
     "align_angles_to_normal",
     "align_to_surface_normal_batch",
+    "build_scale_object_overlay",
     "delete_objects",
     "duplicate_objects",
     "randomize_yaw_batch",
     "reset_object_kv",
+    "scale_objects_in_overlay",
     "set_kv_batch",
     "snap_to_ground_batch",
     "source_angles_up_vector",

@@ -22,6 +22,8 @@ from core import (
     MprefabDefinition,
     Point2D,
     VmfMprefabInstance,
+    quantize_mprefab_scale,
+    scale_bounds_hu,
 )
 from core.scene import (
     VmfMirrorAxis,
@@ -66,6 +68,8 @@ def _vmf_ghost_poses(
     hx, hy, hz = float(hover_xyz[0]), float(hover_xyz[1]), float(hover_xyz[2])
     z0 = hz + float(placement.z_offset_hu)
     yaw = float(placement.yaw_degrees) % 360.0
+    q_scale = quantize_mprefab_scale(getattr(placement, "scale", 1.0))
+    bmin_s, bmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, q_scale)
     poses: list[MprefabGhostPose] = [
         MprefabGhostPose(
             asset_id=defn.asset_id,
@@ -75,8 +79,9 @@ def _vmf_ghost_poses(
             y=hy,
             z=z0,
             yaw_degrees=yaw,
-            bounds_min_hu=defn.bounds_min_hu,
-            bounds_max_hu=defn.bounds_max_hu,
+            bounds_min_hu=bmin_s,
+            bounds_max_hu=bmax_s,
+            scale=q_scale,
             is_mirror=False,
             is_counterpart_swap=False,
         )
@@ -91,6 +96,7 @@ def _vmf_ghost_poses(
                 explicit_counterpart=defn.counterpart_asset_id,
             )
             pdef = def_map.get(partner_id, defn)
+            pbmin_s, pbmax_s = scale_bounds_hu(pdef.bounds_min_hu, pdef.bounds_max_hu, q_scale)
             mgx, mgy, mgz = sample_grounded_origin(backend.surface, mx, my, fallback_z=hz)
             poses.append(
                 MprefabGhostPose(
@@ -101,8 +107,9 @@ def _vmf_ghost_poses(
                     y=mgy,
                     z=mgz + float(placement.z_offset_hu),
                     yaw_degrees=myaw,
-                    bounds_min_hu=pdef.bounds_min_hu,
-                    bounds_max_hu=pdef.bounds_max_hu,
+                    bounds_min_hu=pbmin_s,
+                    bounds_max_hu=pbmax_s,
+                    scale=q_scale,
                     is_mirror=True,
                     is_counterpart_swap=(pdef.asset_id != defn.asset_id),
                 )
@@ -131,13 +138,18 @@ def build_vmf_mprefab_placed_render_3d(
     for inst in instances:
         ox, oy, oz = float(inst.origin[0]), float(inst.origin[1]), float(inst.origin[2])
         yaw = float(inst.angles[1])
+        sc = float(getattr(inst, "scale", 1.0))
+        bmin_s = inst.scaled_bounds_min_hu
+        bmax_s = inst.scaled_bounds_max_hu
         prop_inst = make_mprefab_prop_instance(
             inst.model_path,
             ox,
             oy,
             oz,
             yaw_degrees=yaw,
+            scale=sc,
             skin=inst.skin,
+            footprint_radius_hu=max(16.0, 0.5 * math.hypot(bmax_s[0] - bmin_s[0], bmax_s[1] - bmin_s[1])),
         )
         groups.setdefault(inst.model_path, []).append(prop_inst)
         is_sel = selected_id is not None and inst.instance_id == selected_id
@@ -152,10 +164,10 @@ def build_vmf_mprefab_placed_render_3d(
                     else _VMF_MPREFAB_BODY_RGB
                 )
             )
-            _append_solid_obb_tris(chunks, ox, oy, oz, yaw, inst.bounds_min_hu, inst.bounds_max_hu, rgb)
+            _append_solid_obb_tris(chunks, ox, oy, oz, yaw, bmin_s, bmax_s, rgb)
         if is_sel:
             wcx, wcy, z0, hl, hw, h = _pose_box_center_and_dims(
-                ox, oy, oz, yaw, inst.bounds_min_hu, inst.bounds_max_hu
+                ox, oy, oz, yaw, bmin_s, bmax_s
             )
             sel_item = GhostInstance3D(
                 model_path=inst.model_path,
@@ -216,6 +228,7 @@ def build_vmf_mprefab_hover_ghost_3d(
             y=wcy,
             z=z0,
             yaw_degrees=pose.yaw_degrees,
+            scale=float(getattr(pose, "scale", 1.0)),
             skin=pose.skin,
             tint_rgb=tint,
             alpha=0.48 if pose.is_mirror else 0.68,
@@ -269,7 +282,7 @@ def draw_vmf_mprefabs_2d(
         i
         for i in raw_instances
         if (qh is None or not qh.is_ref_hidden(VmfSelectionRef("mprefab", i.instance_id)))
-        and (cut_z is None or min(float(i.origin[2]), float(i.origin[2]) + float(i.bounds_min_hu[2])) <= cut_z)
+        and (cut_z is None or min(float(i.origin[2]), float(i.origin[2]) + float(i.scaled_bounds_min_hu[2])) <= cut_z)
     )
     ghosts: tuple[MprefabGhostPose, ...] = ()
     if placement is not None and placement.active_asset_id and hover_world is not None and backend is not None:
@@ -290,7 +303,7 @@ def draw_vmf_mprefabs_2d(
 
     for inst in instances:
         corners, tip = mprefab_footprint_corners_2d(
-            inst.origin[0], inst.origin[1], inst.angles[1], inst.bounds_min_hu, inst.bounds_max_hu
+            inst.origin[0], inst.origin[1], inst.angles[1], inst.scaled_bounds_min_hu, inst.scaled_bounds_max_hu
         )
         poly = QPolygonF([_to_screen(cx, cy) for cx, cy in corners])
         is_sel = selected_id is not None and inst.instance_id == selected_id

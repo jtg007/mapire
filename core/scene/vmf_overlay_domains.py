@@ -13,11 +13,13 @@ from dataclasses import dataclass, replace
 from enum import IntFlag
 from typing import Any, Mapping, Sequence
 
+from ..mprefab_scaling import is_identity_scale, scale_bounds_hu
 from .interfaces import InspectionVolume, SceneObject
 from .overlay import AddedEntity, EntityOverride, ProceduralZone, VmfOverlayDocument, merge_kv_case_insensitive
 from .procedural_zones import ZoneModelResolver, evaluate_procedural_zone
 from .vmf_io_graph import apply_entity_io_overrides
 from .vmf_lights import is_vmf_light_classname
+from .vmf_math import parse_vec3_opt
 from .vmf_surface_store import LayeredObjectStore, MeshSurfaceQuery
 
 
@@ -182,18 +184,20 @@ def is_light_visual_only_mask(mask: OverlayChangeMask) -> bool:
 def _effective_override_state(
     base_obj: SceneObject,
     overrides: Sequence[EntityOverride],
-) -> tuple[bool, tuple[float, float, float], tuple[float, float, float], dict[str, str]]:
-    """Collapse base entity + its ordered ``EntityOverride`` list into ``(deleted, origin, angles, ci_kv)``."""
+) -> tuple[bool, tuple[float, float, float], tuple[float, float, float], dict[str, str], float]:
+    """Collapse base entity + its ordered ``EntityOverride`` list into ``(deleted, origin, angles, ci_kv, scale)``."""
     deleted = False
     origin = base_obj.origin
     angles = base_obj.angles
     kv_ci: dict[str, str] = {str(k).lower(): str(v) for k, v in base_obj.kv}
+    scale = float(getattr(base_obj, "scale", 1.0))
     for ov in overrides:
         if ov.op == "delete":
             deleted = True
             origin = base_obj.origin
             angles = base_obj.angles
             kv_ci = {str(k).lower(): str(v) for k, v in base_obj.kv}
+            scale = float(getattr(base_obj, "scale", 1.0))
         elif ov.op == "move":
             deleted = False
             if ov.origin is not None:
@@ -204,8 +208,21 @@ def _effective_override_state(
             deleted = False
             pairs = ov.values.items() if isinstance(ov.values, Mapping) else ov.values
             for k, v in pairs:
-                kv_ci[str(k).lower()] = str(v)
-    return deleted, origin, angles, kv_ci
+                kl = str(k).lower()
+                kv_ci[kl] = str(v)
+                if kl == "origin":
+                    po = parse_vec3_opt(str(v))
+                    if po is not None:
+                        origin = po
+                elif kl == "angles":
+                    pa = parse_vec3_opt(str(v))
+                    if pa is not None:
+                        angles = pa
+        elif ov.op == "scale":
+            deleted = False
+            if ov.scale is not None:
+                scale = float(ov.scale)
+    return deleted, origin, angles, kv_ci, scale
 
 
 def _diff_kv_keys(before_kv: Mapping[str, str], after_kv: Mapping[str, str]) -> set[str]:
@@ -283,8 +300,13 @@ def compute_overlay_change_mask(
         or before_doc.face_material_overrides != after_doc.face_material_overrides
         or before_doc.face_lightmap_overrides != after_doc.face_lightmap_overrides
         or before_doc.sanitizer_ops != after_doc.sanitizer_ops
+        or before_doc.convex_brushes != after_doc.convex_brushes
+        or before_doc.brush_entities != after_doc.brush_entities
+        or before_doc.replaced_world_solid_ids != after_doc.replaced_world_solid_ids
     ):
         mask |= OverlayChangeMask.DISPLACEMENTS_BRUSHES
+    if before_doc.brush_entities != after_doc.brush_entities:
+        mask |= OverlayChangeMask.IO_TOPOLOGY | OverlayChangeMask.ENTITIES_METADATA
 
     if before_doc.world_overrides != after_doc.world_overrides:
         mask |= OverlayChangeMask.WORLD_ATMOSPHERE
@@ -335,8 +357,8 @@ def compute_overlay_change_mask(
             base_obj = base_by_hammer_id.get(hid)
             if base_obj is None:
                 continue
-            b_del, b_orig, b_ang, b_kv = _effective_override_state(base_obj, b_list)
-            a_del, a_orig, a_ang, a_kv = _effective_override_state(base_obj, a_list)
+            b_del, b_orig, b_ang, b_kv, b_sc = _effective_override_state(base_obj, b_list)
+            a_del, a_orig, a_ang, a_kv, a_sc = _effective_override_state(base_obj, a_list)
             cl = base_obj.classname.strip().lower()
             if b_del != a_del:
                 # Deleting or restoring ANY entity (including lights!) affects I/O topology.
@@ -356,7 +378,7 @@ def compute_overlay_change_mask(
                 kind=base_obj.kind,
                 before_model=b_mdl,
                 after_model=a_mdl,
-                transform_changed=(b_orig != a_orig or b_ang != a_ang),
+                transform_changed=(b_orig != a_orig or b_ang != a_ang or abs(b_sc - a_sc) > 1e-6),
                 changed_kv_keys=changed_kvs,
             )
 
@@ -392,7 +414,11 @@ def compute_overlay_change_mask(
                 kind=a_ent.kind,
                 before_model=b_ent.model or None,
                 after_model=a_ent.model or None,
-                transform_changed=(b_ent.origin != a_ent.origin or b_ent.angles != a_ent.angles),
+                transform_changed=(
+                    b_ent.origin != a_ent.origin
+                    or b_ent.angles != a_ent.angles
+                    or abs(float(b_ent.scale) - float(a_ent.scale)) > 1e-6
+                ),
                 changed_kv_keys=changed_kvs,
             )
 
@@ -414,6 +440,9 @@ def added_entity_to_scene_object(ent: AddedEntity) -> SceneObject:
         except ValueError:
             pass
     short = kvs.get("targetname") or (ent.model.rsplit("/", 1)[-1].replace(".mdl", "") if ent.model else ent.classname)
+    sc = float(getattr(ent, "scale", 1.0))
+    if not is_identity_scale(sc):
+        bmin, bmax = scale_bounds_hu(bmin, bmax, sc)
     return SceneObject(
         object_id=ent.entity_id,
         kind=ent.kind,
@@ -431,6 +460,7 @@ def added_entity_to_scene_object(ent: AddedEntity) -> SceneObject:
         locked=False,
         hammer_id=None,
         label=short,
+        scale=sc,
     )
 
 
@@ -442,6 +472,7 @@ def compile_manual_overlay_objects(
     deleted_hids: set[int] = set()
     moved_by_hid: dict[int, tuple[tuple[float, float, float] | None, tuple[float, float, float] | None]] = {}
     kvs_by_hid: dict[int, dict[str, str]] = {}
+    scale_by_hid: dict[int, float] = {}
 
     for ov in doc.entity_overrides:
         if ov.hammer_id not in base_by_hammer_id:
@@ -450,6 +481,7 @@ def compile_manual_overlay_objects(
             deleted_hids.add(ov.hammer_id)
             moved_by_hid.pop(ov.hammer_id, None)
             kvs_by_hid.pop(ov.hammer_id, None)
+            scale_by_hid.pop(ov.hammer_id, None)
         elif ov.op == "move":
             deleted_hids.discard(ov.hammer_id)
             prev_o, prev_a = moved_by_hid.get(ov.hammer_id, (None, None))
@@ -461,6 +493,23 @@ def compile_manual_overlay_objects(
             deleted_hids.discard(ov.hammer_id)
             d = kvs_by_hid.setdefault(ov.hammer_id, {})
             d.update(ov.values)
+            prev_o, prev_a = moved_by_hid.get(ov.hammer_id, (None, None))
+            upd_o, upd_a = prev_o, prev_a
+            for k, v in ov.values:
+                kl = str(k).strip().lower()
+                if kl == "origin":
+                    po = parse_vec3_opt(str(v))
+                    if po is not None:
+                        upd_o = po
+                elif kl == "angles":
+                    pa = parse_vec3_opt(str(v))
+                    if pa is not None:
+                        upd_a = pa
+            if upd_o is not prev_o or upd_a is not prev_a:
+                moved_by_hid[ov.hammer_id] = (upd_o, upd_a)
+        elif ov.op == "scale" and ov.scale is not None:
+            deleted_hids.discard(ov.hammer_id)
+            scale_by_hid[ov.hammer_id] = float(ov.scale)
 
     hidden_base_ids: set[str] = set()
     overlay_objs: list[SceneObject] = []
@@ -472,7 +521,7 @@ def compile_manual_overlay_objects(
     for iov in doc.entity_io_overrides:
         if iov.hammer_id in base_by_hammer_id and iov.hammer_id not in deleted_hids:
             io_by_hid.setdefault(iov.hammer_id, []).append(iov)
-    patched_hids = set(moved_by_hid.keys()) | set(kvs_by_hid.keys()) | set(io_by_hid.keys())
+    patched_hids = set(moved_by_hid.keys()) | set(kvs_by_hid.keys()) | set(scale_by_hid.keys()) | set(io_by_hid.keys())
     for hid in sorted(patched_hids):
         base_obj = base_by_hammer_id[hid]
         hidden_base_ids.add(base_obj.object_id)
@@ -486,15 +535,22 @@ def compile_manual_overlay_objects(
                     new_model = v or None
         io_ops = io_by_hid.get(hid)
         new_conns = apply_entity_io_overrides(base_obj.connections, io_ops) if io_ops else base_obj.connections
+        sc = scale_by_hid.get(hid, float(getattr(base_obj, "scale", 1.0)))
+        s_bmin, s_bmax = base_obj.bounds_min, base_obj.bounds_max
+        if s_bmin is not None and s_bmax is not None and not is_identity_scale(sc):
+            s_bmin, s_bmax = scale_bounds_hu(s_bmin, s_bmax, sc)
         overlay_objs.append(
             replace(
                 base_obj,
                 origin=mo if mo is not None else base_obj.origin,
                 angles=ma if ma is not None else base_obj.angles,
+                bounds_min=s_bmin,
+                bounds_max=s_bmax,
                 model=new_model,
                 origin_layer="override",
                 kv=tuple(new_kv_map.items()),
                 connections=new_conns,
+                scale=sc,
             )
         )
 

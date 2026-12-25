@@ -1,4 +1,4 @@
-"""Regression tests for Etappe 2.2: GL program cache, culling, idle throttle & GPU profiles."""
+"""Regression tests for Etappe 2.2: GL program cache, culling, cloud instancing, idle throttle & GPU profiles."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 from core import ProjectState, generate_terrain
 from core.playtest_sim import PlaytestMode
 from ui.camera_3d import OrbitFlyCamera
+from ui.cloud_sea_3d import group_sorted_cloud_runs
 from ui.gl_graphics_profile import (
     GraphicsProfileMode,
     evaluate_playtest_idle_step,
@@ -302,6 +303,26 @@ class _FakeInst:
     yaw_degrees: float = 0.0
     roll_degrees: float = 0.0
     skin: int = 0
+
+
+def test_group_sorted_cloud_runs_preserves_back_to_front_order() -> None:
+    items = [
+        ("cloud_a.mdl", _FakeInst(0, 0, 0, skin=0)),
+        ("cloud_a.mdl", _FakeInst(1, 0, 0, skin=0)),
+        ("cloud_b.mdl", _FakeInst(2, 0, 0, skin=0)),
+        ("cloud_a.mdl", _FakeInst(3, 0, 0, skin=0)),
+        ("cloud_a.mdl", _FakeInst(4, 0, 0, skin=1)),
+        ("cloud_a.mdl", _FakeInst(5, 0, 0, skin=1)),
+    ]
+    runs = group_sorted_cloud_runs(items)
+    assert [(m, s, len(lst)) for m, s, lst in runs] == [
+        ("cloud_a.mdl", 0, 2),
+        ("cloud_b.mdl", 0, 1),
+        ("cloud_a.mdl", 0, 1),
+        ("cloud_a.mdl", 1, 2),
+    ]
+    flattened = [(m, inst) for m, _s, lst in runs for inst in lst]
+    assert flattened == items
 
 
 def test_gl_prop_instance_cache_skin_buckets_and_world_bounds() -> None:

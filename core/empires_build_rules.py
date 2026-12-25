@@ -344,6 +344,26 @@ class EmpiresBuildContext:
                     state.map_zones, default_min_z_hu=min_z, default_max_z_hu=max_z, kinds=blocking_kinds
                 ):
                     clips.append(ClipBoxObstacle(bx0, by0, bz0, bx1, by1, bz1, zone.display_label))
+            if state.convex_brushes:
+                from .brush_entities import brush_entities_map, effective_brush_physics_class
+                from .convex_brush import build_convex_brushes_collision_mesh
+                from .scene.bvh import TriangleBVH
+
+                b_ents = getattr(state, "brush_entities", ())
+                ent_map = brush_entities_map(b_ents)
+                solid_mesh = build_convex_brushes_collision_mesh(
+                    state.convex_brushes, physics_classes=("solid",), brush_entities=b_ents
+                )
+                if solid_mesh.triangle_count > 0:
+                    self.bvh = TriangleBVH(solid_mesh, leaf_size=32)
+                for br in state.convex_brushes:
+                    pclass = effective_brush_physics_class(br, ent_map)
+                    if pclass == "solid" and all(
+                        f.material.endswith("/toolsclip") or f.material == "toolsclip" for f in br.faces
+                    ):
+                        clips.append(ClipBoxObstacle(*br.bounds_min, *br.bounds_max, br.label or f"tools/toolsclip ({br.brush_id})"))
+                    elif br.brush_entity_id and (ore := ent_map.get(br.brush_entity_id)) is not None and ore.classname in ("emp_comm_restrict", "emp_no_build"):
+                        clips.append(ClipBoxObstacle(*br.bounds_min, *br.bounds_max, ore.targetname or ore.classname))
         if scene_backend is not None:
             for z in scene_backend.analysis_anchors().comm_restrictions:
                 if z.kind == "comm_restrict":

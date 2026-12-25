@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from srctools import Keyvalues, Output, Side, Solid, UVAxis, VMF, Vec
 
@@ -32,6 +32,12 @@ from core.scene.overlay import VmfOverlayDocument
 from core.scene.vmf_io_graph import parse_connection_spec
 from core.scene.vmf_math import fmt_num as _fmt_num, fmt_vec3 as _fmt_vec3
 from core.source_paths import normalize_material_name
+from core.stock_prop_scaling import (
+    is_foliage_prop_model,
+    is_identity_prop_scale,
+    normalize_canonical_prop_model_path,
+    quantize_stock_prop_scale,
+)
 
 from ._locale import c_numeric_locale
 from .atmosphere_export import apply_world_overrides_to_vmf
@@ -63,6 +69,11 @@ from .vis_helpers_export import (
     export_vis_helper_volumes_to_vmf,
 )
 from .visgroups import collect_base_world_solid_visgroups
+from ..brush_entity_vmf import remove_replaced_world_solids_from_vmf
+from ..convex_brush_vmf import (
+    VISGROUP_MAPIRE_CONVEX_BRUSHES,
+    export_convex_brushes_to_vmf,
+)
 from ..mprefab_bundle import (
     VISGROUP_MAPIRE_MPREFABS,
     VISGROUP_MAPIRE_MPREFAB_VIS,
@@ -98,6 +109,8 @@ class VmfMergeExportReport:
     structures_added_count: int = 0
     instances_added_count: int = 0
     mprefabs_added_count: int = 0
+    convex_brushes_added_count: int = 0
+    replaced_solids_removed_count: int = 0
     sanitizer_changes_count: int = 0
     cordon_applied: bool = False
     cordon_summary: VmfCordonExportSummary | None = None
@@ -296,6 +309,8 @@ def export_vmf_with_overlay(
     output_vmf_path: str | Path | None = None,
     road_overlay_material: str = DEFAULT_VMF_ROUTE_OVERLAY_MATERIAL,
     apply_cordon: bool = False,
+    scaled_mprefab_models: Mapping[tuple[str, float], str] | None = None,
+    scaled_stock_props: Mapping[tuple[str, float], str] | None = None,
 ) -> VmfMergeExportReport:
     """Deterministically merge ``overlay`` + ``procedural_objects`` onto read-only ``source_vmf_path``.
 
@@ -355,7 +370,7 @@ def export_vmf_with_overlay(
         )
         has_valid_edits = (
             any(
-                ov.op in ("move", "set_kv") and ov.hammer_id in ent_by_id
+                ov.op in ("move", "set_kv", "scale") and ov.hammer_id in ent_by_id
                 for ov in overlay.entity_overrides
             )
             or any(iov.hammer_id in ent_by_id for iov in overlay.entity_io_overrides)
@@ -396,6 +411,7 @@ def export_vmf_with_overlay(
                 continue
             did_move = False
             did_kv = False
+            scale_val: float | None = None
             for o in ops:
                 if o.op == "move":
                     if o.origin is not None:
@@ -409,6 +425,22 @@ def export_vmf_with_overlay(
                             continue
                         ent[str(k)] = str(v)
                     did_kv = True
+                elif o.op == "scale" and o.scale is not None:
+                    scale_val = float(o.scale)
+            if scale_val is not None and not is_identity_prop_scale(scale_val):
+                orig_mdl = str(ent.get("model", "") or "").strip()
+                norm_orig = normalize_canonical_prop_model_path(orig_mdl)
+                q_scale = quantize_stock_prop_scale(scale_val)
+                baked = scaled_stock_props.get((norm_orig, q_scale)) if scaled_stock_props else None
+                if baked:
+                    ent["model"] = baked
+                for stale_key in ("uniformscale", "modelscale"):
+                    if stale_key in ent:
+                        del ent[stale_key]
+                if is_foliage_prop_model(orig_mdl):
+                    ent["disableselfshadowing"] = "1"
+                    ent["ignorenormals"] = "1"
+                did_kv = True
             if did_move:
                 moved_count += 1
             if did_kv:
@@ -430,7 +462,25 @@ def export_vmf_with_overlay(
                 if hid not in skipped_orphans:
                     skipped_orphans.append(hid)
 
+        # 1c) Prevent duplicate sky_camera / stacked 3D-skybox cloud sea when overlay replaces them.
+        if any(e.classname.strip().lower() == "sky_camera" for e in overlay.added_entities):
+            for base_ent in list(vmf.entities):
+                if str(base_ent.get("classname", "")).strip().lower() == "sky_camera":
+                    vmf.remove_ent(base_ent)
+        if any(
+            str(getattr(b, "group_id", "") or "").strip().lower() == "skybox_3d"
+            and str(getattr(b, "label", "") or "").strip().lower() == "cloud_abyss_deck"
+            for b in overlay.convex_brushes
+        ):
+            for base_ent in list(vmf.entities):
+                if (
+                    str(base_ent.get("classname", "")).strip().lower() == "func_brush"
+                    and str(base_ent.get("targetname", "")).strip().lower().startswith("tg_cloud_sea_sky_")
+                ):
+                    vmf.remove_ent(base_ent)
+
         # 2) Append manually added entities (sorted by entity_id for determinism)
+        added_overlay_ents: list[Any] = []
         for added in sorted(overlay.added_entities, key=lambda e: e.entity_id):
             ent = vmf.create_ent(
                 classname=added.classname,
@@ -438,15 +488,38 @@ def export_vmf_with_overlay(
                 angles=_fmt_vec3(added.angles),
             )
             if added.model and added.classname.strip().lower() not in ("emp_imp_commander", "emp_nf_commander"):
-                ent["model"] = added.model
+                export_mdl = added.model
+                added_sc = float(getattr(added, "scale", 1.0))
+                if not is_identity_prop_scale(added_sc) and scaled_stock_props:
+                    norm_orig = normalize_canonical_prop_model_path(added.model)
+                    baked = scaled_stock_props.get((norm_orig, quantize_stock_prop_scale(added_sc)))
+                    if baked:
+                        export_mdl = baked
+                ent["model"] = export_mdl
             if added.classname.lower() == "prop_static" and not any(
                 k.lower() == "solid" for k, _ in added.keyvalues
             ):
                 ent["solid"] = "6"
             for k, v in sorted(added.keyvalues):
+                kl = str(k).lower()
                 if str(k).startswith("_mapire_"):
                     continue
+                if added.classname.lower() == "prop_static" and kl in ("uniformscale", "modelscale"):
+                    continue
                 ent[str(k)] = str(v)
+            if added.classname.strip().lower() in ("light", "light_spot"):
+                # Source 2007/Empires VRAD -hdr emits "unknown light specifier type -" when _lightHDR is absent/empty (D-104).
+                if not str(ent.get("_lightHDR") or "").strip():
+                    ent["_lightHDR"] = "-1 -1 -1 1"
+                if not str(ent.get("_lightscaleHDR") or "").strip():
+                    ent["_lightscaleHDR"] = "1"
+            if (
+                added.classname.lower() == "prop_static"
+                and not is_identity_prop_scale(float(getattr(added, "scale", 1.0)))
+                and is_foliage_prop_model(added.model)
+            ):
+                ent["disableselfshadowing"] = "1"
+                ent["ignorenormals"] = "1"
             for out_name, out_spec in added.connections:
                 parsed_out = parse_connection_spec(str(out_name), str(out_spec))
                 if parsed_out is not None:
@@ -462,7 +535,8 @@ def export_vmf_with_overlay(
                         )
                     )
             attach_added_entity_brush_if_needed(vmf, ent, added)
-            ensure_added_overlay_sides(vmf, ent, added)
+            if added.classname.strip().lower() == "info_overlay":
+                added_overlay_ents.append(ent)
             if vg_edits is not None:
                 ent.visgroup_ids.add(vg_edits.id)
             added_count += 1
@@ -506,6 +580,10 @@ def export_vmf_with_overlay(
                     ),
                 ):
                     displacements_edited_count += 1
+            if displacements_edited_count > 0:
+                from .skybox_sync import sync_sculpted_cloud_abyss_skybox_on_vmf
+
+                sync_sculpted_cloud_abyss_skybox_on_vmf(vmf)
 
         # 5) Emit non-destructive overlay road decals (info_overlay) for VMF overlay routes
         if overlay.routes:
@@ -748,11 +826,36 @@ def export_vmf_with_overlay(
         instances_added_count = inst_summary.instances_added
         if inst_summary.visgroup_name is not None:
             visgroups_written.append(inst_summary.visgroup_name)
-        mprefab_summary = export_vmf_mprefabs_to_vmf(vmf, overlay.mprefab_instances())
+        mprefab_summary = export_vmf_mprefabs_to_vmf(
+            vmf,
+            overlay.mprefab_instances(),
+            scaled_model_paths=scaled_mprefab_models,
+        )
         mprefabs_added_count = mprefab_summary.instances_added
         for vg_name in mprefab_summary.visgroup_names:
             if vg_name not in visgroups_written:
                 visgroups_written.append(vg_name)
+
+        # 10a) Strip thawed/replaced base solids (& empty brush entities) before emitting overlay replacements (Etappe 3C.2)
+        replaced_removal = remove_replaced_world_solids_from_vmf(
+            vmf,
+            getattr(overlay, "replaced_world_solid_ids", ()),
+        )
+        replaced_solids_removed_count = replaced_removal.total_solids_removed
+
+        # 10b) Emit non-destructive 3D ConvexBrush solids & Multi-Solid FGD Brush Entities (Etappe 3A.2 / 3C.1)
+        convex_brush_summary = export_convex_brushes_to_vmf(
+            vmf,
+            overlay.convex_brushes,
+            cordon=overlay.cordon if (apply_cordon and overlay.cordon is not None) else None,
+            brush_entities=getattr(overlay, "brush_entities", ()),
+        )
+        convex_brushes_added_count = convex_brush_summary.brushes_added
+        if (
+            convex_brush_summary.visgroup_name is not None
+            and convex_brush_summary.visgroup_name not in visgroups_written
+        ):
+            visgroups_written.append(convex_brush_summary.visgroup_name)
 
         # 11) Apply optional non-destructive BSPSource-Decompile-Sanitizer rules at export time (VMF 6c)
         if overlay.sanitizer_ops is not None and not overlay.sanitizer_ops.is_empty:
@@ -770,6 +873,15 @@ def export_vmf_with_overlay(
             )
             if cordon_summary.visgroup_name is not None and cordon_summary.visgroup_name not in visgroups_written:
                 visgroups_written.append(cordon_summary.visgroup_name)
+
+        # 12b) Deterministically bind info_overlay 'sides' AFTER ConvexBrush, replaced-solid & Cordon edits (<= 64 sides)
+        from ..overlay_vmf import rebind_info_overlay_sides_in_srctools_vmf
+
+        rebind_info_overlay_sides_in_srctools_vmf(
+            vmf,
+            target_entities=added_overlay_ents or None,
+            prune_empty_in_cordon=bool(cordon_summary is not None and cordon_summary.applied),
+        )
 
         # Preserve original base worldspawn solid visgroups + attach Mapire world-solid visgroups
         surviving_world_ids = {int(sol.id) for sol in vmf.brushes}
@@ -793,6 +905,10 @@ def export_vmf_with_overlay(
             for sid in mprefab_summary.zone_clip_world_solid_ids:
                 if sid in surviving_world_ids:
                     merged_world_vgs.setdefault(int(sid), []).append(int(mprefab_summary.zone_clip_visgroup_id))
+        if convex_brush_summary.visgroup_id is not None and convex_brush_summary.world_solid_ids:
+            for sid in convex_brush_summary.world_solid_ids:
+                if sid in surviving_world_ids:
+                    merged_world_vgs.setdefault(int(sid), []).append(int(convex_brush_summary.visgroup_id))
         if cordon_summary is not None and cordon_summary.visgroup_id is not None and cordon_summary.seal_world_solid_ids:
             for sid in cordon_summary.seal_world_solid_ids:
                 if sid in surviving_world_ids:
@@ -829,6 +945,8 @@ def export_vmf_with_overlay(
         structures_added_count=structures_added_count,
         instances_added_count=instances_added_count,
         mprefabs_added_count=mprefabs_added_count,
+        convex_brushes_added_count=convex_brushes_added_count,
+        replaced_solids_removed_count=replaced_solids_removed_count,
         sanitizer_changes_count=sanitizer_changes_count,
         cordon_applied=bool(cordon_summary is not None and cordon_summary.applied),
         cordon_summary=cordon_summary,

@@ -12,6 +12,7 @@ import math
 from typing import Sequence
 
 from core.layout import ManualProp, Point2D
+from core.stock_prop_scaling import quantize_stock_prop_scale
 from core.project_state import ProjectState
 from core.prop_zones import (
     FoliageEraseStroke,
@@ -280,6 +281,7 @@ def generate_spray_props(
     structures: Sequence = (),
     state: ProjectState | None = None,
     mix: Sequence[PropMixEntry] = (),
+    scale: float = 1.0,
 ) -> tuple[ManualProp, ...]:
     """Deterministically generate organic, spaced ``ManualProp`` placements along a spray stroke.
 
@@ -292,7 +294,8 @@ def generate_spray_props(
 
     from core.structures import STRUCTURE_KEEP_CLEAR_MARGIN_HU, point_inside_structure_footprint
 
-    base_spacing = SPRAY_MIN_SPACING_HU.get(kind_id, 220.0)
+    q_scale = quantize_stock_prop_scale(scale)
+    base_spacing = SPRAY_MIN_SPACING_HU.get(kind_id, 220.0) * max(0.5, q_scale)
     eff_density = max(0.25, min(3.0, float(density)))
     min_spacing = max(56.0, base_spacing / math.sqrt(eff_density))
     min_sq = min_spacing * min_spacing
@@ -410,6 +413,7 @@ def generate_spray_props(
                 variant=variant,
                 z_offset_hu=float(z_offset_hu),
                 model_path=chosen_model,
+                scale=q_scale,
             )
             created.append(p_main)
             occupied.append((px, py))
@@ -424,6 +428,7 @@ def generate_spray_props(
                         variant=variant,
                         z_offset_hu=float(z_offset_hu),
                         model_path=chosen_model,
+                        scale=q_scale,
                     )
                 )
                 occupied.append((float(m_pt.x), float(m_pt.y)))

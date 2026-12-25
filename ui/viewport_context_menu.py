@@ -105,6 +105,15 @@ class ViewportContextMenuTarget:
     isolate_label: str = "Isolate (Shift+H)"
     can_reset_to_original_vmf: bool = False
     can_carve_cliff_pocket: bool = False
+    can_tie_to_entity: bool = False
+    can_move_to_world: bool = False
+    can_thaw_base_solid: bool = False
+    thaw_label: str = "Edit World Brush (Thaw)"
+    can_reset_thawed_solid: bool = False
+    can_snap_terrain_foundation: bool = False
+    can_export_blockout_glb: bool = False
+    can_replace_blockout_model: bool = False
+    can_create_source_details: bool = False
     can_delete: bool = False
     can_spawn_test_here: bool = False
     can_drive_vehicle_here: bool = False
@@ -128,6 +137,17 @@ class ViewportContextMenuCallbacks:
     on_unhide_all: Callable[[], None] | None = None
     on_reset_to_original_vmf: Callable[[], None] | None = None
     on_carve_cliff_pocket: Callable[[], None] | None = None
+    on_tie_to_entity: Callable[[], None] | None = None
+    on_move_to_world: Callable[[], None] | None = None
+    on_thaw_base_solid: Callable[[], None] | None = None
+    on_reset_thawed_solid: Callable[[], None] | None = None
+    on_snap_terrain_foundation: Callable[[], None] | None = None
+    on_export_blockout_glb: Callable[[], None] | None = None
+    on_replace_blockout_model: Callable[[], None] | None = None
+    on_create_arch: Callable[[], None] | None = None
+    on_create_rope: Callable[[], None] | None = None
+    on_place_overlay: Callable[[], None] | None = None
+    on_create_tracktrain: Callable[[], None] | None = None
     on_delete: Callable[[], None] | None = None
     on_spawn_test_here: Callable[[], None] | None = None
     on_drive_vehicle_here: Callable[[str], None] | None = None
@@ -147,6 +167,20 @@ def _add_action(
     act.setEnabled(bool(enabled) and callback is not None)
     if callback is not None:
         act.triggered.connect(lambda _checked=False, fn=callback: fn())
+
+
+def _add_source_details_submenu(menu: QMenu, callbacks: ViewportContextMenuCallbacks) -> None:
+    sub = menu.addMenu("Source Details && Setpieces…")
+    sub.setObjectName("studioSourceDetailsMenu")
+    _add_action(sub, "Create Arch / Tunnel / Silo…", "source_detail:create_arch", callbacks.on_create_arch)
+    _add_action(sub, "String Cable / Rope…", "source_detail:create_rope", callbacks.on_create_rope)
+    _add_action(sub, "Place Surface Overlay", "source_detail:place_overlay", callbacks.on_place_overlay)
+    _add_action(
+        sub,
+        "Build Tracktrain / Gondola Route…",
+        "source_detail:create_tracktrain",
+        callbacks.on_create_tracktrain,
+    )
 
 
 def build_viewport_context_menu(
@@ -192,6 +226,51 @@ def build_viewport_context_menu(
             if target.can_unhide_all:
                 _add_action(menu, "Unhide All (Alt+H)", "unhide_all", callbacks.on_unhide_all)
 
+        if target.can_tie_to_entity or target.can_move_to_world or target.can_reset_thawed_solid:
+            if menu.actions():
+                menu.addSeparator()
+            if target.can_tie_to_entity:
+                _add_action(menu, "Tie to Entity (Ctrl+T)", "tie_to_entity", callbacks.on_tie_to_entity)
+            if target.can_move_to_world:
+                _add_action(menu, "Move to World (Ctrl+Shift+W)", "move_to_world", callbacks.on_move_to_world)
+            if target.can_reset_thawed_solid:
+                _add_action(
+                    menu,
+                    "↺ Reset Thawed Brush to Original VMF",
+                    "reset_thawed_solid",
+                    callbacks.on_reset_thawed_solid,
+                )
+
+        if target.can_snap_terrain_foundation or target.can_export_blockout_glb or target.can_replace_blockout_model:
+            if menu.actions():
+                menu.addSeparator()
+            if target.can_snap_terrain_foundation:
+                _add_action(
+                    menu,
+                    "Snap Terrain Foundation",
+                    "snap_terrain_foundation",
+                    callbacks.on_snap_terrain_foundation,
+                )
+            if target.can_export_blockout_glb:
+                _add_action(
+                    menu,
+                    "Export Blockout to .glb…",
+                    "export_blockout_glb",
+                    callbacks.on_export_blockout_glb,
+                )
+            if target.can_replace_blockout_model:
+                _add_action(
+                    menu,
+                    "Replace Blockout with .glb/.mprefab + VIS-Sealer…",
+                    "replace_blockout_model",
+                    callbacks.on_replace_blockout_model,
+                )
+
+        if target.can_create_source_details:
+            if menu.actions():
+                menu.addSeparator()
+            _add_source_details_submenu(menu, callbacks)
+
         if target.can_carve_cliff_pocket:
             if menu.actions():
                 menu.addSeparator()
@@ -225,6 +304,9 @@ def build_viewport_context_menu(
         callbacks.on_paste_here,
         enabled=target.can_paste,
     )
+    if target.can_thaw_base_solid:
+        menu.addSeparator()
+        _add_action(menu, target.thaw_label, "thaw_base_solid", callbacks.on_thaw_base_solid)
     if target.can_hide or target.can_isolate or target.can_unhide_all:
         menu.addSeparator()
         if target.can_hide:
@@ -233,6 +315,9 @@ def build_viewport_context_menu(
             _add_action(menu, target.isolate_label, "isolate", callbacks.on_isolate)
         if target.can_unhide_all:
             _add_action(menu, "Unhide All (Alt+H)", "unhide_all", callbacks.on_unhide_all)
+    if target.can_create_source_details:
+        menu.addSeparator()
+        _add_source_details_submenu(menu, callbacks)
     if target.can_spawn_test_here:
         menu.addSeparator()
         _add_action(menu, "▶ Spawn & Test Here (F5)", "spawn_test_here", callbacks.on_spawn_test_here)
@@ -365,8 +450,25 @@ class StudioContextMenuController:
             sel_label, sel_count, can_dup_extra, can_copy_extra, can_del_extra = extra_info
             active_ref = w._workspace.vmf_editing.selection.active_selection_ref
             is_vmf_mprefab = bool(active_ref is not None and active_ref.kind == "mprefab")
+            is_brush = bool(active_ref is not None and active_ref.kind == "convex_brush")
+            sel_br_objs = (
+                [
+                    b
+                    for b in (be.overlay.convex_brushes if be is not None else ())
+                    if b.brush_id in {r.item_id for r in w._workspace.vmf_editing.selection.active_selection_refs() if r.kind == "convex_brush"}
+                ]
+                if is_brush
+                else []
+            )
+            can_reset_thaw = any(b.source_base_solid_id is not None for b in sel_br_objs)
             has_disps = bool(be is not None and getattr(be, "displacement_engine", None) is not None and be.displacement_engine.has_displacements)
             can_carve = is_vmf_mprefab and has_disps
+            from .brush_entity_studio_ops import (
+                move_selected_brushes_to_world_studio,
+                reset_selected_thawed_solid_studio,
+                tie_selected_brushes_to_entity_studio,
+            )
+
             target = ViewportContextMenuTarget(
                 is_vmf_mode=True,
                 has_selection=True,
@@ -377,9 +479,28 @@ class StudioContextMenuController:
                 can_paste=can_paste,
                 can_mirror=False,
                 can_carve_cliff_pocket=can_carve,
+                can_tie_to_entity=is_brush,
+                can_move_to_world=is_brush and any(bool(b.brush_entity_id) or b.target_class != "worldspawn" for b in sel_br_objs),
+                can_reset_thawed_solid=can_reset_thaw,
+                can_snap_terrain_foundation=is_brush,
+                can_export_blockout_glb=is_brush,
+                can_replace_blockout_model=is_brush,
+                can_create_source_details=is_brush and (not outliner_only),
                 can_delete=can_del_extra,
                 world_pos=world_xyz,
             )
+            from .source_details_studio_ops import (
+                create_arch_or_cylinder_studio,
+                create_rope_span_studio,
+                create_tracktrain_route_studio,
+                place_surface_overlay_studio,
+            )
+            from .studio_exclusive_ops import (
+                export_selected_blockout_glb_studio,
+                replace_selected_blockout_with_model_studio,
+                snap_terrain_foundation_studio,
+            )
+
             callbacks = ViewportContextMenuCallbacks(
                 on_duplicate=w._duplicate_selection,
                 on_copy=lambda: self._invoke_copy(),
@@ -388,6 +509,16 @@ class StudioContextMenuController:
                     if (can_carve and active_ref is not None)
                     else None
                 ),
+                on_tie_to_entity=(lambda: tie_selected_brushes_to_entity_studio(w)) if is_brush else None,
+                on_move_to_world=(lambda: move_selected_brushes_to_world_studio(w)) if is_brush else None,
+                on_reset_thawed_solid=(lambda: reset_selected_thawed_solid_studio(w)) if can_reset_thaw else None,
+                on_snap_terrain_foundation=(lambda: snap_terrain_foundation_studio(w)) if is_brush else None,
+                on_export_blockout_glb=(lambda: export_selected_blockout_glb_studio(w)) if is_brush else None,
+                on_replace_blockout_model=(lambda: replace_selected_blockout_with_model_studio(w)) if is_brush else None,
+                on_create_arch=(lambda pos=world_xyz: create_arch_or_cylinder_studio(w, pos)) if is_brush else None,
+                on_create_rope=(lambda pos=world_xyz: create_rope_span_studio(w, pos)) if is_brush else None,
+                on_place_overlay=(lambda pos=world_xyz: place_surface_overlay_studio(w, pos)) if is_brush else None,
+                on_create_tracktrain=(lambda pos=world_xyz: create_tracktrain_route_studio(w, pos)) if is_brush else None,
                 on_delete=lambda: self._invoke_delete(is_3d=is_3d),
             )
             return target, callbacks
@@ -441,22 +572,56 @@ class StudioContextMenuController:
             from .vmf_viewport_3d_controller import pick_vmf_side_id_at_cursor_3d
 
             hover_side_id = pick_vmf_side_id_at_cursor_3d(w._viewport_3d.canvas)
+        hover_base_solid = (
+            be.base_solid_for_side_id(hover_side_id)
+            if (be is not None and hover_side_id is not None and hasattr(be, "base_solid_for_side_id"))
+            else None
+        )
+        if hover_base_solid is not None and (
+            hover_base_solid.has_displacement or hover_base_solid.solid_id in be.overlay.replaced_world_solid_ids
+        ):
+            hover_base_solid = None
+        from .brush_entity_studio_ops import thaw_targeted_base_vmf_solid_studio
+        from .source_details_studio_ops import (
+            create_arch_or_cylinder_studio,
+            create_rope_span_studio,
+            create_tracktrain_route_studio,
+            place_surface_overlay_studio,
+        )
+
+        thaw_lbl = (
+            f"Edit World Brush (Thaw Solid #{hover_base_solid.solid_id})"
+            if hover_base_solid is not None
+            else "Edit World Brush (Thaw)"
+        )
         target = ViewportContextMenuTarget(
             is_vmf_mode=True, has_selection=False, can_paste=can_paste and (not outliner_only),
+            can_thaw_base_solid=hover_base_solid is not None,
+            thaw_label=thaw_lbl,
             can_hide=hover_side_id is not None,
             can_isolate=hover_side_id is not None,
             can_unhide_all=qh_active,
             hide_label="Hide Solid (H)",
             isolate_label="Isolate Solid (Shift+H)",
+            can_create_source_details=(not outliner_only),
             can_spawn_test_here=(world_xyz is not None) and (not outliner_only),
             can_drive_vehicle_here=(world_xyz is not None) and (not outliner_only),
             can_bookmark_camera=(not outliner_only), world_pos=world_xyz,
         )
         callbacks = ViewportContextMenuCallbacks(
             on_paste_here=lambda pos=world_xyz: self._invoke_paste(pos),
+            on_thaw_base_solid=(
+                (lambda sid=hover_base_solid.solid_id: thaw_targeted_base_vmf_solid_studio(w, solid_id=sid))
+                if hover_base_solid is not None
+                else None
+            ),
             on_hide=(lambda sid=hover_side_id: self._hide_selection(is_vmf=True, fallback_side_id=sid)) if hover_side_id is not None else None,
             on_isolate=(lambda sid=hover_side_id: self._isolate_selection(is_vmf=True, fallback_side_id=sid)) if hover_side_id is not None else None,
             on_unhide_all=self._unhide_all_vmf if qh_active else None,
+            on_create_arch=lambda pos=world_xyz: create_arch_or_cylinder_studio(w, pos),
+            on_create_rope=lambda pos=world_xyz: create_rope_span_studio(w, pos),
+            on_place_overlay=lambda pos=world_xyz: place_surface_overlay_studio(w, pos),
+            on_create_tracktrain=lambda pos=world_xyz: create_tracktrain_route_studio(w, pos),
             on_spawn_test_here=lambda pos=world_xyz: self._spawn_test_here(pos),
             on_drive_vehicle_here=lambda vid, pos=world_xyz: self._spawn_vehicle_here(pos, vid),
             on_bookmark_camera=lambda pos=world_xyz: self._bookmark_camera(pos),
@@ -489,6 +654,23 @@ class StudioContextMenuController:
             from .tools import SelectionKind
 
             has_prop = any(s.kind is SelectionKind.PROP for s in sels)
+            has_brush = any(s.kind is SelectionKind.CONVEX_BRUSH for s in sels)
+            from .brush_entity_studio_ops import (
+                move_selected_brushes_to_world_studio,
+                tie_selected_brushes_to_entity_studio,
+            )
+            from .source_details_studio_ops import (
+                create_arch_or_cylinder_studio,
+                create_rope_span_studio,
+                create_tracktrain_route_studio,
+                place_surface_overlay_studio,
+            )
+            from .studio_exclusive_ops import (
+                export_selected_blockout_glb_studio,
+                replace_selected_blockout_with_model_studio,
+                snap_terrain_foundation_studio,
+            )
+
             target = ViewportContextMenuTarget(
                 is_vmf_mode=False,
                 has_selection=True,
@@ -499,6 +681,12 @@ class StudioContextMenuController:
                 can_paste=can_paste,
                 can_mirror=info.can_mirror,
                 can_snap_to_ground=has_prop,
+                can_tie_to_entity=has_brush,
+                can_move_to_world=has_brush,
+                can_snap_terrain_foundation=has_brush,
+                can_export_blockout_glb=has_brush,
+                can_replace_blockout_model=has_brush,
+                can_create_source_details=has_brush,
                 can_hide=False,
                 can_delete=info.can_delete,
                 world_pos=world_xyz,
@@ -508,15 +696,32 @@ class StudioContextMenuController:
                 on_copy=lambda: self._invoke_copy(),
                 on_mirror=lambda: self._mirror_procedural_selection(is_3d=is_3d),
                 on_snap_to_ground=lambda: self._snap_procedural_props_to_ground(sels),
+                on_tie_to_entity=(lambda: tie_selected_brushes_to_entity_studio(w)) if has_brush else None,
+                on_move_to_world=(lambda: move_selected_brushes_to_world_studio(w)) if has_brush else None,
+                on_snap_terrain_foundation=(lambda: snap_terrain_foundation_studio(w)) if has_brush else None,
+                on_export_blockout_glb=(lambda: export_selected_blockout_glb_studio(w)) if has_brush else None,
+                on_replace_blockout_model=(lambda: replace_selected_blockout_with_model_studio(w)) if has_brush else None,
+                on_create_arch=(lambda pos=world_xyz: create_arch_or_cylinder_studio(w, pos)) if has_brush else None,
+                on_create_rope=(lambda pos=world_xyz: create_rope_span_studio(w, pos)) if has_brush else None,
+                on_place_overlay=(lambda pos=world_xyz: place_surface_overlay_studio(w, pos)) if has_brush else None,
+                on_create_tracktrain=(lambda pos=world_xyz: create_tracktrain_route_studio(w, pos)) if has_brush else None,
                 on_delete=lambda: self._invoke_delete(is_3d=is_3d),
             )
             return target, callbacks
 
         has_terrain = w.project_controller.terrain_result is not None
+        from .source_details_studio_ops import (
+            create_arch_or_cylinder_studio,
+            create_rope_span_studio,
+            create_tracktrain_route_studio,
+            place_surface_overlay_studio,
+        )
+
         target = ViewportContextMenuTarget(
             is_vmf_mode=False,
             has_selection=False,
             can_paste=can_paste,
+            can_create_source_details=True,
             can_spawn_test_here=has_terrain and (world_xyz is not None),
             can_drive_vehicle_here=has_terrain and (world_xyz is not None),
             can_bookmark_camera=True,
@@ -524,6 +729,10 @@ class StudioContextMenuController:
         )
         callbacks = ViewportContextMenuCallbacks(
             on_paste_here=lambda pos=world_xyz: self._invoke_paste(pos),
+            on_create_arch=lambda pos=world_xyz: create_arch_or_cylinder_studio(w, pos),
+            on_create_rope=lambda pos=world_xyz: create_rope_span_studio(w, pos),
+            on_place_overlay=lambda pos=world_xyz: place_surface_overlay_studio(w, pos),
+            on_create_tracktrain=lambda pos=world_xyz: create_tracktrain_route_studio(w, pos),
             on_spawn_test_here=lambda pos=world_xyz: self._spawn_test_here(pos),
             on_drive_vehicle_here=lambda vid, pos=world_xyz: self._spawn_vehicle_here(pos, vid),
             on_bookmark_camera=lambda pos=world_xyz: self._bookmark_camera(pos),

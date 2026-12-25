@@ -355,6 +355,7 @@ def _builtin_specs() -> dict[str, EntityClassMetadata]:
         EntityClassMetadata(
             classname="emp_cap_point",
             role="cap_point",
+            is_solid=True,
             description="Empires capture point / flag objective.",
             keyvalues=(
                 EntityKvSpec("targetname", "target_source", "Name", ""),
@@ -399,7 +400,14 @@ def _builtin_specs() -> dict[str, EntityClassMetadata]:
             spawnflags=trigger_hurt_spawnflags,
         ),
     )
-    return {e.classname.lower(): e for e in entries}
+    from ..brush_entities import builtin_solid_entity_specs
+
+    out = {e.classname.lower(): e for e in entries}
+    for spec in builtin_solid_entity_specs():
+        key = spec.classname.lower()
+        if key not in out:
+            out[key] = spec
+    return out
 
 
 def _merge_class_metadata(
@@ -473,13 +481,23 @@ class EntityMetadataCatalog:
     def all_classnames(self) -> tuple[str, ...]:
         return tuple(sorted(meta.classname for meta in self._specs.values()))
 
+    def solid_classnames(self) -> tuple[str, ...]:
+        """Return all FGD SolidClass names sorted with ``func_detail`` first."""
+        solids = sorted(
+            (meta.classname for meta in self._specs.values() if meta.is_solid),
+            key=lambda name: (0 if name.lower() == "func_detail" else 1, name.lower()),
+        )
+        return tuple(solids)
 
-_DEFAULT_CATALOG = EntityMetadataCatalog()
+
+_DEFAULT_CATALOG: EntityMetadataCatalog | None = None
 
 
 def default_entity_metadata_catalog() -> EntityMetadataCatalog:
     """Return the built-in zero-disk-I/O Empires/Source entity metadata catalog."""
-
+    global _DEFAULT_CATALOG
+    if _DEFAULT_CATALOG is None:
+        _DEFAULT_CATALOG = EntityMetadataCatalog()
     return _DEFAULT_CATALOG
 
 

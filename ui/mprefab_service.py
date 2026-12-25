@@ -4,7 +4,7 @@ Mediates all ``source.mprefab_bundle`` access for ``ui/`` widgets and background
 so Qt widgets stay 100% free of direct ``source.*`` or ``tools.*`` imports:
 
 - Scanning & validating ``.mprefab`` archives and unpacked bundle directories.
-- Resolving optional external ``forge`` CLI availability and invoking ``forge build``
+- Resolving sibling ``../mapire-asset-forge`` availability and invoking ``forge build``
   for optional ``.blend -> .mprefab`` compilation and hot-reload.
 - Off-main-thread StudioMDL + VTF/VMT decoding for GPU staging in ``GLPropCache``.
 - Pure-math 2D/3D placement, symmetry partner previewing (including BE <-> NF counterpart
@@ -27,20 +27,48 @@ from core import (
     Point2D,
     ProjectState,
     SymmetryMode,
+    is_identity_scale,
     mprefab_symmetric_yaw,
+    quantize_mprefab_scale,
     resolve_mprefab_counterpart_asset_id,
+    scale_bounds_hu,
     validate_mprefab_asset_id,
 )
+from core.collision_validation import (
+    DEFAULT_GLB_SCALE_PRESET,
+    GLB_SCALE_PRESETS,
+    GlbCollisionValidationError,
+    derive_glb_asset_id,
+)
 from core.symmetry import mprefab_symmetric_transforms
+from source.glb_compile import (
+    GlbCompileError,
+    GlbCompileResult,
+    GlbInspectionReport,
+    compile_glb_to_mprefab as _compile_glb_to_mprefab_source,
+    inspect_glb_for_import as _inspect_glb_for_import_source,
+)
+from source.glb_read import GlbParseError
 from source.mprefab_bundle import (
     LoadedMprefabBundle,
     MprefabBundleError,
     discover_mprefab_bundles,
-    find_prefab_builder_cli,
-    find_prefab_library_dir,
+    find_asset_forge_dist_dir,
+    find_asset_forge_root,
     load_mprefab_bundle,
     load_mprefab_parsed_model,
     run_forge_build_subprocess,
+)
+from source.mprefab_scale_bake import (
+    ScaledMprefabBakeResult,
+    bake_scaled_mprefab,
+    get_mprefab_bake_status_registry,
+    is_scaled_mprefab_cached,
+)
+from source.stock_prop_scale_bake import (
+    ScaledStockPropBakeResult,
+    bake_scaled_stock_prop,
+    get_stock_prop_bake_status_registry,
 )
 from source.preview_assets import PropInstance
 
@@ -50,7 +78,7 @@ _ASSET_ID_SANITIZE_RE = re.compile(r"[^a-z0-9_]+")
 
 @dataclass(frozen=True)
 class MprefabForgeStatus:
-    """Availability status of the optional external ``forge`` prefab compiler CLI."""
+    """Availability status of the optional sibling ``../mapire-asset-forge`` CLI."""
 
     available: bool
     forge_root: Path | None = None
@@ -99,6 +127,18 @@ class MprefabCatalogItem:
         return self.definition.source_blend_path
 
     @property
+    def source_glb_path(self) -> str:
+        return self.definition.source_glb_path
+
+    @property
+    def source_format(self) -> str:
+        return self.definition.effective_source_format
+
+    @property
+    def collision_mode(self) -> str:
+        return self.definition.collision_mode
+
+    @property
     def counterpart_asset_id(self) -> str:
         return self.definition.counterpart_asset_id
 
@@ -131,6 +171,23 @@ class MprefabBuildOutcome:
 
 
 @dataclass(frozen=True)
+class GlbImportOutcome:
+    """Structured outcome of a Direct ``.glb`` -> ``.mprefab`` compile or hot-reload."""
+
+    ok: bool
+    bundle_path: Path | None = None
+    item: MprefabCatalogItem | None = None
+    error: str = ""
+    error_code: str = ""
+    issues: tuple[dict[str, Any], ...] = ()
+    warnings: tuple[dict[str, Any], ...] = ()
+    cache_hit: bool = False
+    compile_seconds: float = 0.0
+    collision_summary: dict[str, Any] | None = None
+    invalidated_scale_entries: int = 0
+
+
+@dataclass(frozen=True)
 class MprefabGhostPose:
     """Resolved world pose for one primary or symmetric ``.mprefab`` preview ghost."""
 
@@ -143,6 +200,7 @@ class MprefabGhostPose:
     yaw_degrees: float
     bounds_min_hu: tuple[float, float, float]
     bounds_max_hu: tuple[float, float, float]
+    scale: float = 1.0
     is_mirror: bool = False
     is_counterpart_swap: bool = False
 
@@ -217,6 +275,7 @@ def mprefab_placement_poses(
     *,
     counterpart_asset_id: str = "",
     skin: int = 0,
+    scale: float = 1.0,
 ) -> tuple[MprefabGhostPose, ...]:
     """Build primary + symmetric partner ghost poses (including BE <-> NF counterpart swap)."""
 
@@ -224,6 +283,8 @@ def mprefab_placement_poses(
     defn = def_map.get(asset_id)
     if defn is None:
         return ()
+    q_scale = quantize_mprefab_scale(scale)
+    bmin_s, bmax_s = scale_bounds_hu(defn.bounds_min_hu, defn.bounds_max_hu, q_scale)
     z0 = resolve_mprefab_ground_z(field, x, y, z_offset_hu)
     poses: list[MprefabGhostPose] = [
         MprefabGhostPose(
@@ -234,8 +295,9 @@ def mprefab_placement_poses(
             y=float(y),
             z=z0,
             yaw_degrees=float(yaw_degrees) % 360.0,
-            bounds_min_hu=defn.bounds_min_hu,
-            bounds_max_hu=defn.bounds_max_hu,
+            bounds_min_hu=bmin_s,
+            bounds_max_hu=bmax_s,
+            scale=q_scale,
             is_mirror=False,
             is_counterpart_swap=False,
         )
@@ -249,6 +311,7 @@ def mprefab_placement_poses(
             explicit_counterpart=counterpart_asset_id or defn.counterpart_asset_id,
         )
         pdef = def_map.get(partner_id, defn)
+        pbmin_s, pbmax_s = scale_bounds_hu(pdef.bounds_min_hu, pdef.bounds_max_hu, q_scale)
         pz = resolve_mprefab_ground_z(field, pt.x, pt.y, z_offset_hu)
         poses.append(
             MprefabGhostPose(
@@ -259,13 +322,97 @@ def mprefab_placement_poses(
                 y=float(pt.y),
                 z=pz,
                 yaw_degrees=float(pyaw) % 360.0,
-                bounds_min_hu=pdef.bounds_min_hu,
-                bounds_max_hu=pdef.bounds_max_hu,
+                bounds_min_hu=pbmin_s,
+                bounds_max_hu=pbmax_s,
+                scale=q_scale,
                 is_mirror=True,
                 is_counterpart_swap=(pdef.asset_id != defn.asset_id),
             )
         )
     return tuple(poses)
+
+
+def get_mprefab_bake_status(bundle_or_asset: str | Path, scale: float) -> str:
+    """Return RAM-only bake cache status (``identity|cached|baking|unbaked|failed``) with 0 disk I/O."""
+
+    q_scale = quantize_mprefab_scale(scale)
+    if is_identity_scale(q_scale):
+        return "identity"
+    return str(get_mprefab_bake_status_registry().get(bundle_or_asset, q_scale).status)
+
+
+def invalidate_mprefab_scale_status(bundle_or_asset: str | Path) -> int:
+    """Drop stale RAM Stage-A bake-status entries after a ``.glb`` / ``.mprefab`` hot-reload."""
+
+    return get_mprefab_bake_status_registry().invalidate_bundle(bundle_or_asset)
+
+
+def bake_scaled_mprefab_variant(
+    bundle_path: str | Path,
+    scale: float,
+    *,
+    cache_root: str | Path | None = None,
+    game_dir: str | Path | None = None,
+    compiler_executable: str | Path | None = None,
+    studiomdl_executable: str | Path | None = None,
+    wine_executable: str | Path | None = None,
+    configured_launcher: tuple[str, ...] | None = None,
+    force_rebake: bool = False,
+) -> ScaledMprefabBakeResult:
+    """Qt-free UI service facade delegating scaled ``.mprefab`` baking to :mod:`source.mprefab_scale_bake`."""
+
+    return bake_scaled_mprefab(
+        bundle_path,
+        scale,
+        cache_root=cache_root,
+        game_dir=game_dir,
+        compiler_executable=compiler_executable,
+        studiomdl_executable=studiomdl_executable,
+        wine_executable=wine_executable,
+        configured_launcher=configured_launcher,
+        force_rebake=force_rebake,
+    )
+
+
+def get_stock_prop_bake_status(model_path: str, scale: float) -> str:
+    """Return RAM-only stock-prop bake status (``identity|cached|baking|unbaked|failed``) with 0 disk I/O."""
+
+    if not model_path:
+        return "identity" if is_identity_scale(quantize_mprefab_scale(scale)) else "unbaked"
+    return str(get_stock_prop_bake_status_registry().get(model_path, scale).status)
+
+
+def bake_scaled_stock_prop_variant(
+    model_path: str,
+    scale: float,
+    *,
+    skin: int = 0,
+    kind_id: str | None = None,
+    source_vmf_path: str | Path | None = None,
+    cache_root: str | Path | None = None,
+    game_dir: str | Path | None = None,
+    compiler_executable: str | Path | None = None,
+    studiomdl_executable: str | Path | None = None,
+    wine_executable: str | Path | None = None,
+    configured_launcher: tuple[str, ...] | None = None,
+    force_rebake: bool = False,
+) -> ScaledStockPropBakeResult:
+    """Qt-free UI service facade delegating stock-prop rebaking to :mod:`source.stock_prop_scale_bake`."""
+
+    return bake_scaled_stock_prop(
+        model_path,
+        scale,
+        skin=skin,
+        kind_id=kind_id,
+        source_vmf_path=source_vmf_path,
+        cache_root=cache_root,
+        game_dir=game_dir,
+        compiler_executable=compiler_executable,
+        studiomdl_executable=studiomdl_executable,
+        wine_executable=wine_executable,
+        configured_launcher=configured_launcher,
+        force_rebake=force_rebake,
+    )
 
 
 def make_mprefab_prop_instance(
@@ -305,22 +452,22 @@ class MprefabLibraryService:
         self._repo_root = Path(repo_root).resolve() if repo_root is not None else None
 
     def forge_status(self) -> MprefabForgeStatus:
-        """Detect optional external ``forge`` CLI installation (read-only)."""
+        """Detect optional sibling ``../mapire-asset-forge`` installation (read-only)."""
 
-        cli = find_prefab_builder_cli(self._repo_root)
-        dist_dir = find_prefab_library_dir(self._repo_root)
-        if cli is not None:
+        root = find_asset_forge_root(self._repo_root)
+        dist_dir = find_asset_forge_dist_dir(self._repo_root)
+        if root is not None:
             return MprefabForgeStatus(
                 available=True,
-                forge_root=cli,
+                forge_root=root,
                 dist_dir=dist_dir,
-                message=f"Prefab compiler CLI detected ({cli.name})",
+                message=f"mapire-asset-forge detected ({root.name})",
             )
         return MprefabForgeStatus(
             available=False,
             forge_root=None,
             dist_dir=dist_dir,
-            message="Prefab compiler CLI ('forge') not found — import pre-built .mprefab bundles directly.",
+            message="mapire-asset-forge not found — import pre-built .mprefab bundles directly.",
         )
 
     def default_scan_dirs(self, project_dir: Path | None = None) -> tuple[Path, ...]:
@@ -332,7 +479,7 @@ class MprefabLibraryService:
             for cand in (pdir / "prefabs", pdir / "mprefabs", pdir):
                 if cand.is_dir():
                     candidates.append(cand.resolve())
-        dist_dir = find_prefab_library_dir(self._repo_root)
+        dist_dir = find_asset_forge_dist_dir(self._repo_root)
         if dist_dir is not None and dist_dir.is_dir():
             candidates.append(dist_dir.resolve())
         deduped: list[Path] = []
@@ -353,11 +500,24 @@ class MprefabLibraryService:
     ) -> MprefabCatalogItem:
         defn = loaded.definition
         if existing_def is not None:
-            # Preserve user-selected BE <-> NF counterpart and source blend linkage across reloads.
+            # Preserve user-selected BE <-> NF counterpart and source blend/glb linkage across reloads.
             cp = existing_def.counterpart_asset_id or defn.counterpart_asset_id
             sblend = defn.source_blend_path or existing_def.source_blend_path
-            if cp != defn.counterpart_asset_id or sblend != defn.source_blend_path:
-                defn = replace(defn, counterpart_asset_id=cp, source_blend_path=sblend)
+            sglb = defn.source_glb_path or existing_def.source_glb_path
+            sfmt = defn.source_format or existing_def.source_format
+            if (
+                cp != defn.counterpart_asset_id
+                or sblend != defn.source_blend_path
+                or sglb != defn.source_glb_path
+                or sfmt != defn.source_format
+            ):
+                defn = replace(
+                    defn,
+                    counterpart_asset_id=cp,
+                    source_blend_path=sblend,
+                    source_glb_path=sglb,
+                    source_format=sfmt,
+                )
         return MprefabCatalogItem(
             definition=defn,
             bundle_path=loaded.bundle_path,
@@ -512,15 +672,130 @@ class MprefabLibraryService:
             stderr=res.stderr,
         )
 
+    @staticmethod
+    def inspect_glb(
+        glb_path: str | Path,
+        *,
+        asset_id: str | None = None,
+        scale_preset: str | float | int = DEFAULT_GLB_SCALE_PRESET,
+        collision_mode: str = "auto",
+    ) -> GlbInspectionReport:
+        """Parse and run the 3-way collision audit on a ``.glb`` off the main thread (0 StudioMDL)."""
+
+        return _inspect_glb_for_import_source(
+            glb_path,
+            asset_id=asset_id,
+            scale_preset=scale_preset,
+            collision_mode=collision_mode,
+        )
+
+    def compile_glb_to_mprefab(
+        self,
+        glb_path: str | Path,
+        *,
+        asset_id: str | None = None,
+        output_path: str | Path | None = None,
+        cache_root: str | Path | None = None,
+        scale_preset: str | float | int = DEFAULT_GLB_SCALE_PRESET,
+        collision_mode: str = "auto",
+        kind: str = "auto",
+        surfaceprop: str = "concrete",
+        max_texture_px: int = 1024,
+        force_rebuild: bool = False,
+        game_dir: str | Path | None = None,
+        compiler_executable: str | Path | None = None,
+        studiomdl_executable: str | Path | None = None,
+        wine_executable: str | Path | None = None,
+        imported_defs: Sequence[MprefabDefinition] = (),
+        compile_runner: Callable[..., Any] | None = None,
+    ) -> GlbImportOutcome:
+        """Compile or hot-reload a ``.glb`` directly into a canonical ``.mprefab`` (call off main thread)."""
+
+        gp = Path(glb_path).expanduser().resolve()
+        if not gp.is_file():
+            return GlbImportOutcome(
+                ok=False,
+                error=f".glb file not found: {gp}",
+                error_code="GLB_FILE_NOT_FOUND",
+            )
+        try:
+            res: GlbCompileResult = _compile_glb_to_mprefab_source(
+                gp,
+                asset_id=asset_id,
+                output_path=output_path,
+                cache_root=cache_root,
+                scale_preset=scale_preset,
+                collision_mode=collision_mode,
+                kind=kind,
+                surfaceprop=surfaceprop,
+                max_texture_px=int(max_texture_px),
+                force_rebuild=bool(force_rebuild),
+                game_dir=game_dir,
+                compiler_executable=compiler_executable,
+                studiomdl_executable=studiomdl_executable,
+                wine_executable=wine_executable,
+                compile_runner=compile_runner,
+            )
+        except GlbCollisionValidationError as exc:
+            return GlbImportOutcome(
+                ok=False,
+                error=str(exc),
+                error_code=exc.code,
+                issues=tuple(iss.to_dict() for iss in exc.issues),
+            )
+        except (GlbParseError, GlbCompileError) as exc:
+            return GlbImportOutcome(
+                ok=False,
+                error=str(exc),
+                error_code=exc.code,
+            )
+        except (MprefabBundleError, OSError, ValueError) as exc:
+            return GlbImportOutcome(
+                ok=False,
+                error=str(exc),
+                error_code="GLB_IMPORT_ERROR",
+            )
+
+        by_id = {d.asset_id: d for d in imported_defs}
+        existing = by_id.get(res.asset_id)
+        item = self._item_from_loaded(
+            res.bundle,
+            is_imported=existing is not None,
+            existing_def=existing,
+        )
+        return GlbImportOutcome(
+            ok=True,
+            bundle_path=res.bundle_path,
+            item=item,
+            warnings=tuple(w.to_dict() for w in res.collision.warnings),
+            cache_hit=res.cache_hit,
+            compile_seconds=res.compile_duration_seconds,
+            collision_summary=res.collision.to_summary_dict(),
+            invalidated_scale_entries=res.invalidated_scale_entries,
+        )
+
 
 __all__ = [
+    "DEFAULT_GLB_SCALE_PRESET",
+    "GLB_SCALE_PRESETS",
+    "GlbImportOutcome",
+    "GlbInspectionReport",
     "MPREFAB_GL_SCOPE",
     "MprefabBuildOutcome",
     "MprefabCatalogItem",
     "MprefabForgeStatus",
     "MprefabGhostPose",
     "MprefabLibraryService",
+    "ScaledMprefabBakeResult",
+    "ScaledStockPropBakeResult",
+    "bake_scaled_mprefab_variant",
+    "bake_scaled_stock_prop_variant",
     "derive_asset_id_from_blend",
+    "derive_glb_asset_id",
+    "get_mprefab_bake_status",
+    "get_stock_prop_bake_status",
+    "invalidate_mprefab_scale_status",
+    "is_scaled_mprefab_cached",
     "make_mprefab_prop_instance",
     "mprefab_footprint_corners_2d",
     "mprefab_placement_poses",

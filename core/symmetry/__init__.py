@@ -23,6 +23,13 @@ provided while still preserving axis nodes and cross-axis main routes.
 
 from __future__ import annotations
 
+from .convex_brushes import (
+    ConvexBrushSymmetryMetrics,
+    measure_convex_brushes_symmetry,
+    mirror_convex_brush_mode,
+    mirror_convex_brushes,
+    repair_convex_brushes_symmetry,
+)
 from .geometry import (
     average_symmetric_yaw,
     axis_distance,
@@ -73,6 +80,7 @@ from .types import (
 )
 
 __all__ = [
+    "ConvexBrushSymmetryMetrics",
     "MapZoneSymmetryMetrics",
     "MprefabSymmetryMetrics",
     "SymmetryFixOptions",
@@ -91,9 +99,12 @@ __all__ = [
     "fix_symmetry",
     "format_symmetry_report",
     "is_self_symmetric_polyline",
+    "measure_convex_brushes_symmetry",
     "measure_map_zones_symmetry",
     "measure_mprefabs_symmetry",
     "measure_symmetry",
+    "mirror_convex_brush_mode",
+    "mirror_convex_brushes",
     "mirror_mprefab_instances",
     "mirror_route_connection",
     "mirror_zone_team_for_mode",

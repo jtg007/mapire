@@ -49,6 +49,9 @@ class VmfInspectorPanel(QWidget):
     # Entity editing & FGD KV signals (Zero-Apply Live + Coalesced 1-Undo)
     entity_transform_changed = Signal(str, object, object, bool, bool)
     entity_kv_changed = Signal(str, object, bool)
+    entity_prop_scale_previewed = Signal(float)
+    entity_prop_scale_committed = Signal(float)
+    entity_prop_scale_cancelled = Signal()
     entity_kv_reset_requested = Signal(str, str)
     entity_delete_requested = Signal(str)
     entity_restore_requested = Signal(int)
@@ -81,6 +84,11 @@ class VmfInspectorPanel(QWidget):
     preview_commit_requested = Signal()
     clear_sculpts_requested = Signal()
     auto_reground_toggled = Signal(bool)
+    mprefab_scale_previewed = Signal(float)
+    mprefab_scale_committed = Signal(float)
+    mprefab_scale_cancelled = Signal()
+    mprefab_carve_pocket_requested = Signal()
+    mprefab_delete_requested = Signal()
 
     # Atmosphere, Pre-Compile Audit & 3D Leak Viewer signals
     world_overrides_changed = Signal(object, bool)
@@ -172,6 +180,9 @@ class VmfInspectorPanel(QWidget):
         st = self.scene_tab
         st.entity_transform_changed.connect(self.entity_transform_changed.emit)
         st.entity_kv_changed.connect(self.entity_kv_changed.emit)
+        st.entity_prop_scale_previewed.connect(self.entity_prop_scale_previewed.emit)
+        st.entity_prop_scale_committed.connect(self.entity_prop_scale_committed.emit)
+        st.entity_prop_scale_cancelled.connect(self.entity_prop_scale_cancelled.emit)
         st.entity_kv_reset_requested.connect(self.entity_kv_reset_requested.emit)
         st.entity_delete_requested.connect(self.entity_delete_requested.emit)
         st.entity_restore_requested.connect(self.entity_restore_requested.emit)
@@ -200,6 +211,11 @@ class VmfInspectorPanel(QWidget):
         st.preview_commit_requested.connect(self.preview_commit_requested.emit)
         st.clear_sculpts_requested.connect(self.clear_sculpts_requested.emit)
         st.auto_reground_toggled.connect(self.auto_reground_toggled.emit)
+        st.mprefab_scale_previewed.connect(self.mprefab_scale_previewed.emit)
+        st.mprefab_scale_committed.connect(self.mprefab_scale_committed.emit)
+        st.mprefab_scale_cancelled.connect(self.mprefab_scale_cancelled.emit)
+        st.mprefab_carve_pocket_requested.connect(self.mprefab_carve_pocket_requested.emit)
+        st.mprefab_delete_requested.connect(self.mprefab_delete_requested.emit)
 
         wt = self.world_style_tab
         wt.world_overrides_changed.connect(self.world_overrides_changed.emit)
@@ -231,6 +247,7 @@ class VmfInspectorPanel(QWidget):
         self.io_editor = st.io_editor
         self.batch_edit_bar = st.batch_edit_bar
         self.zone_route_inspector = st.zone_route_inspector
+        self.mprefab_card = st.mprefab_card
         self.atmosphere_panel = wt.atmosphere_panel
         self.visgroups_widget = wt.visgroups_widget
         self.empires_panel = ct.empires_panel

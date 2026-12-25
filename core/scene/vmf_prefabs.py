@@ -12,6 +12,11 @@ from typing import TYPE_CHECKING, Literal, Sequence
 import numpy as np
 
 from .interfaces import PlaceableCatalogEntry, SceneObject, SurfaceHit
+from ..stock_prop_scaling import (
+    is_identity_prop_scale,
+    parse_prop_skin_index,
+    validate_scalable_stock_prop,
+)
 from .vmf_balance_audit import (
     VmfMirrorAxis,
     mirror_point_and_yaw,
@@ -452,7 +457,7 @@ def project_decal_onto_surface(
     if hit is not None:
         ox, oy, oz = float(hit.x), float(hit.y), float(hit.z)
         normal = _norm3(float(hit.normal[0]), float(hit.normal[1]), float(hit.normal[2]))
-        primary_sid = hit.source_id
+        primary_sid = SurfaceHit.resolve_valid_side_id(hit)
     else:
         ox, oy, oz = float(x), float(y), float(z) if z is not None else 0.0
         normal = (0.0, 0.0, 1.0)
@@ -710,6 +715,7 @@ def _append_single_catalog_entity_to_doc(
     z: float | None = None,
     yaw_deg: float = 0.0,
     swap_faction: bool = False,
+    scale: float = 1.0,
 ) -> tuple["VmfOverlayDocument", tuple[str, ...]]:
     from .overlay import AddedEntity
 
@@ -720,8 +726,31 @@ def _append_single_catalog_entity_to_doc(
         if swap_faction
         else tuple(entry.default_keyvalues)
     )
+    eff_scale = 1.0
+    if not is_identity_prop_scale(scale) and cname.strip().lower() == "prop_static":
+        eff_scale = validate_scalable_stock_prop(
+            cname, mdl, scale, skin=parse_prop_skin_index(None, kvs), require_model=True, strict_grid=False
+        )
+    if cname.strip().lower() == "prop_static" and mdl:
+        from .vmf_atmosphere import resolve_vmf_atmosphere
+        from .vmf_audit import compute_prop_fade_from_bounds, is_foliage_model_path
+
+        kv_map = dict(kvs)
+        kv_low = {k.lower() for k in kv_map}
+        if "fademindist" not in kv_low and "fademaxdist" not in kv_low:
+            atm = resolve_vmf_atmosphere(backend)
+            rmin, rmax = compute_prop_fade_from_bounds(
+                None, None, model_path=mdl, fog_end_hu=atm.fog_end_hu, fog_max_density=atm.fog_max_density
+            )
+            if rmax > 0.0:
+                kv_map["fademindist"] = f"{int(round(rmin))}"
+                kv_map["fademaxdist"] = f"{int(round(rmax))}"
+        if is_foliage_model_path(mdl):
+            kv_map.setdefault("disableselfshadowing", "1")
+            kv_map.setdefault("ignorenormals", "1")
+        kvs = tuple(sorted(kv_map.items()))
     cmd_clearance = commander_ground_clearance_hu(cname)
-    eff_z_offset = cmd_clearance if cmd_clearance > 0.0 else float(entry.z_offset_hu)
+    eff_z_offset = cmd_clearance if cmd_clearance > 0.0 else float(entry.z_offset_hu) * eff_scale
     if z is not None:
         oz = float(z + eff_z_offset)
     else:
@@ -736,6 +765,7 @@ def _append_single_catalog_entity_to_doc(
         model=mdl,
         keyvalues=kvs,
         kind=entry.kind,
+        scale=eff_scale,
     )
     return doc.with_added_entity(ent), (eid,)
 
@@ -762,6 +792,7 @@ def place_catalog_entry_or_prefab(
     z: float | None = None,
     yaw_deg: float = 0.0,
     mirror_axis: VmfMirrorAxis | None = None,
+    scale: float = 1.0,
 ) -> VmfPrefabPlacementResult:
     """Place a catalog entity, coupled Capture Point, resource pair, or projected decal (plus optional mirror) in 1 Undo step."""
     doc = backend.overlay
@@ -789,7 +820,7 @@ def place_catalog_entry_or_prefab(
         if entry.entry_id in _DECAL_PRESETS_BY_ID or entry.classname.strip().lower() in ("info_overlay", "infodecal"):
             return _append_decal_to_doc(backend, cur_doc, entry, px, py, z=pz, yaw_deg=pyaw)
         return _append_single_catalog_entity_to_doc(
-            backend, cur_doc, entry, px, py, z=pz, yaw_deg=pyaw, swap_faction=do_swap
+            backend, cur_doc, entry, px, py, z=pz, yaw_deg=pyaw, swap_faction=do_swap, scale=scale
         )
 
     doc2, primary_ids = _place_once(doc, float(x), float(y), z, float(yaw_deg), is_mirror=False)

@@ -153,7 +153,7 @@ def solid_prop_obstacles(state: ProjectState, field: HeightField) -> tuple[tuple
 
     kinds = {kind.kind_id: kind for kind in PROP_KINDS}
     return tuple(
-        (p.x, p.y, kinds[p.kind_id].footprint_radius_hu)
+        (p.x, p.y, kinds[p.kind_id].footprint_radius_hu * float(getattr(p, "scale", 1.0)))
         for p in all_prop_placements(state, field)
         if kinds[p.kind_id].collides
     )

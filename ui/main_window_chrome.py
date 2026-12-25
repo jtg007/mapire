@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QSizePolicy,
+    QSplitter,
     QToolBar,
     QToolButton,
     QWidget,
@@ -28,6 +29,7 @@ from core import MapZoneKind, SymmetryFixOptions, SymmetryMode, format_symmetry_
 
 from .branding import mapire_pixmap, ui_icon
 from .map_overlay import TOOL_INFO
+from .mcp_live_hud import McpLiveHudWidget
 from .studio_tab_pages import VmfOverlayModeBanner
 from .tools import EditorTool
 
@@ -91,6 +93,12 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
         lambda: window._on_fix_symmetry_requested(SymmetryFixOptions())
     )
 
+    actions["new_blank_vmf"] = QAction("New Blank VMF (Hammer Void)…", window)
+    actions["new_blank_vmf"].setToolTip(
+        "Create a persistent empty Source/Empires .vmf (0 solids, 0 entities, 16-HU structural grid) "
+        "to build a map from scratch in Hammer order."
+    )
+    actions["new_blank_vmf"].triggered.connect(window._new_blank_vmf_dialog)
     actions["open_vmf_scene"] = QAction("Open VMF Scene (Non-Destructive Overlay)…", window)
     actions["open_vmf_scene"].setToolTip(
         "Load an existing Source/Empires VMF (or BSP) non-destructively for 2D/3D inspection & analysis."
@@ -237,6 +245,7 @@ def populate_menus_and_toolbar(
     for name in ("new", "open", "save", "save_as"):
         file_menu.addAction(actions[name])
     file_menu.addSeparator()
+    file_menu.addAction(actions["new_blank_vmf"])
     file_menu.addAction(actions["open_vmf_scene"])
     file_menu.addAction(actions["import_bsp_scene"])
     file_menu.addAction(actions["export_vmf_scene"])
@@ -339,6 +348,9 @@ def populate_menus_and_toolbar(
     )
     banner_action = toolbar.addWidget(vmf_mode_banner)
     vmf_mode_banner.bind_toolbar_action(banner_action)
+    mcp_live_hud = McpLiveHudWidget(toolbar)
+    toolbar.addWidget(mcp_live_hud)
+    window.mcp_live_hud = mcp_live_hud
     toolbar.addAction(actions["compile_and_play"])
     compile_play_button = toolbar.widgetForAction(actions["compile_and_play"])
     if compile_play_button is not None:
@@ -590,7 +602,83 @@ def confirm_overwrite_dialog(parent: QWidget, path: Path) -> bool:
     return answer == QMessageBox.StandardButton.Yes
 
 
+def prompt_discard_unsaved_dialog(
+    parent: QWidget,
+    title: str,
+    text: str,
+) -> QMessageBox.StandardButton:
+    """Prompt Save / Discard / Cancel when unsaved project or VMF overlay changes exist."""
+
+    return QMessageBox.warning(
+        parent,
+        title,
+        text,
+        QMessageBox.StandardButton.Save
+        | QMessageBox.StandardButton.Discard
+        | QMessageBox.StandardButton.Cancel,
+        QMessageBox.StandardButton.Save,
+    )
+
+
+def read_persisted_workspace_settings(
+    settings: Any,
+    *,
+    project_dir_key: str,
+    compile_profile_key: str,
+    launch_options_key: str,
+) -> tuple[Path | None, str | None, str]:
+    """Read stored project dir, compile profile, and launch options JSON from QSettings."""
+
+    stored_project_dir: Path | None = None
+    stored_profile: str | None = None
+    stored_launch_json = ""
+    if settings is not None:
+        raw_proj = settings.value(project_dir_key, "", type=str)
+        if raw_proj and Path(raw_proj).is_dir():
+            stored_project_dir = Path(raw_proj)
+        stored_profile = settings.value(compile_profile_key, "", type=str) or None
+        stored_launch_json = settings.value(launch_options_key, "", type=str)
+    return stored_project_dir, stored_profile, stored_launch_json
+
+
+def assemble_central_workspace_splitter(
+    window: QMainWindow,
+    tool_rail: QWidget,
+    map_stack: QWidget,
+    right_splitter: QWidget,
+    workflow_tabs: QWidget,
+    *,
+    min_sidebar_width_px: int,
+) -> QSplitter:
+    """Build and install the central horizontal splitter hosting the rail, viewport stack, and right dock."""
+
+    workspace_row = QWidget(window)
+    workspace_layout = QHBoxLayout(workspace_row)
+    workspace_layout.setContentsMargins(0, 0, 0, 0)
+    workspace_layout.setSpacing(0)
+    workspace_layout.addWidget(tool_rail, 0)
+    workspace_layout.addWidget(map_stack, 1)
+
+    workflow_tabs.setMinimumWidth(min_sidebar_width_px)
+    splitter = QSplitter(Qt.Orientation.Horizontal, window)
+    splitter.setHandleWidth(1)
+    splitter.addWidget(workspace_row)
+    splitter.addWidget(right_splitter)
+    splitter.setStretchFactor(0, 1)
+    splitter.setStretchFactor(1, 0)
+    splitter.setChildrenCollapsible(False)
+
+    central = QWidget(window)
+    central_layout = QHBoxLayout(central)
+    central_layout.setContentsMargins(0, 0, 0, 0)
+    central_layout.setSpacing(0)
+    central_layout.addWidget(splitter, 1)
+    window.setCentralWidget(central)
+    return splitter
+
+
 __all__ = [
+    "assemble_central_workspace_splitter",
     "build_main_window_actions",
     "confirm_overwrite_dialog",
     "format_fix_symmetry_outcome_message",
@@ -598,6 +686,8 @@ __all__ = [
     "format_symmetry_measurement_summary",
     "format_vmf_overlay_tool_banner_html",
     "populate_menus_and_toolbar",
+    "prompt_discard_unsaved_dialog",
+    "read_persisted_workspace_settings",
     "setup_status_bar_tool_chrome",
     "sync_mprefab_placement_between_views",
     "sync_workspace_tool_availability",

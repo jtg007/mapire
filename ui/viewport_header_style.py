@@ -476,6 +476,16 @@ def build_viewport_3d_header_overflow(
     z_cut_btn = getattr(viewport, "z_cutaway_button", None)
     if z_cut_btn is not None:
         entries_list.append(HeaderOverflowEntry(z_cut_btn, priority=25))
+    ortho_strip = getattr(viewport, "ortho_grid_strip", None)
+    if ortho_strip is not None:
+        def _populate_ortho_modes(menu: QMenu, _anchor: QToolButton) -> None:
+            for mode_key, btn in ortho_strip.ortho_buttons.items():
+                act = menu.addAction(f"Camera: {btn.text()}")
+                act.setCheckable(True)
+                act.setChecked(btn.isChecked())
+                act.triggered.connect(btn.click)
+
+        entries_list.append(HeaderOverflowEntry(ortho_strip, priority=28, populate_menu=_populate_ortho_modes))
     entries_list.extend(
         (
             HeaderOverflowEntry(viewport.in_game_button, priority=20),
@@ -486,6 +496,8 @@ def build_viewport_3d_header_overflow(
         viewport.in_game_button,
         viewport.z_scale_warn_pill,
     ]
+    if ortho_strip is not None:
+        controls_widgets.append(ortho_strip)
     if z_cut_btn is not None:
         controls_widgets.append(z_cut_btn)
     controls_widgets.extend(

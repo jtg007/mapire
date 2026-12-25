@@ -22,8 +22,10 @@ from PySide6.QtWidgets import (
 
 from core import (
     DEFAULT_HURT_DAMAGE,
+    Faction,
     MAP_ZONE_KIND_ORDER,
     MAP_ZONE_SPECS,
+    PropZoneKind,
     SculptFalloff,
     SculptKind,
     STRUCTURE_KIND_ORDER,
@@ -31,7 +33,14 @@ from core import (
     StructureKind,
     TexturePaintMode,
 )
+from core.stock_prop_scaling import (
+    STOCK_PROP_SCALE_DEFAULT,
+    STOCK_PROP_SCALE_MAX,
+    STOCK_PROP_SCALE_MIN,
+    STOCK_PROP_SCALE_STEP,
+)
 
+from .prop_brush_tool import PropToolMode
 from .selection_context_bar import selection_bar_icon
 from .tool_option_icons import (
     INK_ACTIVE,
@@ -467,6 +476,214 @@ def build_structure_section(bar: MapToolOptionsBar) -> None:
         layout.addWidget(w)
 
 
+def build_plot_section(bar: MapToolOptionsBar) -> None:
+    """Populate the Build Plot placement options section onto *bar*."""
+
+    bar.plot_container = QWidget(bar._strip)
+    layout = QHBoxLayout(bar.plot_container)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(7)
+
+    bar.plot_faction_combo = QComboBox(bar.plot_container)
+    bar.plot_faction_combo.setObjectName("toolOptionCombo")
+    bar.plot_faction_combo.setFixedHeight(26)
+    bar.plot_faction_combo.setToolTip("Choose which team owns the placed build plot (Auto picks nearest base).")
+    bar.plot_faction_combo.addItem("Auto team", None)
+    bar.plot_faction_combo.addItem("BE plot", Faction.BE)
+    bar.plot_faction_combo.addItem("NF plot", Faction.NF)
+
+    bar.plot_radius_slider = make_scrub_slider(
+        bar.plot_container, minimum=4, maximum=24, value=12, width=126,
+        tooltip="Radius of the flat build area in Hammer units (drag or scroll).", default_value=12,
+    )
+    bar.plot_radius_slider.valueChanged.connect(bar._update_labels)
+
+    bar.propose_plots_button = QPushButton("Auto-place fair plots", bar.plot_container)
+    bar.propose_plots_button.setObjectName("toolOptionAction")
+    bar.propose_plots_button.setIcon(option_bar_icon("sparkle", 13))
+    bar.propose_plots_button.setIconSize(QSize(13, 13))
+    bar.propose_plots_button.setFixedHeight(26)
+    bar.propose_plots_button.setToolTip("Place symmetric build plots along BE and NF main routes.")
+    bar.propose_plots_button.clicked.connect(bar.propose_plots_requested)
+
+    bar._plot_divider = bar_divider(bar.plot_container)
+    for w in (bar.plot_faction_combo, bar.plot_radius_slider, bar._plot_divider, bar.propose_plots_button):
+        layout.addWidget(w)
+
+
+def build_prop_section(bar: MapToolOptionsBar) -> None:
+    """Populate the Procedural Prop place/spray/erase/zone options section onto *bar*."""
+
+    bar.prop_container = QWidget(bar._strip)
+    layout = QHBoxLayout(bar.prop_container)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(6)
+    bar._prop_tool_mode = PropToolMode.PLACE
+    bar._prop_variant = 0
+    bar._prop_yaw = 0.0
+    bar._prop_z_offset = 0.0
+    bar._prop_scale = STOCK_PROP_SCALE_DEFAULT
+    bar._prop_model_path = None
+    bar._prop_mix = ()
+
+    bar._prop_mode_seg, seg_l = segment_group_frame(bar.prop_container)
+    bar.prop_mode_buttons = {}
+    group = QButtonGroup(bar)
+    group.setExclusive(True)
+    for pmode, title, icon_name, tip in (
+        (PropToolMode.PLACE, "Place", "prop_place", "Click to place one prop at exact yaw & Z offset."),
+        (PropToolMode.SPRAY, "Spray", "prop_spray", "Drag to spray organically spaced prop clusters."),
+        (PropToolMode.ERASE, "Erase", "erase", "Drag to erase procedural & manual foliage/rocks in brush radius."),
+        (PropToolMode.ZONE, "Zone", "prop_zone", "Click vertices to draw a polygon Forest, Bush, Rock or Exclusion zone."),
+    ):
+        mbtn = bar._make_segment_btn(bar._prop_mode_seg, title, icon_name, tip)
+        mbtn.clicked.connect(lambda _c=False, m=pmode: bar._set_prop_tool_mode(m))
+        group.addButton(mbtn)
+        seg_l.addWidget(mbtn)
+        bar.prop_mode_buttons[pmode] = mbtn
+    bar.prop_mode_buttons[PropToolMode.PLACE].setChecked(True)
+    layout.addWidget(bar._prop_mode_seg)
+
+    bar._prop_mode_divider = bar_divider(bar.prop_container)
+    layout.addWidget(bar._prop_mode_divider)
+
+    bar.prop_kind_combo = QComboBox(bar.prop_container)
+    bar.prop_kind_combo.setObjectName("toolOptionCombo")
+    bar.prop_kind_combo.setFixedHeight(26)
+    bar.prop_kind_combo.setMaximumWidth(116)
+    bar.prop_kind_combo.setToolTip("Choose which Empires 3D prop family to place or spray.")
+    for kind_id, title in bar._PROP_CHOICES:
+        bar.prop_kind_combo.addItem(title, kind_id)
+    bar.prop_kind_combo.currentIndexChanged.connect(bar._on_prop_kind_changed)
+
+    bar.prop_picker_button = QPushButton("Pick 3D…", bar.prop_container)
+    bar.prop_picker_button.setObjectName("toolOptionAction")
+    bar.prop_picker_button.setIcon(option_bar_icon("cube_3d", 13))
+    bar.prop_picker_button.setIconSize(QSize(13, 13))
+    bar.prop_picker_button.setFixedHeight(26)
+    bar.prop_picker_button.setToolTip("Open searchable 3D VPK Prop Picker over all audited catalog models.")
+    bar.prop_picker_button.clicked.connect(bar.prop_picker_requested)
+
+    bar.blender_prefabs_button = QPushButton("Blender Prefabs…", bar.prop_container)
+    bar.blender_prefabs_button.setObjectName("toolOptionAction")
+    bar.blender_prefabs_button.setFixedHeight(26)
+    bar.blender_prefabs_button.setToolTip("Open Blender Prefabs (.mprefab) library to import, hot-reload, and place custom buildings.")
+    bar.blender_prefabs_button.clicked.connect(bar.blender_prefabs_requested)
+
+    bar.prop_mix_button = QPushButton("Mix…", bar.prop_container)
+    bar.prop_mix_button.setObjectName("toolOptionAction")
+    bar.prop_mix_button.setIcon(option_bar_icon("mix", 13))
+    bar.prop_mix_button.setIconSize(QSize(13, 13))
+    bar.prop_mix_button.setFixedHeight(26)
+    bar.prop_mix_button.setToolTip("Configure weighted multi-model ratios for Spray clusters and Prop Zones.")
+    bar.prop_mix_button.clicked.connect(bar._open_prop_mix_dialog)
+
+    bar.prop_variant_button = QPushButton("Style #1", bar.prop_container)
+    bar.prop_variant_button.setObjectName("toolOptionAction")
+    bar.prop_variant_button.setFixedHeight(26)
+    bar.prop_variant_button.setToolTip("Cycle verified Empires model variant for this prop kind.")
+    bar.prop_variant_button.clicked.connect(bar._cycle_prop_variant)
+
+    bar.prop_zone_kind_combo = QComboBox(bar.prop_container)
+    bar.prop_zone_kind_combo.setObjectName("toolOptionCombo")
+    bar.prop_zone_kind_combo.setFixedHeight(26)
+    bar.prop_zone_kind_combo.setToolTip("Select polygon zone type: Forest, Bush, Rock, or Exclusion clearing.")
+    for zkind, zlabel in bar._PROP_ZONE_CHOICES:
+        bar.prop_zone_kind_combo.addItem(zlabel, zkind)
+    bar.prop_zone_kind_combo.currentIndexChanged.connect(bar._on_prop_brush_changed)
+
+    bar.prop_brush_radius_slider = make_scrub_slider(
+        bar.prop_container, minimum=2, maximum=24, value=6, width=114,
+        tooltip="Prop Spray / Foliage Erase brush radius in HU (drag, scroll, or [ / ]).", default_value=6,
+    )
+    bar.prop_brush_radius_slider.valueChanged.connect(bar._on_prop_brush_changed)
+
+    bar.prop_density_slider = make_scrub_slider(
+        bar.prop_container, minimum=2, maximum=30, value=10, width=116,
+        tooltip="Prop density multiplier for Spray brush and additive Polygon Zones (double-click resets to 1.0x).",
+        default_value=10,
+    )
+    bar.prop_density_slider.valueChanged.connect(bar._on_prop_brush_changed)
+
+    bar.finish_prop_zone_button = QPushButton("Finish Zone", bar.prop_container)
+    bar.finish_prop_zone_button.setObjectName("toolOptionPrimary")
+    bar.finish_prop_zone_button.setIcon(option_bar_icon("check", 13, normal_color=INK_ACTIVE, active_color=INK_ACTIVE))
+    bar.finish_prop_zone_button.setIconSize(QSize(13, 13))
+    bar.finish_prop_zone_button.setFixedHeight(26)
+    bar.finish_prop_zone_button.setToolTip("Close the current polygon prop zone (Enter, requires >= 3 points).")
+    bar.finish_prop_zone_button.clicked.connect(bar.finish_prop_zone_requested)
+
+    bar.clear_prop_zones_button = bar._make_reset_btn(bar.prop_container, "Clear polygon prop zones or foliage erase strokes.")
+    bar.clear_prop_zones_button.clicked.connect(bar._on_clear_prop_zones_or_erases)
+
+    bar._prop_transform_divider = bar_divider(bar.prop_container)
+
+    def _rot_btn(text: str, delta: float, tip: str) -> QToolButton:
+        b = QToolButton(bar.prop_container)
+        b.setObjectName("toolOptionStepper")
+        b.setFixedHeight(26)
+        b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        b.setText(text)
+        b.setToolTip(tip)
+        b.clicked.connect(lambda _c=False, d=delta: bar.rotate_prop_yaw(d))
+        return b
+
+    bar.rot_m45 = _rot_btn("-45°", -45.0, "Rotate prop 45° counter-clockwise.")
+    bar.rot_m15 = _rot_btn("-15°", -15.0, "Rotate prop 15° counter-clockwise (shortcut: [).")
+    bar.prop_yaw_slider = make_scrub_slider(
+        bar.prop_container, minimum=0, maximum=23, value=0, width=78,
+        tooltip="Prop facing angle in degrees (drag, scroll, or [ / ]; double-click resets to 0°).", default_value=0,
+    )
+    bar.prop_yaw_slider.valueChanged.connect(bar._on_prop_yaw_changed)
+    bar.rot_p15 = _rot_btn("+15°", 15.0, "Rotate prop 15° clockwise (shortcut: ]). ")
+    bar.rot_p45 = _rot_btn("+45°", 45.0, "Rotate prop 45° clockwise.")
+
+    bar.prop_z_slider = make_scrub_slider(
+        bar.prop_container, minimum=-8, maximum=16, value=0, width=70,
+        tooltip="Height offset relative to ground snap (double-click resets to 0).", bipolar=True, default_value=0,
+    )
+    bar.prop_z_slider.valueChanged.connect(bar._on_prop_z_changed)
+
+    bar.prop_ground_button = QToolButton(bar.prop_container)
+    bar.prop_ground_button.setObjectName("toolOptionChip")
+    bar.prop_ground_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    bar.prop_ground_button.setIcon(option_bar_icon("ground", 13))
+    bar.prop_ground_button.setIconSize(QSize(13, 13))
+    bar.prop_ground_button.setFixedHeight(26)
+    bar.prop_ground_button.setText("Ground")
+    bar.prop_ground_button.setToolTip("Reset height offset to 0 (flush on terrain).")
+    bar.prop_ground_button.clicked.connect(lambda: bar._on_prop_z_changed(0))
+
+    bar.prop_scale_slider = make_scrub_slider(
+        bar.prop_container,
+        minimum=int(round(STOCK_PROP_SCALE_MIN / STOCK_PROP_SCALE_STEP)),
+        maximum=int(round(STOCK_PROP_SCALE_MAX / STOCK_PROP_SCALE_STEP)),
+        value=int(round(STOCK_PROP_SCALE_DEFAULT / STOCK_PROP_SCALE_STEP)),
+        width=80,
+        tooltip="Uniform stock-prop scale on the 0.05 grid (0.25×–4.00×; double-click resets to 1.00×).",
+        default_value=int(round(STOCK_PROP_SCALE_DEFAULT / STOCK_PROP_SCALE_STEP)),
+    )
+    bar.prop_scale_slider.set_numeric_mapping(STOCK_PROP_SCALE_STEP, offset=0.0, decimals=2)
+    bar.prop_scale_slider.valueChanged.connect(bar._on_prop_scale_changed)
+
+    bar.prop_scale_reset_button = QToolButton(bar.prop_container)
+    bar.prop_scale_reset_button.setObjectName("toolOptionChip")
+    bar.prop_scale_reset_button.setFixedHeight(26)
+    bar.prop_scale_reset_button.setText("1.00×")
+    bar.prop_scale_reset_button.setToolTip("Reset prop placement scale to 1.00× (zero-overhead fast-path).")
+    bar.prop_scale_reset_button.clicked.connect(lambda: bar.set_prop_scale(STOCK_PROP_SCALE_DEFAULT, emit=True))
+
+    for w in (
+        bar.prop_kind_combo, bar.prop_picker_button, bar.blender_prefabs_button, bar.prop_variant_button,
+        bar.prop_zone_kind_combo, bar.prop_mix_button, bar.prop_brush_radius_slider,
+        bar.prop_density_slider, bar.finish_prop_zone_button, bar.clear_prop_zones_button,
+        bar._prop_transform_divider, bar.rot_m45, bar.rot_m15, bar.prop_yaw_slider,
+        bar.rot_p15, bar.rot_p45, bar.prop_z_slider, bar.prop_ground_button,
+        bar.prop_scale_slider, bar.prop_scale_reset_button,
+    ):
+        layout.addWidget(w)
+
+
 def apply_responsive_density(bar: MapToolOptionsBar) -> None:
     """Switch dense segment labels to icon-only pills on narrow viewports so bars stay scrollbar-free."""
 
@@ -548,6 +765,8 @@ def update_tool_options_idle_hint(bar: MapToolOptionsBar, tool: object, *, has_a
 
 __all__ = [
     "apply_responsive_density",
+    "build_plot_section",
+    "build_prop_section",
     "build_sculpt_section",
     "build_structure_section",
     "build_texture_paint_section",

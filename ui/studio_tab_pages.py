@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 
 from .collapsible_drawer import ActivePageStack, CollapsibleAdvancedSection
 from .studio_controls import SelectionContextBanner, StudioSegmentedBar, studio_hero_card
+from .studio_guardians_card import StudioGuardiansCard
+from .weather_controls_drawer import OutdoorWeatherDrawer
 
 STUDIO_DEFAULT_SIDEBAR_WIDTH_PX = 440
 STUDIO_MIN_SIDEBAR_WIDTH_PX = 380
@@ -203,7 +205,17 @@ class ProceduralWorldStyleTabWidget(QWidget):
 
         self.style_stack = ActivePageStack(self)
         self.style_stack.addWidget(textures_panel)
-        self.style_stack.addWidget(skybox_panel)
+        self._sky_page = QWidget(self.style_stack)
+        sky_lay = QVBoxLayout(self._sky_page)
+        sky_lay.setContentsMargins(0, 0, 0, 0)
+        sky_lay.setSpacing(8)
+        sky_lay.addWidget(skybox_panel, 0)
+        self.weather_drawer = OutdoorWeatherDrawer(
+            self._sky_page,
+            settings_key="studio/adv_proc_outdoor_weather",
+        )
+        sky_lay.addWidget(self.weather_drawer, 0)
+        self.style_stack.addWidget(self._sky_page)
         self.style_stack.setCurrentIndex(0)
         root.addWidget(self.style_stack, 0)
         root.addStretch(1)
@@ -277,6 +289,13 @@ class ProceduralCheckTabWidget(QWidget):
 
         root.addWidget(map_check_panel, 0)
 
+        self.guardians_card = StudioGuardiansCard(
+            self,
+            settings=settings,
+            settings_key="studio/adv_proc_compiler_guardians",
+        )
+        root.addWidget(self.guardians_card, 0)
+
         self.layout_telemetry_drawer = CollapsibleAdvancedSection(
             "Detailed Layout & Rush-Timing Telemetry",
             self,
@@ -345,7 +364,7 @@ class ProceduralCheckTabWidget(QWidget):
 
     @property
     def advanced_drawers(self) -> tuple[CollapsibleAdvancedSection, ...]:
-        return (self.layout_telemetry_drawer, self.terrain_telemetry_drawer)
+        return (self.guardians_card.drawer, self.layout_telemetry_drawer, self.terrain_telemetry_drawer)
 
     def set_expert_mode(self, expert: bool) -> None:
         for drawer in self.advanced_drawers:

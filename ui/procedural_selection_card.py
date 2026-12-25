@@ -23,9 +23,21 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import CoreError, Faction, SymmetryMode, map_zone_spec
+from core import (
+    CoreError,
+    Faction,
+    MPREFAB_SCALE_DEFAULT,
+    MPREFAB_SCALE_MAX,
+    MPREFAB_SCALE_MIN,
+    MPREFAB_SCALE_STEP,
+    SymmetryMode,
+    map_zone_spec,
+    quantize_mprefab_scale,
+)
 
 from .inspector_ui import inspector_field_label
+from .mprefab_scale_worker import prewarm_widget_mprefab_scales
+from .stock_prop_scale_worker import prewarm_widget_stock_prop_scales
 from .project_controller import ProjectController
 from .studio_controls import AxisScrubField
 from .tools import Selection, SelectionKind
@@ -42,6 +54,7 @@ _KIND_ACCENTS: dict[SelectionKind, str] = {
     SelectionKind.MAP_ZONE: "#a78bfa",
     SelectionKind.STARTER_BUILDING: "#f59e0b",
     SelectionKind.PROP_ZONE: "#4ade80",
+    SelectionKind.CONVEX_BRUSH: "#38bdf8",
 }
 
 _KIND_LABELS: dict[SelectionKind, str] = {
@@ -56,6 +69,7 @@ _KIND_LABELS: dict[SelectionKind, str] = {
     SelectionKind.MAP_ZONE: "Map Zone",
     SelectionKind.STARTER_BUILDING: "Starter Bldg",
     SelectionKind.PROP_ZONE: "Prop Zone",
+    SelectionKind.CONVEX_BRUSH: "Convex Brush",
 }
 
 
@@ -104,6 +118,9 @@ def _selection_world_center(controller: ProjectController, sel: Selection) -> tu
             cy = sum(pt.y for pt in pz.points) / len(pz.points)
             return (float(cx), float(cy), 0.0)
         return None
+    if sel.kind is SelectionKind.CONVEX_BRUSH:
+        br = next((item for item in state.convex_brushes if item.brush_id == sel.object_id), None)
+        return br.center_xyz if br is not None else None
     return None
 
 
@@ -224,6 +241,36 @@ class ProceduralSelectionCard(QFrame):
         grid.addWidget(self._param_label, 1, 0)
         grid.addWidget(self.primary_param_field, 1, 1)
         grid.addWidget(self.secondary_param_field, 1, 2)
+
+        self._scale_label = inspector_field_label(self._fields_wrap, "Scale", min_width=40)
+        self.scale_field = AxisScrubField(
+            "×",
+            axis_key="neutral",
+            minimum=MPREFAB_SCALE_MIN,
+            maximum=MPREFAB_SCALE_MAX,
+            step=MPREFAB_SCALE_STEP,
+            decimals=2,
+            suffix="×",
+            default_value=MPREFAB_SCALE_DEFAULT,
+            parent=self._fields_wrap,
+        )
+        self.scale_field.setToolTip(
+            "Uniform .mprefab scale on the 0.05 grid (drag previews live, release commits 1 Undo, Esc cancels)."
+        )
+        self.scale_field.valuePreviewed.connect(self._on_mprefab_scale_previewed)
+        self.scale_field.valueCommitted.connect(self._on_mprefab_scale_committed)
+        self.scale_field.valueCancelled.connect(self._on_mprefab_scale_cancelled)
+        self.scale_reset_btn = QPushButton("1.00×", self._fields_wrap)
+        self.scale_reset_btn.setObjectName("subtleButton")
+        self.scale_reset_btn.setFixedHeight(28)
+        self.scale_reset_btn.setToolTip("Reset selected .mprefab scale(s) to 1.00× (zero-overhead fast-path).")
+        self.scale_reset_btn.clicked.connect(self._on_mprefab_scale_reset)
+        grid.addWidget(self._scale_label, 2, 0)
+        grid.addWidget(self.scale_field, 2, 1)
+        grid.addWidget(self.scale_reset_btn, 2, 2)
+        self._scale_label.setVisible(False)
+        self.scale_field.setVisible(False)
+        self.scale_reset_btn.setVisible(False)
         root.addWidget(self._fields_wrap)
 
         # Quick Actions: Mirror | Focus | Delete
@@ -246,6 +293,13 @@ class ProceduralSelectionCard(QFrame):
         acts.addWidget(self.focus_btn, 1)
         acts.addWidget(self.delete_btn, 0)
         root.addLayout(acts)
+
+        from .brush_entity_card import BrushEntityInspectorCard
+
+        self.brush_entity_card = BrushEntityInspectorCard(self)
+        self.brush_entity_card.setVisible(False)
+        self._brush_card_wired = False
+        root.addWidget(self.brush_entity_card)
 
         self._primary_role: str = ""
         self._secondary_role: str = ""
@@ -279,9 +333,50 @@ class ProceduralSelectionCard(QFrame):
 
         self._updating = True
         try:
+            br_ids = [s.object_id for s in valid if s.kind is SelectionKind.CONVEX_BRUSH]
+            if br_ids and len(br_ids) == len(valid):
+                st = self._controller.state
+                by_id = {b.brush_id: b for b in st.convex_brushes}
+                sel_brs = [by_id[bid] for bid in br_ids if bid in by_id]
+                if not self._brush_card_wired:
+                    win = self.window()
+                    if win is not None and hasattr(win, "project_controller"):
+                        from .brush_entity_studio_ops import wire_brush_entity_card_signals
+
+                        wire_brush_entity_card_signals(self.brush_entity_card, win)
+                        self._brush_card_wired = True
+                self.brush_entity_card.set_brush_selection(
+                    sel_brs, all_brushes=st.convex_brushes, brush_entities=st.brush_entities, is_vmf_mode=False
+                )
+                self.brush_entity_card.setVisible(bool(sel_brs))
+            else:
+                self.brush_entity_card.setVisible(False)
             if len(valid) > 1:
-                self._fields_wrap.setVisible(False)
-                self.subtitle_label.setText("Multi-selection active — use Mirror, Focus, Delete or drag in 2D/3D.")
+                all_mprefab = all(s.kind is SelectionKind.MPREFAB for s in valid)
+                all_props = all(s.kind is SelectionKind.PROP for s in valid)
+                show_multi_scale = all_mprefab or all_props
+                self._pos_label.setVisible(False)
+                self.x_field.setVisible(False)
+                self.y_field.setVisible(False)
+                self._param_label.setVisible(False)
+                self.primary_param_field.setVisible(False)
+                self.secondary_param_field.setVisible(False)
+                self._scale_label.setVisible(show_multi_scale)
+                self.scale_field.setVisible(show_multi_scale)
+                self.scale_reset_btn.setVisible(show_multi_scale)
+                self._fields_wrap.setVisible(show_multi_scale)
+                if all_mprefab:
+                    by_id = {m.instance_id: m for m in self._controller.state.mprefab_instances}
+                    scales = [float(by_id[s.object_id].scale) for s in valid if s.object_id in by_id]
+                    self.scale_field.setValue(scales[0] if scales else MPREFAB_SCALE_DEFAULT)
+                    self.subtitle_label.setText(f"{len(valid)} .mprefab instances — batch Scale commits 1 Undo.")
+                elif all_props:
+                    p_by_id = {p.prop_id: p for p in self._controller.props_for_edit(allow_compute=False)}
+                    scales = [float(getattr(p_by_id[s.object_id], "scale", 1.0)) for s in valid if s.object_id in p_by_id]
+                    self.scale_field.setValue(scales[0] if scales else MPREFAB_SCALE_DEFAULT)
+                    self.subtitle_label.setText(f"{len(valid)} stock props — batch Scale commits 1 Undo.")
+                else:
+                    self.subtitle_label.setText("Multi-selection active — use Mirror, Focus, Delete or drag in 2D/3D.")
                 self.subtitle_label.setVisible(True)
                 self.mirror_btn.setEnabled(True)
                 self.focus_btn.setEnabled(_selection_world_center(self._controller, valid[0]) is not None)
@@ -300,6 +395,7 @@ class ProceduralSelectionCard(QFrame):
         show_xy = False
         show_p1 = False
         show_p2 = False
+        show_scale = False
         sub = ""
         self.mirror_btn.setEnabled(sel.kind not in (SelectionKind.BASE, SelectionKind.STARTER_BUILDING))
         self.focus_btn.setEnabled(_selection_world_center(self._controller, sel) is not None)
@@ -353,22 +449,24 @@ class ProceduralSelectionCard(QFrame):
         elif sel.kind is SelectionKind.PROP:
             prop = next((p for p in self._controller.props_for_edit(allow_compute=False) if p.prop_id == sel.object_id), None)
             if prop is not None:
-                show_xy = show_p1 = show_p2 = True
+                show_xy = show_p1 = show_p2 = show_scale = True
                 self._origin_xy = (float(prop.x), float(prop.y))
                 self.x_field.setValue(prop.x)
                 self.y_field.setValue(prop.y)
                 self._config_field(self.primary_param_field, "Yaw", "y", -360.0, 360.0, 5.0, 1, "°", float(prop.yaw_degrees))
                 self._config_field(self.secondary_param_field, "Z", "z", -512.0, 512.0, 4.0, 0, " HU", float(prop.z_offset_hu))
+                self.scale_field.setValue(float(getattr(prop, "scale", 1.0)))
                 self._primary_role, self._secondary_role = "prop_yaw", "prop_z"
         elif sel.kind is SelectionKind.MPREFAB:
             inst = next((m for m in state.mprefab_instances if m.instance_id == sel.object_id), None)
             if inst is not None:
-                show_xy = show_p1 = show_p2 = True
+                show_xy = show_p1 = show_p2 = show_scale = True
                 self._origin_xy = (float(inst.x), float(inst.y))
                 self.x_field.setValue(inst.x)
                 self.y_field.setValue(inst.y)
                 self._config_field(self.primary_param_field, "Yaw", "y", -360.0, 360.0, 5.0, 1, "°", float(inst.yaw_degrees))
                 self._config_field(self.secondary_param_field, "Z", "z", -1024.0, 1024.0, 4.0, 0, " HU", float(inst.z_offset_hu))
+                self.scale_field.setValue(float(getattr(inst, "scale", 1.0)))
                 self._primary_role, self._secondary_role = "mprefab_yaw", "mprefab_z"
         elif sel.kind is SelectionKind.STRUCTURE:
             st = next((s for s in state.structures if s.structure_id == sel.object_id), None)
@@ -397,7 +495,10 @@ class ProceduralSelectionCard(QFrame):
         self._param_label.setVisible(show_p1 or show_p2)
         self.primary_param_field.setVisible(show_p1)
         self.secondary_param_field.setVisible(show_p2)
-        self._fields_wrap.setVisible(show_xy or show_p1 or show_p2)
+        self._scale_label.setVisible(show_scale)
+        self.scale_field.setVisible(show_scale)
+        self.scale_reset_btn.setVisible(show_scale)
+        self._fields_wrap.setVisible(show_xy or show_p1 or show_p2 or show_scale)
         self.subtitle_label.setText(sub)
         self.subtitle_label.setVisible(bool(sub))
 
@@ -486,6 +587,95 @@ class ProceduralSelectionCard(QFrame):
         except CoreError:
             self.set_selections(self._selections, symmetry_mode=self._symmetry_mode)
             return
+        self.layout_edited.emit()
+
+    def _selected_mprefab_ids(self) -> tuple[str, ...]:
+        return tuple(s.object_id for s in self._selections if s.kind is SelectionKind.MPREFAB)
+
+    def _selected_prop_ids(self) -> tuple[str, ...]:
+        return tuple(s.object_id for s in self._selections if s.kind is SelectionKind.PROP)
+
+    def _on_mprefab_scale_previewed(self, val: float) -> None:
+        if self._updating:
+            return
+        q_val = quantize_mprefab_scale(val)
+        mp_ids = self._selected_mprefab_ids()
+        if mp_ids:
+            try:
+                self._controller.preview_mprefab_scale(mp_ids, q_val, symmetry_mode=self._symmetry_mode)
+            except CoreError:
+                pass
+            return
+        prop_ids = self._selected_prop_ids()
+        if prop_ids:
+            try:
+                self._controller.preview_prop_scale(prop_ids, q_val, symmetry_mode=self._symmetry_mode)
+            except CoreError:
+                pass
+
+    def _on_mprefab_scale_committed(self, val: float) -> None:
+        if self._updating:
+            return
+        q_val = quantize_mprefab_scale(val)
+        mp_ids = self._selected_mprefab_ids()
+        if mp_ids:
+            try:
+                self._controller.commit_mprefab_scale_preview(mp_ids, q_val, symmetry_mode=self._symmetry_mode)
+            except CoreError:
+                self.set_selections(self._selections, symmetry_mode=self._symmetry_mode)
+                return
+            self._updating = True
+            try:
+                self.scale_field.setValue(q_val)
+            finally:
+                self._updating = False
+            prewarm_widget_mprefab_scales(self, self._controller.state, mp_ids)
+            self.layout_edited.emit()
+            return
+        prop_ids = self._selected_prop_ids()
+        if prop_ids:
+            try:
+                self._controller.commit_prop_scale_preview(prop_ids, q_val, symmetry_mode=self._symmetry_mode)
+            except CoreError:
+                self.set_selections(self._selections, symmetry_mode=self._symmetry_mode)
+                return
+            self._updating = True
+            try:
+                self.scale_field.setValue(q_val)
+            finally:
+                self._updating = False
+            prewarm_widget_stock_prop_scales(self, self._controller.state, prop_ids)
+            self.layout_edited.emit()
+
+    def _on_mprefab_scale_cancelled(self, _restored: float) -> None:
+        if self._updating:
+            return
+        if self._selected_mprefab_ids():
+            self._controller.cancel_mprefab_scale_preview()
+        elif self._selected_prop_ids():
+            self._controller.cancel_prop_scale_preview()
+        self.set_selections(self._selections, symmetry_mode=self._symmetry_mode)
+
+    def _on_mprefab_scale_reset(self) -> None:
+        mp_ids = self._selected_mprefab_ids()
+        if mp_ids:
+            try:
+                self._controller.set_mprefab_scale(mp_ids, MPREFAB_SCALE_DEFAULT, symmetry_mode=self._symmetry_mode)
+            except CoreError:
+                return
+        else:
+            prop_ids = self._selected_prop_ids()
+            if not prop_ids:
+                return
+            try:
+                self._controller.set_prop_scale(prop_ids, MPREFAB_SCALE_DEFAULT, symmetry_mode=self._symmetry_mode)
+            except CoreError:
+                return
+        self._updating = True
+        try:
+            self.scale_field.setValue(MPREFAB_SCALE_DEFAULT)
+        finally:
+            self._updating = False
         self.layout_edited.emit()
 
     def _on_focus_clicked(self) -> None:

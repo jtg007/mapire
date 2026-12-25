@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 from threading import Lock
-from typing import Iterable
+from typing import Iterable, Mapping
 
 import numpy as np
 
@@ -48,12 +48,14 @@ from .base_dressing import BaseDressingAnchor, build_base_dressing_entities, emb
 from .block_zones import build_procedural_block_zone_brushes, build_procedural_map_zone_outputs
 from .bsp_budget import estimate_generated_usage
 from .displacement.alpha import (
+    alpine_curvature_snow_alpha_mask,
     altitude_alpha_mask,
     apply_texture_paint_to_fields,
     base_apron_alpha_mask,
     beach_sand_alpha_mask,
     building_foundation_apron_alpha_mask,
     combine_alpha_masks,
+    mountain_fortress_pass_road_mask,
     patch_alpha_mask,
     route_alpha_mask,
     shoreline_alpha_mask,
@@ -145,6 +147,7 @@ from .water_cubemap import (
 )
 from .mprefab_bundle import VISGROUP_MAPIRE_MPREFAB_VIS, materialize_mprefabs_vmf
 from .mprefab_export import sanitize_entities_against_nodraw_vis_solids
+from .convex_brush_vmf import materialize_convex_brushes_procedural
 from .structures_vmf import (
     StructuresVMFPlan,
     materialize_structures_vmf,
@@ -388,6 +391,16 @@ class EmpiresStarterProfile:
     )
     # Explicit vertical export Z-offset override in HU; None inherits ProjectState.export_z_offset_hu.
     z_offset_hu: float | None = None
+    # Optional HDR light_environment, secondary fog, spread angle, and farz floor (e.g. alpine_moon_env).
+    sun_light_hdr: str = "-1 -1 -1 1"
+    ambient_light_hdr: str = "-1 -1 -1 1"
+    fog_color2: str | None = None
+    fog_max_density: float = DEFAULT_FOG_MAX_DENSITY
+    sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE
+    farz_min_hu: int | None = None
+    preserve_fog_distances: bool = False
+    # Populate buildings, resources, procedural props, overlays & fortress structures (False = bare_terrain).
+    populate_structures: bool = True
 
     def __post_init__(self) -> None:
         if not math.isfinite(float(self.base_brush_depth_hu)) or float(self.base_brush_depth_hu) <= 0.0:
@@ -869,6 +882,8 @@ class StarterSurface:
     path_alpha_mask: HeightField | None = None
     seabed_material: str | None = None
     water_level_hu: float | None = None
+    seabed_min_z_hu: float | None = None
+    seabed_max_z_hu: float | None = None
 
 
 def _perimeter_rock_alpha_mask(
@@ -946,7 +961,7 @@ def _perimeter_rock_alpha_mask(
 
 
 def _canyon_openings_for_state(project_state: ProjectState, field: HeightField) -> tuple[VistaOpening, ...]:
-    if project_state.terrain_settings.style not in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+    if project_state.terrain_settings.style not in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA, TerrainStyle.MOUNTAIN_FORTRESS):
         return ()
     base_pts = tuple(Point2D(b.x, b.y) for b in (project_state.be_base, project_state.nf_base) if b is not None)
     return canyon_vista_openings(field.world_width_hu, field.world_height_hu, project_state.seed, base_points=base_pts)
@@ -1042,6 +1057,11 @@ def _starter_surface_cache_key(
 ) -> tuple[object, ...]:
     tr = project_state.terrain_result
     tr_key = (tr.style, tr.water_level_hu) if tr is not None else None
+    alpine_pack_active = False
+    if project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+        from .alpine_env_pack import should_use_alpine_moon_terrain_materials
+
+        alpine_pack_active = should_use_alpine_moon_terrain_materials(project_state)
     return (
         id(field),
         project_state.seed,
@@ -1058,6 +1078,7 @@ def _starter_surface_cache_key(
         profile,
         id(alpha_mask),
         id(catalog),
+        alpine_pack_active,
     )
 
 
@@ -1166,8 +1187,34 @@ def _compute_starter_surface(
         )
         # Keep path alpha strictly on flat road beds so steep canyon walls never receive dirt alpha.
         initial_path_alpha = path_mask
+    is_four_tier_mf = False
+    is_clean_canvas = False
+    from core.seamless_live_workflow import is_clean_canvas_profile as _is_clean_canvas_profile
+
+    is_clean_canvas = _is_clean_canvas_profile(project_state.terrain_settings.geology_profile)
+    if style is TerrainStyle.MOUNTAIN_FORTRESS:
+        from core.terrain.mountain_fortress_v3_layout import is_four_tier_alpine_profile
+
+        is_four_tier_mf = is_four_tier_alpine_profile(project_state.terrain_settings.geology_profile)
+    if style is TerrainStyle.MOUNTAIN_FORTRESS and not is_clean_canvas and (look is None or look.track_overlay_mode != "none"):
+        base_pts = tuple(
+            Point2D(float(b.x), float(b.y))
+            for b in (project_state.be_base, project_state.nf_base)
+            if b is not None
+        )
+        mf_road = mountain_fortress_pass_road_mask(
+            field,
+            base_points=base_pts,
+            routes=project_state.routes,
+            endpoint_points=endpoint_points(project_state),
+            relief_scale_hu=float(project_state.terrain_settings.terrain_height_hu),
+            seed=project_state.seed,
+            geology_profile=project_state.terrain_settings.geology_profile,
+        )
+        path_mask = mf_road if path_mask is None else combine_alpha_masks(path_mask, mf_road)
+        initial_path_alpha = path_mask
     perimeter_rock: HeightField | None = None
-    if style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+    if (not is_clean_canvas) and style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA, TerrainStyle.MOUNTAIN_FORTRESS):
         perimeter_rock = _perimeter_rock_alpha_mask(
             field,
             _canyon_openings_for_state(project_state, field),
@@ -1285,10 +1332,57 @@ def _compute_starter_surface(
         start_deg = float(look.slope_threshold_degrees)
         full_deg = min(89.0, start_deg + SLOPE_BLEND_BAND_DEG)
         effective_profile = replace(profile, slope_blend_degrees=(start_deg, full_deg))
-    effective_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask, seed=project_state.seed)
+    concavity_strength = float(look.concavity_snow_strength) if look is not None else 0.0
+    road_clear = path_mask if style is TerrainStyle.MOUNTAIN_FORTRESS else None
+    if concavity_strength > 0.0:
+        curv_slope_start = 21.0 if is_four_tier_mf else (float(look.slope_threshold_degrees) if look is not None else 24.0)
+        curv_steep_rock = 32.0 if is_four_tier_mf else 38.0
+        curv_mask = alpine_curvature_snow_alpha_mask(
+            field,
+            strength=concavity_strength,
+            wind_lee_strength=float(look.wind_lee_snow_strength) if look is not None else 0.0,
+            slope_threshold_degrees=curv_slope_start,
+            steep_rock_degrees=curv_steep_rock,
+            seed=project_state.seed,
+            road_clear_mask=road_clear,
+        )
+        curv_combined = curv_mask if alpha_mask is None else combine_alpha_masks(alpha_mask, curv_mask)
+        blend_w = min(1.0, concavity_strength / 0.5)
+        if blend_w >= 0.999:
+            effective_alpha = curv_combined
+        else:
+            legacy_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask, seed=project_state.seed)
+            if legacy_alpha is None:
+                effective_alpha = curv_combined
+            else:
+                blended = (
+                    np.asarray(legacy_alpha.values, dtype=np.float64) * (1.0 - blend_w)
+                    + np.asarray(curv_combined.values, dtype=np.float64) * blend_w
+                )
+                effective_alpha = HeightField(
+                    np.clip(blended, 0.0, 1.0), field.world_width_hu, field.world_height_hu
+                )
+    else:
+        effective_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask, seed=project_state.seed)
     if look is not None and float(look.altitude_blend_strength) > 0.0:
-        alt_mask = altitude_alpha_mask(field, strength=float(look.altitude_blend_strength))
+        alt_mask = altitude_alpha_mask(
+            field, strength=float(look.altitude_blend_strength), road_clear_mask=road_clear
+        )
         effective_alpha = alt_mask if effective_alpha is None else combine_alpha_masks(effective_alpha, alt_mask)
+    if road_clear is not None and effective_alpha is not None:
+        # Ensure perimeter_rock and concavity/altitude splats never whiten or rock-bleed over cleared pass roads.
+        rc_vals = np.asarray(road_clear.values, dtype=np.float64)
+        ea_vals = np.asarray(effective_alpha.values, dtype=np.float64)
+        if rc_vals.shape == ea_vals.shape:
+            t_rc = np.clip((rc_vals - 0.04) / 0.28, 0.0, 1.0)
+            road_gate = 1.0 - t_rc * t_rc * (3.0 - 2.0 * t_rc)
+            effective_alpha = HeightField(
+                values=np.clip(ea_vals * road_gate, 0.0, 1.0),
+                world_width_hu=effective_alpha.world_width_hu,
+                world_height_hu=effective_alpha.world_height_hu,
+                grid_width=effective_alpha.grid_width,
+                grid_height=effective_alpha.grid_height,
+            )
     if beach_sand_mask is not None and effective_alpha is not None:
         # Suppress rock blend smoothly wherever beach sand is active so sand_grass <-> rock_grass tile
         # edges always meet at alpha=0 lush grass (100% seamless with zero tile boundaries).
@@ -1300,7 +1394,7 @@ def _compute_starter_surface(
             grid_width=effective_alpha.grid_width,
             grid_height=effective_alpha.grid_height,
         )
-    if perimeter_rock is not None and path_mask is None:
+    if perimeter_rock is not None and path_mask is None and concavity_strength <= 0.0:
         effective_alpha = _apply_cliff_moss_pockets(field, effective_alpha, project_state.seed, perimeter_rock)
     resolved_path_mask = path_mask if path_mask is not None else dirt_mask
     resolved_path_material = (
@@ -1357,6 +1451,26 @@ def _compute_starter_surface(
                     repeat_hu=slots.seamless_repeat_hu,
                     auto_seamless=slots.auto_seamless,
                 )
+    seabed_mat: str | None = None
+    seabed_min_z: float | None = None
+    seabed_max_z: float | None = None
+    if style is TerrainStyle.MOUNTAIN_FORTRESS:
+        from .alpine_brush_pack import alpine_brush_pack_material_dir
+        from .alpine_env_pack import (
+            ALPINE_MOON_GLACIER_ICE_MATERIAL,
+            ALPINE_MOON_MAIN_MATERIAL,
+            ALPINE_MOON_ROAD_MATERIAL,
+            should_use_alpine_moon_terrain_materials,
+        )
+
+        if should_use_alpine_moon_terrain_materials(project_state):
+            resolved_main = ALPINE_MOON_MAIN_MATERIAL
+            if resolved_path_mask is not None:
+                resolved_path_material = ALPINE_MOON_ROAD_MATERIAL
+            if is_four_tier_mf and alpine_brush_pack_material_dir() is not None:
+                seabed_mat = ALPINE_MOON_GLACIER_ICE_MATERIAL
+                seabed_min_z = 180.0
+                seabed_max_z = 485.0
     # With ``blend_coast_sand_grass_seamless``, submerged seabed & beaches already render as continuous
     # golden sand seamlessly transitioning to lush grass without requiring a 3rd tile switch.
     return StarterSurface(
@@ -1365,8 +1479,10 @@ def _compute_starter_surface(
         alpha_mask=effective_alpha,
         path_mask=resolved_path_mask,
         path_alpha_mask=path_alpha,
-        seabed_material=None,
+        seabed_material=seabed_mat,
         water_level_hu=water_level_hu,
+        seabed_min_z_hu=seabed_min_z,
+        seabed_max_z_hu=seabed_max_z,
     )
 
 
@@ -1887,6 +2003,9 @@ def build_empires_starter_document(
     alpha_mask: HeightField | None = None,
     include_world_hull: bool = True,
     catalog: MaterialCatalog | None = None,
+    scaled_mprefab_models: Mapping[tuple[str, float], str] | None = None,
+    scaled_prop_models: Mapping[tuple[str, float], str] | None = None,
+    populate_structures: bool | None = None,
 ) -> EmpiresStarterBuildResult:
     """Build a sealed Hammer-ready starter VMF from committed data.
 
@@ -1954,22 +2073,53 @@ def build_empires_starter_document(
             budget = calculate_map_size_budget(project_state, budget_profile)
     except (SourceExportError, ValueError) as error:
         return _failure("invalid_terrain_budget", str(error))
-    extra_resources = _extra_resources(
-        shifted_field, tuple(project_state.resources), be_base, nf_base, profile
+    from core.seamless_live_workflow import is_clean_canvas_profile
+    from core.terrain.mountain_fortress_v3_layout import (
+        FOUR_TIER_ABYSS_KILL_VMF_Z_HU,
+        is_four_tier_alpine_profile,
     )
-    if isinstance(extra_resources, StarterDiagnostic):
-        return EmpiresStarterBuildResult(success=False, diagnostics=(extra_resources,))
-    be_placement = _placement(shifted_field, be_base, nf_base, profile)
-    nf_placement = _placement(shifted_field, nf_base, be_base, profile)
-    placement_errors = tuple(item for item in (be_placement, nf_placement) if isinstance(item, StarterDiagnostic))
-    if placement_errors:
-        return EmpiresStarterBuildResult(success=False, diagnostics=placement_errors)
-    assert isinstance(be_placement, StarterPlacement)
-    assert isinstance(nf_placement, StarterPlacement)
-    if _placements_overlap(be_placement, nf_placement, profile):
-        return _failure("base_placement_overlap", "the selected BE and NF starter patches overlap")
+
+    is_clean_canvas = is_clean_canvas_profile(project_state.terrain_settings.geology_profile)
+    eff_populate = (
+        False
+        if is_clean_canvas
+        else (bool(profile.populate_structures) if populate_structures is None else bool(populate_structures))
+    )
+    is_four_tier_mf = (
+        project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS
+        and is_four_tier_alpine_profile(project_state.terrain_settings.geology_profile)
+    )
+    if eff_populate:
+        extra_resources = _extra_resources(
+            shifted_field, tuple(project_state.resources), be_base, nf_base, profile
+        )
+        if isinstance(extra_resources, StarterDiagnostic):
+            return EmpiresStarterBuildResult(success=False, diagnostics=(extra_resources,))
+        be_placement = _placement(shifted_field, be_base, nf_base, profile)
+        nf_placement = _placement(shifted_field, nf_base, be_base, profile)
+        placement_errors = tuple(item for item in (be_placement, nf_placement) if isinstance(item, StarterDiagnostic))
+        if placement_errors:
+            return EmpiresStarterBuildResult(success=False, diagnostics=placement_errors)
+        assert isinstance(be_placement, StarterPlacement)
+        assert isinstance(nf_placement, StarterPlacement)
+        if _placements_overlap(be_placement, nf_placement, profile):
+            return _failure("base_placement_overlap", "the selected BE and NF starter patches overlap")
+    else:
+        extra_resources = ()
+        be_placement = None
+        nf_placement = None
 
     lprofile = landscape_profile(project_state.terrain_settings.style)
+    if (
+        project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS
+        and project_state.skybox is None
+        and profile.skyname == DEFAULT_EMPIRES_STARTER_PROFILE.skyname
+    ):
+        from .alpine_env_pack import apply_alpine_moon_env_profile
+
+        profile = apply_alpine_moon_env_profile(
+            profile, project_state, soundscape=lprofile.default_soundscape
+        )
     implicit_preset = implicit_biome_preset(project_state.terrain_settings.style, project_state.textures)
     if implicit_preset is not None and project_state.skybox is None:
         if implicit_preset.atmosphere is not None:
@@ -2005,7 +2155,13 @@ def build_empires_starter_document(
             path_material=surface.path_material,
             path_max_slope_degrees=32.0 if surface.path_material is not None else None,
             seabed_material=surface.seabed_material,
-            seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
+            seabed_max_z_hu=(
+                surface.seabed_max_z_hu
+                if surface.seabed_max_z_hu is not None
+                else ((terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None)
+            ),
+            seabed_min_z_hu=surface.seabed_min_z_hu,
+            seabed_use_median=surface.seabed_min_z_hu is not None,
             # Wall-aligned UV axes on steep cliff tiles eliminate vertical texture stretching,
             # while flat/gentle tiles keep canonical [1 0 0 0] / [0 -1 0 0] world projection.
             compensate_slope_texture=True,
@@ -2033,6 +2189,11 @@ def build_empires_starter_document(
     sky_ring_settings = SkyboxRingSettings(
         ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(profile.skybox_3d_ridge_scale),
         inner_ring_power=int(profile.skybox_3d_inner_power),
+        horizon_mode=(
+            "cloud_abyss"
+            if (project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS and not (is_four_tier_mf and not eff_populate))
+            else "mountain_ring"
+        ),
     )
     outer_hx: float | None = None
     outer_hy: float | None = None
@@ -2051,14 +2212,19 @@ def build_empires_starter_document(
         sun_yaw_degrees=None if use_auto_sun_angles else float(profile.sun_yaw_degrees),
         sun_light=profile.sun_light,
         ambient_light=profile.ambient_light,
+        sun_light_hdr=profile.sun_light_hdr,
+        ambient_light_hdr=profile.ambient_light_hdr,
         fog_color=None if profile.fog_color == DEFAULT_EMPIRES_STARTER_PROFILE.fog_color else profile.fog_color,
+        fog_color2=profile.fog_color2,
         fallback_fog_color=profile.fog_color,
-        fog_max_density=DEFAULT_FOG_MAX_DENSITY,
-        sun_spread_angle=DEFAULT_SUN_SPREAD_ANGLE,
+        fog_max_density=float(profile.fog_max_density),
+        sun_spread_angle=float(profile.sun_spread_angle),
         balance_colors=False,
         world_width_hu=field.world_width_hu,
         world_height_hu=field.world_height_hu,
         max_height_span_hu=max(float(field.values.max()) - float(field.values.min()), 4096.0),
+        farz_min_hu=profile.farz_min_hu,
+        preserve_fog_distances=bool(profile.preserve_fog_distances),
         skybox_outer_half_x_hu=outer_hx,
         skybox_outer_half_y_hu=outer_hy,
         sky_fog_start_hu=profile.sky_fog_start_hu if use_3d_skybox else None,
@@ -2143,13 +2309,21 @@ def build_empires_starter_document(
                 (("origin", _point_text((0.0, 0.0, 128.0 + z_offset))), ("soundscape", profile.soundscape), ("radius", "-1")),
             )
         )
+    _style = project_state.terrain_settings.style
+    _tex_preset = str(getattr(getattr(project_state, "textures", None), "preset_id", "") or "").lower()
+    if _style is TerrainStyle.MOUNTAIN_FORTRESS or any(k in _tex_preset for k in ("snow", "alpine", "winter", "glac")):
+        _empires_skin = "2"  # Empires 2.39 Snow soldier camouflage (verified across 7/7 snow maps)
+    elif _style is TerrainStyle.MESA or any(k in _tex_preset for k in ("desert", "arid", "sand")):
+        _empires_skin = "3"  # Empires 2.39 Desert soldier camouflage
+    else:
+        _empires_skin = "0"
     entities.append(
         _entity(
             ids,
             "emp_info_params",
             (
                 ("AllowedTeams", "0"),
-                ("Skin", "0"),
+                ("Skin", _empires_skin),
                 ("AutoResearch", "0"),
                 ("NFRes", str(project_state.starting_resources)),
                 ("ImpRes", str(project_state.starting_resources)),
@@ -2171,159 +2345,220 @@ def build_empires_starter_document(
     overrides = starter_building_override_map(project_state.starter_building_overrides)
     factory_warnings: list[str] = []
     factory_origins: list[tuple[float, float, float] | None] = []
-    if profile.export_vehicle_factory:
-        base_placements = (be_placement, nf_placement)
-        for placement in base_placements:
-            origin = _vehicle_factory_origin(
-                shifted_field,
-                placement,
-                base_placements,
-                tuple(item for item in factory_origins if item is not None),
-                profile,
-            )
-            factory_origins.append(origin)
-            vf_ov = overrides.get((placement.faction, StarterBuildingKind.VEHICLE_FACTORY))
-            vf_handled_by_override = vf_ov is not None and (vf_ov.deleted or (vf_ov.x is not None and vf_ov.y is not None))
-            if origin is None and not vf_handled_by_override:
-                factory_warnings.append(
-                    f"vehicle_factory_skipped: no valid flat patch at least "
-                    f"{format_float(profile.factory_min_commander_distance_hu)} HU behind the "
-                    f"{placement.faction.value} commander; no {placement.faction.value} vehicle factory was exported."
+    placements: tuple[StarterPlacement, ...] = ()
+    links: tuple[StarterResourceLink, ...] = ()
+    if not eff_populate:
+        # Bare-terrain mode: 0 buildings, 0 resources, 0 props — only 2 grounded test spawns (1 BE + 1 NF).
+        for base_a, base_b, spawn_class, prefix in (
+            (be_base, nf_base, "emp_info_player_imp", "be"),
+            (nf_base, be_base, "emp_info_player_nf", "nf"),
+        ):
+            sx, sy = _clamp_xy_to_field(shifted_field, float(base_a.x), float(base_a.y), margin_hu=16.0)
+            sz = shifted_field.sample_world(sx, sy) + 16.0
+            yaw = math.degrees(math.atan2(float(base_b.y) - float(base_a.y), float(base_b.x) - float(base_a.x))) % 360.0
+            entities.append(
+                _entity(
+                    ids,
+                    spawn_class,
+                    (
+                        ("spawnflags", "0"),
+                        ("origin", _point_text((sx, sy, sz))),
+                        ("targetname", f"tg_{prefix}_spawn_01"),
+                        ("pointNumber", "0"),
+                        ("spawnEnabled", "1"),
+                        ("angles", _angles(yaw)),
+                    ),
                 )
+            )
     else:
-        factory_origins = [None, None]
-    placements = tuple(
-        _apply_starter_overrides_to_placement(base, placement, origin, shifted_field, profile, overrides)
-        for base, placement, origin in zip((be_base, nf_base), (be_placement, nf_placement), factory_origins)
-    )
-    links_list: list[StarterResourceLink] = []
-    for placement, prefix in ((placements[0], "be"), (placements[1], "nf")):
-        if placement.refinery_origin is not None:
-            links_list.append(
-                StarterResourceLink(
-                    placement.faction,
-                    f"base-{prefix}-resource",
-                    placement.refinery_origin,
-                    f"tg_{prefix}_resource_01",
-                    f"tg_{prefix}_refinery",
+        if profile.export_vehicle_factory:
+            base_placements = (be_placement, nf_placement)
+            for placement in base_placements:
+                origin = _vehicle_factory_origin(
+                    shifted_field,
+                    placement,
+                    base_placements,
+                    tuple(item for item in factory_origins if item is not None),
+                    profile,
                 )
-            )
-    links = tuple(links_list)
-    link_by_faction = {link.faction: link for link in links}
-    for placement, commander_class, barracks_class, refinery_class, prefix in (
-        (placements[0], "emp_imp_commander", "emp_building_imp_barracks", "emp_building_imp_refinery", "be"),
-        (placements[1], "emp_nf_commander", "emp_building_nf_barracks", "emp_building_nf_refinery", "nf"),
-    ):
-        resource_link = link_by_faction.get(placement.faction)
-        resource_targetname = resource_link.resource_targetname if resource_link is not None else f"tg_{prefix}_resource_01"
-        refinery_targetname = resource_link.refinery_targetname if resource_link is not None else f"tg_{prefix}_refinery"
-        cmd_yaw = placement.commander_yaw_degrees if placement.commander_yaw_degrees is not None else placement.yaw_degrees
-        bar_yaw = placement.barracks_yaw_degrees if placement.barracks_yaw_degrees is not None else placement.yaw_degrees
-        ref_yaw = placement.refinery_yaw_degrees if placement.refinery_yaw_degrees is not None else placement.yaw_degrees
-        vf_yaw = placement.vehicle_factory_yaw_degrees if placement.vehicle_factory_yaw_degrees is not None else placement.yaw_degrees
-        if placement.commander_origin is not None:
-            entities.append(
-                _entity(
-                    ids,
-                    commander_class,
-                    (
-                        ("spawnflags", "0"),
-                        ("origin", _point_text(placement.commander_origin)),
-                        ("targetname", f"tg_{prefix}_commander"),
-                        ("angles", _angles(cmd_yaw)),
-                    ),
+                factory_origins.append(origin)
+                vf_ov = overrides.get((placement.faction, StarterBuildingKind.VEHICLE_FACTORY))
+                vf_handled_by_override = vf_ov is not None and (vf_ov.deleted or (vf_ov.x is not None and vf_ov.y is not None))
+                if origin is None and not vf_handled_by_override:
+                    factory_warnings.append(
+                        f"vehicle_factory_skipped: no valid flat patch at least "
+                        f"{format_float(profile.factory_min_commander_distance_hu)} HU behind the "
+                        f"{placement.faction.value} commander; no {placement.faction.value} vehicle factory was exported."
+                    )
+        else:
+            factory_origins = [None, None]
+        placements = tuple(
+            _apply_starter_overrides_to_placement(base, placement, origin, shifted_field, profile, overrides)
+            for base, placement, origin in zip((be_base, nf_base), (be_placement, nf_placement), factory_origins)
+        )
+        links_list: list[StarterResourceLink] = []
+        for placement, prefix in ((placements[0], "be"), (placements[1], "nf")):
+            if placement.refinery_origin is not None:
+                links_list.append(
+                    StarterResourceLink(
+                        placement.faction,
+                        f"base-{prefix}-resource",
+                        placement.refinery_origin,
+                        f"tg_{prefix}_resource_01",
+                        f"tg_{prefix}_refinery",
+                    )
                 )
-            )
-        if placement.barracks_origin is not None:
-            entities.append(
-                _entity(
-                    ids,
-                    barracks_class,
-                    (
-                        ("spawnflags", "0"),
-                        ("origin", _point_text(placement.barracks_origin)),
-                        ("targetname", f"tg_{prefix}_barracks"),
-                        ("angles", _angles(bar_yaw)),
-                        ("startBuilt", "1"),
-                    ),
-                )
-            )
-        if placement.refinery_origin is not None:
-            entities.append(
-                _entity(
-                    ids,
-                    refinery_class,
-                    (
-                        ("spawnflags", "0"),
-                        ("origin", _point_text(placement.refinery_origin)),
-                        ("targetname", refinery_targetname),
-                        ("target", resource_targetname),
-                        ("angles", _angles(ref_yaw)),
-                        ("startBuilt", "1"),
-                    ),
-                )
-            )
-        if placement.vehicle_factory_origin is not None:
-            entities.append(
-                _entity(
-                    ids,
-                    VEHICLE_FACTORY_CLASSNAMES[placement.faction],
-                    (
-                        ("spawnflags", "0"),
-                        ("origin", _point_text(placement.vehicle_factory_origin)),
-                        ("targetname", f"tg_{prefix}_vehiclefactory"),
-                        ("model", VEHICLE_FACTORY_MODELS[placement.faction]),
-                        ("angles", _angles(vf_yaw)),
-                        ("startBuilt", "1"),
-                    ),
-                )
-            )
-        spawn_offsets = ((200.0, 0.0), (0.0, 200.0), (-200.0, 0.0), (0.0, -200.0))
-        spawn_anchor = placement.spawn_anchor_origin or placement.barracks_origin or placement.commander_origin
-        spawn_yaw = bar_yaw if placement.barracks_origin is not None else cmd_yaw
-        if spawn_anchor is not None:
-            for index in range(profile.spawn_count_per_faction):
-                offset_x, offset_y = spawn_offsets[index % len(spawn_offsets)]
-                spawn_x, spawn_y = _clamp_xy_to_field(
-                    shifted_field, spawn_anchor[0] + offset_x, spawn_anchor[1] + offset_y, margin_hu=16.0
-                )
-                spawn_z = shifted_field.sample_world(spawn_x, spawn_y)
-                spawn_class = "emp_info_player_imp" if placement.faction is BE else "emp_info_player_nf"
+        links = tuple(links_list)
+        link_by_faction = {link.faction: link for link in links}
+        for placement, commander_class, barracks_class, refinery_class, prefix in (
+            (placements[0], "emp_imp_commander", "emp_building_imp_barracks", "emp_building_imp_refinery", "be"),
+            (placements[1], "emp_nf_commander", "emp_building_nf_barracks", "emp_building_nf_refinery", "nf"),
+        ):
+            resource_link = link_by_faction.get(placement.faction)
+            resource_targetname = resource_link.resource_targetname if resource_link is not None else f"tg_{prefix}_resource_01"
+            refinery_targetname = resource_link.refinery_targetname if resource_link is not None else f"tg_{prefix}_refinery"
+            cmd_yaw = placement.commander_yaw_degrees if placement.commander_yaw_degrees is not None else placement.yaw_degrees
+            bar_yaw = placement.barracks_yaw_degrees if placement.barracks_yaw_degrees is not None else placement.yaw_degrees
+            ref_yaw = placement.refinery_yaw_degrees if placement.refinery_yaw_degrees is not None else placement.yaw_degrees
+            vf_yaw = placement.vehicle_factory_yaw_degrees if placement.vehicle_factory_yaw_degrees is not None else placement.yaw_degrees
+            if placement.commander_origin is not None:
                 entities.append(
                     _entity(
                         ids,
-                        spawn_class,
+                        commander_class,
                         (
                             ("spawnflags", "0"),
-                            ("origin", _point_text((spawn_x, spawn_y, spawn_z))),
-                            ("targetname", f"tg_{prefix}_spawn_{index + 1:02d}"),
-                            ("pointNumber", str(index)),
-                            ("spawnEnabled", "1"),
-                            ("angles", _angles(spawn_yaw)),
+                            ("origin", _point_text(placement.commander_origin)),
+                            ("targetname", f"tg_{prefix}_commander"),
+                            ("angles", _angles(cmd_yaw)),
                         ),
                     )
                 )
-        base_node_origin = (
-            resource_link.resource_origin
-            if resource_link is not None
-            else placement.refinery_node_origin
-        )
-        if base_node_origin is not None:
-            base_prop_targetname = f"{resource_targetname}_prop"
-            has_prebuilt_refinery = placement.refinery_origin is not None
+            if placement.barracks_origin is not None:
+                entities.append(
+                    _entity(
+                        ids,
+                        barracks_class,
+                        (
+                            ("spawnflags", "0"),
+                            ("origin", _point_text(placement.barracks_origin)),
+                            ("targetname", f"tg_{prefix}_barracks"),
+                            ("angles", _angles(bar_yaw)),
+                            ("startBuilt", "1"),
+                        ),
+                    )
+                )
+            if placement.refinery_origin is not None:
+                entities.append(
+                    _entity(
+                        ids,
+                        refinery_class,
+                        (
+                            ("spawnflags", "0"),
+                            ("origin", _point_text(placement.refinery_origin)),
+                            ("targetname", refinery_targetname),
+                            ("target", resource_targetname),
+                            ("angles", _angles(ref_yaw)),
+                            ("startBuilt", "1"),
+                        ),
+                    )
+                )
+            if placement.vehicle_factory_origin is not None:
+                entities.append(
+                    _entity(
+                        ids,
+                        VEHICLE_FACTORY_CLASSNAMES[placement.faction],
+                        (
+                            ("spawnflags", "0"),
+                            ("origin", _point_text(placement.vehicle_factory_origin)),
+                            ("targetname", f"tg_{prefix}_vehiclefactory"),
+                            ("model", VEHICLE_FACTORY_MODELS[placement.faction]),
+                            ("angles", _angles(vf_yaw)),
+                            ("startBuilt", "1"),
+                        ),
+                    )
+                )
+            spawn_offsets = ((200.0, 0.0), (0.0, 200.0), (-200.0, 0.0), (0.0, -200.0))
+            spawn_anchor = placement.spawn_anchor_origin or placement.barracks_origin or placement.commander_origin
+            spawn_yaw = bar_yaw if placement.barracks_origin is not None else cmd_yaw
+            if spawn_anchor is not None:
+                for index in range(profile.spawn_count_per_faction):
+                    offset_x, offset_y = spawn_offsets[index % len(spawn_offsets)]
+                    spawn_x, spawn_y = _clamp_xy_to_field(
+                        shifted_field, spawn_anchor[0] + offset_x, spawn_anchor[1] + offset_y, margin_hu=16.0
+                    )
+                    spawn_z = shifted_field.sample_world(spawn_x, spawn_y)
+                    spawn_class = "emp_info_player_imp" if placement.faction is BE else "emp_info_player_nf"
+                    entities.append(
+                        _entity(
+                            ids,
+                            spawn_class,
+                            (
+                                ("spawnflags", "0"),
+                                ("origin", _point_text((spawn_x, spawn_y, spawn_z))),
+                                ("targetname", f"tg_{prefix}_spawn_{index + 1:02d}"),
+                                ("pointNumber", str(index)),
+                                ("spawnEnabled", "1"),
+                                ("angles", _angles(spawn_yaw)),
+                            ),
+                        )
+                    )
+            base_node_origin = (
+                resource_link.resource_origin
+                if resource_link is not None
+                else placement.refinery_node_origin
+            )
+            if base_node_origin is not None:
+                base_prop_targetname = f"{resource_targetname}_prop"
+                has_prebuilt_refinery = placement.refinery_origin is not None
+                entities.append(
+                    _entity(
+                        ids,
+                        "emp_resource_point",
+                        (
+                            ("spawnflags", "0"),
+                            ("origin", _point_text(base_node_origin)),
+                            ("angles", "0 0 0"),
+                            ("targetname", resource_targetname),
+                            ("Enabled", "1"),
+                            ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
+                        ),
+                        connections=_resource_point_connections(base_prop_targetname),
+                    )
+                )
+                entities.append(
+                    _entity(
+                        ids,
+                        "emp_resource_point_prop",
+                        (
+                            ("spawnflags", "0"),
+                            ("origin", _point_text(base_node_origin)),
+                            ("angles", "0 0 0"),
+                            ("targetname", base_prop_targetname),
+                            ("model", profile.resource_prop_model),
+                            ("skin", "0"),
+                            ("fademindist", "-1"),
+                            ("disableshadows", "1"),
+                            # Pre-built refinery occupies this node at round start; if deleted, show rock ready to build.
+                            ("Enabled", "0" if has_prebuilt_refinery else "1"),
+                        ),
+                    )
+                )
+        for extra in extra_resources:
+            extra_prop_targetname = f"{extra.resource_targetname}_prop"
             entities.append(
                 _entity(
                     ids,
                     "emp_resource_point",
                     (
                         ("spawnflags", "0"),
-                        ("origin", _point_text(base_node_origin)),
+                        ("origin", _point_text(extra.resource_origin)),
                         ("angles", "0 0 0"),
-                        ("targetname", resource_targetname),
+                        ("targetname", extra.resource_targetname),
                         ("Enabled", "1"),
-                        ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
+                        ("ResourcesSecond", format_float(profile.resource_rate_per_second * float(extra.value_multiplier))),
                     ),
-                    connections=_resource_point_connections(base_prop_targetname),
+                    connections=_resource_point_connections(extra_prop_targetname),
                 )
             )
             entities.append(
@@ -2332,55 +2567,20 @@ def build_empires_starter_document(
                     "emp_resource_point_prop",
                     (
                         ("spawnflags", "0"),
-                        ("origin", _point_text(base_node_origin)),
+                        ("origin", _point_text(extra.resource_origin)),
                         ("angles", "0 0 0"),
-                        ("targetname", base_prop_targetname),
+                        ("targetname", extra_prop_targetname),
                         ("model", profile.resource_prop_model),
                         ("skin", "0"),
                         ("fademindist", "-1"),
                         ("disableshadows", "1"),
-                        # Pre-built refinery occupies this node at round start; if deleted, show rock ready to build.
-                        ("Enabled", "0" if has_prebuilt_refinery else "1"),
+                        ("Enabled", "1"),
                     ),
                 )
             )
-    for extra in extra_resources:
-        extra_prop_targetname = f"{extra.resource_targetname}_prop"
-        entities.append(
-            _entity(
-                ids,
-                "emp_resource_point",
-                (
-                    ("spawnflags", "0"),
-                    ("origin", _point_text(extra.resource_origin)),
-                    ("angles", "0 0 0"),
-                    ("targetname", extra.resource_targetname),
-                    ("Enabled", "1"),
-                    ("ResourcesSecond", format_float(profile.resource_rate_per_second * float(extra.value_multiplier))),
-                ),
-                connections=_resource_point_connections(extra_prop_targetname),
-            )
-        )
-        entities.append(
-            _entity(
-                ids,
-                "emp_resource_point_prop",
-                (
-                    ("spawnflags", "0"),
-                    ("origin", _point_text(extra.resource_origin)),
-                    ("angles", "0 0 0"),
-                    ("targetname", extra_prop_targetname),
-                    ("model", profile.resource_prop_model),
-                    ("skin", "0"),
-                    ("fademindist", "-1"),
-                    ("disableshadows", "1"),
-                    ("Enabled", "1"),
-                ),
-            )
-        )
 
     track_width, track_main_only = effective_track_options(project_state)
-    if track_width > 0.0:
+    if eff_populate and track_width > 0.0:
         implicit_preset_track = (
             implicit_preset.slots.track_overlay_material
             if implicit_preset is not None
@@ -2400,39 +2600,44 @@ def build_empires_starter_document(
             )
         except SourceExportError as error:
             return _failure("invalid_path_overlays", str(error))
-    placements_props = all_prop_placements(
-        project_state, field, PropSettings(density=float(profile.prop_density), seed_offset=int(profile.prop_seed_offset))
-    )
-    if include_world_hull and float(profile.prop_density) > 0.0:
-        blockade = vista_blockade_placements(project_state, field)
-        if blockade:
-            blockade = filter_prop_placements_by_exclusions(project_state, blockade)
-            blockade = filter_procedural_props_by_allowed_models(project_state, blockade)
-        if blockade:
-            filtered = tuple(
-                rock
-                for rock in blockade
-                if all(
-                    math.hypot(rock.x - other.x, rock.y - other.y)
-                    >= max(420.0, tree_rock_min_distance_hu(rock.kind_id, other.kind_id))
-                    for other in placements_props
+    prop_count = 0
+    if eff_populate:
+        placements_props = all_prop_placements(
+            project_state, field, PropSettings(density=float(profile.prop_density), seed_offset=int(profile.prop_seed_offset))
+        )
+        if include_world_hull and float(profile.prop_density) > 0.0:
+            blockade = vista_blockade_placements(project_state, field)
+            if blockade:
+                blockade = filter_prop_placements_by_exclusions(project_state, blockade)
+                blockade = filter_procedural_props_by_allowed_models(project_state, blockade)
+            if blockade:
+                filtered = tuple(
+                    rock
+                    for rock in blockade
+                    if all(
+                        math.hypot(rock.x - other.x, rock.y - other.y)
+                        >= max(420.0, tree_rock_min_distance_hu(rock.kind_id, other.kind_id))
+                        for other in placements_props
+                    )
                 )
-            )
-            placements_props = placements_props + filtered
-    prop_entities = build_prop_entities(
-        placements_props,
-        shifted_field,
-        ids,
-        ecology=lprofile.ecology,
-        category_models=project_state.prop_category_models,
-        allowed_spawn_models=project_state.allowed_spawn_models,
-        catalog_version=project_state.prop_catalog_version,
-        fog_end_hu=effective_fog_end,
-        fog_max_density=effective_fog_max_density,
-    )
-    prop_count = sum(1 for entity in prop_entities if entity.classname == "prop_static")
-    entities.extend(prop_entities)
-    if float(profile.prop_density) > 0.0:
+                placements_props = placements_props + filtered
+        prop_entities = build_prop_entities(
+            placements_props,
+            shifted_field,
+            ids,
+            ecology=lprofile.ecology,
+            category_models=project_state.prop_category_models,
+            allowed_spawn_models=project_state.allowed_spawn_models,
+            catalog_version=project_state.prop_catalog_version,
+            fog_end_hu=effective_fog_end,
+            fog_max_density=effective_fog_max_density,
+            scaled_prop_models=scaled_prop_models,
+        )
+        prop_count = sum(1 for entity in prop_entities if entity.classname == "prop_static")
+        entities.extend(prop_entities)
+    else:
+        placements_props = ()
+    if eff_populate and float(profile.prop_density) > 0.0:
         dressing_anchors = tuple(
             BaseDressingAnchor(
                 faction=placement.faction,
@@ -2533,19 +2738,23 @@ def build_empires_starter_document(
         entities.extend(zone_soundscapes)
     # Automatic landmark env_cubemap probes + offline procedural DX9 HDR fallback cubemap.
     # Allocated before structures/water/skybox/hull solids so entity IDs stay contiguous after terrain solids.
-    cubemap_bundle = build_auto_cubemaps_bundle(
-        project_state,
-        field,
-        ids=ids,
-        map_name=project_state.map_name,
-        fog_color=effective_fog_color,
-        z_offset_hu=z_offset,
-        water_level_hu=terrain_result.water_level_hu,
-        visgroup_id=_ENVIRONMENT_GROUP.id if include_world_hull else None,
+    cubemap_bundle = (
+        build_auto_cubemaps_bundle(
+            project_state,
+            field,
+            ids=ids,
+            map_name=project_state.map_name,
+            fog_color=effective_fog_color,
+            z_offset_hu=z_offset,
+            water_level_hu=terrain_result.water_level_hu,
+            visgroup_id=_ENVIRONMENT_GROUP.id if include_world_hull else None,
+        )
+        if eff_populate
+        else None
     )
-    if cubemap_bundle.entities:
+    if cubemap_bundle is not None and cubemap_bundle.entities:
         entities.extend(cubemap_bundle.entities)
-    if cubemap_bundle.fallback is not None:
+    if cubemap_bundle is not None and cubemap_bundle.fallback is not None:
         fallback_bytes = cubemap_bundle.fallback.vtf_bytes
         register_dynamic_terrain_vtf(
             cubemap_bundle.fallback.texture_name,
@@ -2556,7 +2765,7 @@ def build_empires_starter_document(
     vis_opt_plan: VisOptimizationPlan | None = None
     vis_blocker_solids: tuple = ()
     structures_plan: StructuresVMFPlan = plan_structures_vmf(
-        project_state.structures,
+        project_state.structures if eff_populate else (),
         field,
         water_level_hu=terrain_result.water_level_hu,
         z_offset_hu=z_offset,
@@ -2576,7 +2785,7 @@ def build_empires_starter_document(
         prop_count += struct_res.prop_count
     mprefab_vis_solids: tuple = ()
     mprefab_zone_clips: tuple = ()
-    if project_state.mprefab_instances and project_state.mprefab_definitions:
+    if eff_populate and project_state.mprefab_instances and project_state.mprefab_definitions:
         remaining_mp_budget = max(0, MAX_EXPORT_STATIC_PROPS - prop_count)
         mp_res = materialize_mprefabs_vmf(
             project_state.mprefab_definitions,
@@ -2590,6 +2799,7 @@ def build_empires_starter_document(
             fog_end_hu=effective_fog_end,
             fog_max_density=effective_fog_max_density,
             max_prop_budget=remaining_mp_budget,
+            scaled_model_paths=scaled_mprefab_models,
         )
         if mp_res.prop_entities:
             entities.extend(mp_res.prop_entities)
@@ -2600,6 +2810,74 @@ def build_empires_starter_document(
         mprefab_zone_clips = mp_res.zone_clip_solids
         if mp_res.zone_entities:
             entities.extend(mp_res.zone_entities)
+    convex_brush_world_solids: tuple = ()
+    if project_state.convex_brushes:
+        cb_res = materialize_convex_brushes_procedural(
+            project_state.convex_brushes,
+            ids=ids,
+            visgroup_id=_STRUCTURES_GROUP.id if include_world_hull else None,
+            z_offset_hu=z_offset,
+            brush_entities=getattr(project_state, "brush_entities", ()),
+        )
+        convex_brush_world_solids = cb_res.world_solids
+        if cb_res.entities:
+            entities.extend(cb_res.entities)
+    procedural_added_overlay_ids: set[int] = set()
+    if getattr(project_state, "added_entities", ()):
+        from .overlay_vmf import materialize_procedural_added_entities
+
+        added_ents_vmf = materialize_procedural_added_entities(
+            project_state.added_entities,
+            ids=ids,
+            z_offset_hu=z_offset,
+            visgroup_id=_STRUCTURES_GROUP.id if include_world_hull else None,
+        )
+        for ae_vmf in added_ents_vmf:
+            entities.append(ae_vmf)
+            if ae_vmf.classname.strip().lower() == "info_overlay":
+                procedural_added_overlay_ids.add(int(ae_vmf.entity_id))
+    if project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS or is_clean_canvas:
+        from .alpine_env_pack import (
+            build_alpine_abyss_trigger_hurt_entity,
+            materialize_auto_alpine_cliff_overhangs_vmf,
+        )
+
+        if eff_populate and project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+            auto_overhangs = materialize_auto_alpine_cliff_overhangs_vmf(
+                project_state,
+                field,
+                ids=ids,
+                visgroup_id=_PROPS_GROUP.id if include_world_hull else None,
+                z_offset_hu=z_offset,
+                fog_end_hu=effective_fog_end,
+                fog_max_density=effective_fog_max_density,
+                max_prop_budget=max(0, MAX_EXPORT_STATIC_PROPS - prop_count),
+            )
+            if auto_overhangs:
+                entities.extend(auto_overhangs)
+                prop_count += sum(1 for ent in auto_overhangs if ent.classname == "prop_static")
+        entities.append(
+            build_alpine_abyss_trigger_hurt_entity(
+                field,
+                ids=ids,
+                z_offset_hu=z_offset,
+                visgroup_id=_BLOCK_ZONES_GROUP.id if include_world_hull else None,
+                targetname="emp_mf_abyss_kill" if is_four_tier_mf else "tg_alpine_abyss_hurt",
+                top_z_world_hu=FOUR_TIER_ABYSS_KILL_VMF_Z_HU if is_four_tier_mf else None,
+            )
+        )
+    if eff_populate and (project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS or project_state.mprefab_instances):
+        from .alpine_fortress_dressing import materialize_alpine_fortress_lights_vmf
+
+        fortress_lights = materialize_alpine_fortress_lights_vmf(
+            project_state,
+            field,
+            ids=ids,
+            z_offset_hu=z_offset,
+            visgroup_id=_ENVIRONMENT_GROUP.id if include_world_hull else None,
+        )
+        if fortress_lights:
+            entities.extend(fortress_lights)
     water_solids: tuple = ()
     water_clip_solids: tuple = ()
     base_water_material = lprofile.default_water_material or DEFAULT_WATER_MATERIAL
@@ -2682,8 +2960,9 @@ def build_empires_starter_document(
                     fog_end_hu=effective_fog_end,
                     ring_settings=sky_ring_settings,
                     openings=vista_openings,
-                    include_props=float(profile.prop_density) > 0.0 and lprofile.ecology != "arid_mesa",
-                    include_horizon_fade=float(profile.prop_density) > 0.0,
+                    include_props=eff_populate and float(profile.prop_density) > 0.0 and lprofile.ecology != "arid_mesa",
+                    include_horizon_fade=eff_populate and float(profile.prop_density) > 0.0,
+                    include_cloud_abyss_props=eff_populate,
                     catalog=catalog,
                     water_level_hu=terrain_result.water_level_hu,
                     open_water_edges=terrain_result.open_water_edges,
@@ -2711,6 +2990,20 @@ def build_empires_starter_document(
             entities.append(synced_sky_camera)
             if skybox_3d.fade_overlays:
                 entities.extend(skybox_3d.fade_overlays)
+            if skybox_3d.cloud_sea_entities:
+                from .cloud_abyss_fog import build_cloud_abyss_world_sea_entities
+
+                entities.extend(skybox_3d.cloud_sea_entities)
+                entities.extend(
+                    build_cloud_abyss_world_sea_entities(
+                        field,
+                        z_offset_hu=z_offset,
+                        outer_half_extent_world_hu=skybox_3d.cloud_sea_half_extent_hu,
+                        fog_color=effective_fog_color,
+                        ids=ids,
+                        visgroup_id=_ENVIRONMENT_GROUP.id,
+                    )
+                )
             if skybox_3d.prop_entities:
                 remaining_static_budget = max(0, MAX_EXPORT_STATIC_PROPS - prop_count)
                 skybox_props = skybox_3d.prop_entities[:remaining_static_budget]
@@ -2771,6 +3064,7 @@ def build_empires_starter_document(
                 + skybox_solids
                 + vis_blocker_solids
                 + mprefab_vis_solids
+                + convex_brush_world_solids
                 + vista_clips
                 + block_zone_clips
                 + water_clip_solids
@@ -2788,7 +3082,14 @@ def build_empires_starter_document(
             _HULL_GROUP.id,
             *(
                 solid.visgroup_id
-                for solid in (water_solids + skybox_solids + vis_blocker_solids + mprefab_vis_solids + block_zone_clips)
+                for solid in (
+                    water_solids
+                    + skybox_solids
+                    + vis_blocker_solids
+                    + mprefab_vis_solids
+                    + convex_brush_world_solids
+                    + block_zone_clips
+                )
                 if solid.visgroup_id is not None
             ),
             *(entity.visgroup_id for entity in entities if entity.visgroup_id is not None),
@@ -2813,13 +3114,23 @@ def build_empires_starter_document(
         block_zone_clips = block_zone_clips + map_zone_clips + mprefab_zone_clips
         if map_zone_entities:
             entities.extend(map_zone_entities)
-        extra_solids = water_solids + mprefab_vis_solids + block_zone_clips
+        extra_solids = water_solids + mprefab_vis_solids + convex_brush_world_solids + block_zone_clips
         if extra_solids:
             world = replace(world, solids=world.solids + extra_solids)
         if mprefab_vis_solids:
             entities = sanitize_entities_against_nodraw_vis_solids(
                 entities, mprefab_vis_solids, shifted_field=shifted_field
             )
+    if procedural_added_overlay_ids:
+        from .overlay_vmf import rebind_procedural_info_overlay_sides
+
+        entities = list(
+            rebind_procedural_info_overlay_sides(
+                world.solids,
+                entities,
+                target_entity_ids=frozenset(procedural_added_overlay_ids),
+            )
+        )
     document = VMFDocument(versioninfo=VersionInfo(), world=world, entities=tuple(entities), visgroups=visgroups)
     warnings = [
         "Starter candidate contains only the fixed BE/NF runtime foundation; capture, vehicles, nav, VVIS, VRAD, and game launch are deferred.",
@@ -2859,8 +3170,8 @@ def build_empires_starter_document(
         map_size_budget=budget,
         vis_optimization_plan=vis_opt_plan,
         z_offset_hu=z_offset,
-        cubemap_plan=cubemap_bundle.plan,
-        cubemap_fallback=cubemap_bundle.fallback,
+        cubemap_plan=cubemap_bundle.plan if cubemap_bundle is not None else None,
+        cubemap_fallback=cubemap_bundle.fallback if cubemap_bundle is not None else None,
     )
 
 
@@ -2907,7 +3218,13 @@ def build_styled_terrain_vmf_document(
             path_material=surface.path_material,
             path_max_slope_degrees=32.0 if surface.path_material is not None else None,
             seabed_material=surface.seabed_material,
-            seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
+            seabed_max_z_hu=(
+                surface.seabed_max_z_hu
+                if surface.seabed_max_z_hu is not None
+                else ((terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None)
+            ),
+            seabed_min_z_hu=surface.seabed_min_z_hu,
+            seabed_use_median=surface.seabed_min_z_hu is not None,
             compensate_slope_texture=True,
             z_offset_hu=z_offset,
             enable_vis_blockers=bool(getattr(project_state, "enable_terrain_vis_blockers", True)),

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from PySide6.QtCore import QPointF
 from core.mprefab import extract_vmf_mprefabs
 from core.scene import (
+    SurfaceHit,
     VmfSelectionRef,
     extract_vmf_instances,
     extract_vmf_structures,
@@ -173,7 +174,10 @@ def pick_vmf_non_entity_3d(
     surf = pick_vmf_surface_3d(canvas, pos) if surface_hit_xyz is _UNSET_SURF else surface_hit_xyz
     cut_z = canvas.effective_cutaway_z() if hasattr(canvas, "effective_cutaway_z") else None
     qh = getattr(backend, "quick_hide_state", None)
-    return hit_test_vmf_non_entity_3d(ov, ray[0], ray[1], surf, max_z=cut_z, quick_hide=qh)
+    blockout = getattr(canvas, "_brush_blockout", None)
+    in_game_clean = bool(getattr(canvas, "in_game_mode", False) or getattr(canvas, "_playtest_active", False))
+    hide_clips = in_game_clean or (bool(blockout.hide_clip_volumes) if blockout is not None else False)
+    return hit_test_vmf_non_entity_3d(ov, ray[0], ray[1], surf, max_z=cut_z, quick_hide=qh, hide_clip_volumes=hide_clips)
 
 
 def pick_vmf_structure_or_instance_3d(canvas: Any, pos: QPointF) -> VmfSelectionRef | None:
@@ -327,9 +331,9 @@ def pick_vmf_side_id_at_cursor_3d(canvas: Any) -> int | None:
     local_pt = canvas.mapFromGlobal(QCursor.pos())
     if canvas.rect().contains(local_pt):
         hit = pick_vmf_surface_hit_3d(canvas, QPointF(float(local_pt.x()), float(local_pt.y())))
-        if hit is not None and hit.source_id >= 0:
-            return int(hit.source_id)
-    return getattr(canvas._selection_3d, "last_hover_side_id", None)
+        if hit is not None:
+            return SurfaceHit.resolve_valid_side_id(hit)
+    return SurfaceHit.normalize_side_id(getattr(canvas._selection_3d, "last_hover_side_id", None))
 
 
 __all__ = [

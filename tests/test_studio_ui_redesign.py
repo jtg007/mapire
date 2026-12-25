@@ -222,24 +222,27 @@ def test_zero_duplication_expert_filter_contextual_generate_and_tab_status(app: 
         win.close()
 
 
-def test_highlands_none_base_radius_switches_to_3d_cleanly(app: QApplication) -> None:
+def test_mountain_fortress_none_base_radius_switches_to_3d_cleanly(app: QApplication) -> None:
     from dataclasses import replace
 
     from core import TerrainStyle
+    from core.accent_lights import plan_fortress_accent_lights
     from ui.map_overlay import VIEW_3D
 
     base_state = load_project(EXAMPLE)
-    hl_state = replace(
+    mf_state = replace(
         base_state,
         be_base=replace(base_state.be_base, radius_hu=None) if base_state.be_base else None,
         nf_base=replace(base_state.nf_base, radius_hu=None) if base_state.nf_base else None,
         resources=tuple(replace(r, radius_hu=None) for r in base_state.resources),
-        terrain_settings=replace(base_state.terrain_settings, style=TerrainStyle.HIGHLANDS),
+        terrain_settings=replace(base_state.terrain_settings, style=TerrainStyle.MOUNTAIN_FORTRESS),
     )
-    terrain = generate_terrain(hl_state, grid_width=65, grid_height=65)
+    terrain = generate_terrain(mf_state, grid_width=65, grid_height=65)
+    lights = plan_fortress_accent_lights(mf_state, terrain.heightfield)
+    assert len(lights) >= 8
 
-    minimap = render_minimap(hl_state, terrain)
-    ctrl = ProjectController(hl_state)
+    minimap = render_minimap(mf_state, terrain)
+    ctrl = ProjectController(mf_state)
     ctrl.replace_terrain(terrain, minimap_result=minimap)
     win = MainWindow(ctrl, settings=None, expert_mode=False, game_dir=None)
     win._confirm_discard_if_dirty = lambda: True
@@ -253,6 +256,7 @@ def test_highlands_none_base_radius_switches_to_3d_cleanly(app: QApplication) ->
         assert win.map_stack.currentWidget() is win.viewport_3d
         assert win.viewport_3d.isVisible()
         assert win.session.is_viewport_3d_synced
+        assert len(win.viewport_3d.canvas._accent_lights._lights) >= 8
     finally:
         win.close()
 

@@ -26,6 +26,12 @@ from ..empires_build_catalog import (
 )
 from ..empires_build_rules import EmpiresBuildContext, evaluate_placement_point
 from ..layout import Faction
+from ..map_zones import map_zone_spec
+from ..mprefab_geometry import (
+    PlaytestSolidObb,
+    mprefab_world_obb_tuple,
+    transform_mprefab_zone_to_world,
+)
 from ..playtest_vehicles import DEFAULT_VEHICLE_ID, get_vehicle_spec
 from .vmf_balance_audit import (
     PLAYER_HULL_HALF_XY_HU,
@@ -151,6 +157,36 @@ def _obb_overlaps_aabb_xy(
     lxs = [px * c + py * s for px, py in corners]
     lys = [-px * s + py * c for px, py in corners]
     return max(lxs) > -hx and min(lxs) < hx and max(lys) > -hy and min(lys) < hy
+
+
+def _obb_overlaps_obb_xy(
+    ax: float,
+    ay: float,
+    ahx: float,
+    ahy: float,
+    a_yaw_deg: float,
+    bx: float,
+    by: float,
+    b_cos: float,
+    b_sin: float,
+    bhx: float,
+    bhy: float,
+) -> bool:
+    """Exact 4-axis 2D SAT overlap test between two rotated OBBs in XY."""
+    arad = math.radians(float(a_yaw_deg))
+    ac, as_ = math.cos(arad), math.sin(arad)
+    u0x, u0y = ac, as_
+    u1x, u1y = -as_, ac
+    v0x, v0y = float(b_cos), float(b_sin)
+    v1x, v1y = -v0y, v0x
+    tx, ty = float(bx) - float(ax), float(by) - float(ay)
+    for ex, ey in ((u0x, u0y), (u1x, u1y), (v0x, v0y), (v1x, v1y)):
+        dist = abs(tx * ex + ty * ey)
+        pa = ahx * abs(u0x * ex + u0y * ey) + ahy * abs(u1x * ex + u1y * ey)
+        pb = bhx * abs(v0x * ex + v0y * ey) + bhy * abs(v1x * ex + v1y * ey)
+        if dist >= pa + pb:
+            return False
+    return True
 
 
 def _query_slanted_obb_solid_and_water(
@@ -477,9 +513,50 @@ def _check_physical_bvh_and_volumes(
             lbl = getattr(vol, "label", "") or cat
             return (False, f"Inside {lbl} volume")
 
+    # 2b) Solid overlay .mprefab scaled rotated OBBs & blocking embedded zones.
+    overlay_doc = getattr(backend, "overlay", None)
+    if overlay_doc is not None and hasattr(overlay_doc, "mprefab_instances"):
+        blocks_clip = "clip" in blocking_volume_categories
+        blocks_pclip = "playerclip" in blocking_volume_categories
+        for mp in overlay_doc.mprefab_instances():
+            if ignore_object_id is not None and mp.instance_id == ignore_object_id:
+                continue
+            sc = float(getattr(mp, "scale", 1.0))
+            yaw_mp = float(mp.angles[1])
+            if mp.solid and blocks_clip:
+                _lbl, cx, cy, cos_b, sin_b, bhx, bhy, _rad, z0, z1 = mprefab_world_obb_tuple(
+                    mp.asset_id, mp.bounds_min_hu, mp.bounds_max_hu, mp.origin, yaw_mp, scale=sc
+                )
+                if hull_z_min < z1 and hull_z_max > z0 and _obb_overlaps_obb_xy(
+                    ox, oy, hx, hy, yaw_degrees, cx, cy, cos_b, sin_b, bhx, bhy
+                ):
+                    return (False, f"Overlaps solid .mprefab '{mp.label or mp.asset_id}'")
+            if mp.emit_zones and (blocks_clip or blocks_pclip):
+                for z in mp.zones:
+                    wz = transform_mprefab_zone_to_world(z, mp.origin, yaw_mp, scale=sc)
+                    if wz is None:
+                        continue
+                    zspec = map_zone_spec(wz.zone_kind)
+                    if not (
+                        (blocks_clip and zspec.blocks_vehicles)
+                        or (blocks_pclip and zspec.blocks_infantry)
+                    ):
+                        continue
+                    bb = wz.bounds_aabb
+                    if (
+                        hull_z_min < bb.max_hu[2]
+                        and hull_z_max > bb.min_hu[2]
+                        and _obb_overlaps_aabb_xy(
+                            ox, oy, hx, hy, yaw_degrees, (bb.min_hu[0], bb.min_hu[1]), (bb.max_hu[0], bb.max_hu[1])
+                        )
+                    ):
+                        return (False, f"Inside .mprefab {wz.zone_type} zone")
+
     # 3) Optional overlap against existing solid VMF props & sibling spawns via spatial radius query.
     if check_entity_overlaps:
-        search_r = max(ax, ay) + 160.0
+        from ..stock_prop_scaling import scene_object_is_solid_prop
+
+        search_r = max(ax, ay) + 512.0
         for obj in backend.objects.query_radius(ox, oy, search_r):
             if ignore_object_id is not None and obj.object_id == ignore_object_id:
                 continue
@@ -491,7 +568,7 @@ def _check_physical_bvh_and_volumes(
                     and abs(oz - float(obj.origin[2])) < max(height_hu, PLAYER_HULL_HEIGHT_HU)
                 ):
                     return (False, f"Overlaps spawn '{obj.label or obj.object_id}'")
-            elif oc in ("prop_static", "prop_dynamic", "prop_physics") and obj.bounds_min and obj.bounds_max:
+            elif scene_object_is_solid_prop(obj) and obj.bounds_min and obj.bounds_max:
                 pmin = (
                     float(obj.origin[0]) + float(obj.bounds_min[0]),
                     float(obj.origin[1]) + float(obj.bounds_min[1]),
@@ -677,6 +754,7 @@ def evaluate_playtest_spawn_hull(
     vehicle_id: str = DEFAULT_VEHICLE_ID,
     yaw_degrees: float = 0.0,
     clip_boxes: Sequence[tuple[float, float, float, float, float, float]] = (),
+    solid_obbs: Sequence[PlaytestSolidObb] = (),
     water_level_hu: float | None = None,
 ) -> CollisionGhostEvaluation:
     """Validate an infantry (32×32×72) or Empires vehicle (all 14 specs) Spawn-Here point."""
@@ -720,6 +798,16 @@ def evaluate_playtest_spawn_hull(
             min_floor_normal_z=min_floor_nz,
             water_max_ford_depth_hu=None,
         )
+        if ok:
+            from ..stock_prop_scaling import collect_vmf_solid_prop_playtest_obbs
+
+            hull_z0, hull_z1 = oz + GROUND_CONTACT_EPSILON_HU, oz + hh
+            for cx, cy, cos_b, sin_b, bhx, bhy, z0, z1 in (*solid_obbs, *collect_vmf_solid_prop_playtest_obbs(scene_or_field)):
+                if hull_z0 < float(z1) and hull_z1 > float(z0) and _obb_overlaps_obb_xy(
+                    ox, oy, hx, hy, float(yaw_degrees), cx, cy, cos_b, sin_b, bhx, bhy
+                ):
+                    ok, why = False, "Overlaps solid prop / obstacle"
+                    break
         return CollisionGhostEvaluation(
             ok=ok,
             reason=f"Clear ({label})" if ok else f"Blocked: {why}",
@@ -803,10 +891,55 @@ def evaluate_playtest_spawn_hull(
                 False, "Blocked: Inside clip / block zone", RED_GHOST_RGB,
                 (ox, oy, oz), (hx, hy), hh, float(yaw_degrees), kind_tag, label,
             )
+    for cx, cy, cos_b, sin_b, bhx, bhy, z0, z1 in solid_obbs:
+        if (
+            hull_z_min < float(z1)
+            and hull_z_max > float(z0)
+            and _obb_overlaps_obb_xy(ox, oy, hx, hy, yaw_degrees, cx, cy, cos_b, sin_b, bhx, bhy)
+        ):
+            return CollisionGhostEvaluation(
+                False, "Blocked: Inside solid .mprefab / obstacle", RED_GHOST_RGB,
+                (ox, oy, oz), (hx, hy), hh, float(yaw_degrees), kind_tag, label,
+            )
     return CollisionGhostEvaluation(
         True, f"Clear ({label})", GREEN_GHOST_RGB,
         (ox, oy, oz), (hx, hy), hh, float(yaw_degrees), kind_tag, label,
     )
+
+
+def collect_vmf_solid_prop_playtest_obbs(
+    backend: Any,
+) -> tuple[tuple[float, float, float, float, float, float, float, float], ...]:
+    """Return rotated world OBBs ``(cx, cy, cos_yaw, sin_yaw, hx, hy, z0, z1)`` for solid VMF props."""
+
+    from ..stock_prop_scaling import scene_object_is_solid_prop
+
+    out: list[tuple[float, float, float, float, float, float, float, float]] = []
+    if backend is None or not hasattr(backend, "objects"):
+        return ()
+    for obj in backend.objects.active_objects():
+        if not scene_object_is_solid_prop(obj):
+            continue
+        ox, oy, oz = float(obj.origin[0]), float(obj.origin[1]), float(obj.origin[2])
+        yaw = float(obj.angles[1]) if len(obj.angles) >= 2 else 0.0
+        rad = math.radians(yaw)
+        cy, sy = math.cos(rad), math.sin(rad)
+        if obj.bounds_min is not None and obj.bounds_max is not None:
+            lx = 0.5 * (float(obj.bounds_min[0]) + float(obj.bounds_max[0]))
+            ly = 0.5 * (float(obj.bounds_min[1]) + float(obj.bounds_max[1]))
+            hx = max(8.0, 0.5 * (float(obj.bounds_max[0]) - float(obj.bounds_min[0])))
+            hy = max(8.0, 0.5 * (float(obj.bounds_max[1]) - float(obj.bounds_min[1])))
+            z0 = oz + float(obj.bounds_min[2])
+            z1 = oz + float(obj.bounds_max[2])
+            cx = ox + lx * cy - ly * sy
+            cy_w = oy + lx * sy + ly * cy
+        else:
+            r = max(16.0, float(getattr(obj, "footprint_radius_hu", 32.0)))
+            hx = hy = r
+            cx, cy_w = ox, oy
+            z0, z1 = oz, oz + max(64.0, r * 2.0)
+        out.append((cx, cy_w, cy, sy, hx, hy, z0, z1))
+    return tuple(out)
 
 
 __all__ = [
@@ -815,6 +948,7 @@ __all__ = [
     "GROUND_CONTACT_EPSILON_HU",
     "RED_GHOST_RGB",
     "CollisionGhostEvaluation",
+    "collect_vmf_solid_prop_playtest_obbs",
     "evaluate_playtest_spawn_hull",
     "evaluate_vmf_entity_placement_hull",
     "is_commander_classname",

@@ -474,6 +474,9 @@ def apply_vmf_rebase(
             for k_ov in kvs:
                 merged_kv.update(k_ov.values)
             deduped_ovs.append(replace(kvs[-1], values=tuple(sorted(merged_kv.items()))))
+        scales = [o for o in ops if o.op == "scale" and o.scale is not None]
+        if scales:
+            deduped_ovs.append(scales[-1])
 
     # Rebind entity_io_overrides
     new_io: list[EntityIoOverride] = []

@@ -1,0 +1,103 @@
+//! Second half of the shortcut table: moving by keyboard, mirroring, images and looking around.
+
+use crate::gui::shortcuts::{LogicalKey, ShortcutAction, ShortcutBinding};
+use crate::gui::shortcuts_table::{bind, logical};
+
+pub(crate) const EDIT_BINDINGS: &[ShortcutBinding] = &[
+    bind(
+        ShortcutAction::NudgeLeft,
+        logical(LogicalKey::ArrowLeft, false, false, false),
+        "Auswahl nach links schieben",
+        "Nudge selection left",
+        "Pfeil links",
+        "Left arrow",
+    ),
+    bind(
+        ShortcutAction::NudgeRight,
+        logical(LogicalKey::ArrowRight, false, false, false),
+        "Auswahl nach rechts schieben",
+        "Nudge selection right",
+        "Pfeil rechts",
+        "Right arrow",
+    ),
+    bind(
+        ShortcutAction::NudgeForward,
+        logical(LogicalKey::ArrowUp, false, false, false),
+        "Auswahl nach vorn / oben schieben",
+        "Nudge selection ahead / up",
+        "Pfeil hoch",
+        "Up arrow",
+    ),
+    bind(
+        ShortcutAction::NudgeBack,
+        logical(LogicalKey::ArrowDown, false, false, false),
+        "Auswahl zurück / nach unten schieben",
+        "Nudge selection back / down",
+        "Pfeil runter",
+        "Down arrow",
+    ),
+    bind(
+        ShortcutAction::NudgeUp,
+        logical(LogicalKey::PageUp, false, false, false),
+        "Auswahl anheben",
+        "Raise selection",
+        "Bild auf",
+        "Page Up",
+    ),
+    bind(
+        ShortcutAction::NudgeDown,
+        logical(LogicalKey::PageDown, false, false, false),
+        "Auswahl absenken",
+        "Lower selection",
+        "Bild ab",
+        "Page Down",
+    ),
+    bind(
+        ShortcutAction::FlipHorizontal,
+        logical(LogicalKey::Char('L'), true, false, false),
+        "Links/rechts spiegeln",
+        "Flip horizontally",
+        "Strg+L",
+        "Ctrl+L",
+    ),
+    bind(
+        ShortcutAction::FlipVertical,
+        logical(LogicalKey::Char('I'), true, false, false),
+        "Oben/unten spiegeln",
+        "Flip vertically",
+        "Strg+I",
+        "Ctrl+I",
+    ),
+    bind(
+        ShortcutAction::ToolOverlay,
+        logical(LogicalKey::Char('O'), false, true, false),
+        "Overlay platzieren",
+        "Place overlay",
+        "Umschalt+O",
+        "Shift+O",
+    ),
+    bind(
+        ShortcutAction::ToolDecal,
+        logical(LogicalKey::Char('D'), false, true, false),
+        "Decal platzieren",
+        "Place decal",
+        "Umschalt+D",
+        "Shift+D",
+    ),
+    bind(
+        ShortcutAction::ToggleMouseLook,
+        logical(LogicalKey::Char('Z'), false, true, false),
+        "Frei umschauen (WASD fliegt)",
+        "Look around freely (WASD flies)",
+        "Umschalt+Z",
+        "Shift+Z",
+    ),
+    bind(
+        ShortcutAction::ToggleProblems,
+        logical(LogicalKey::Char('P'), false, false, true),
+        "Karte auf Probleme prüfen",
+        "Check map for problems",
+        "Alt+P",
+        "Alt+P",
+    ),
+];

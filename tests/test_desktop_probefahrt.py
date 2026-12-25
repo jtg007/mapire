@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tools import desktop_probefahrt_steps
+from tools import desktop_probefahrt_steps, probefahrt_etappe1_3_steps, probefahrt_etappe4_steps
 from tools.desktop_probefahrt import (
     DEFAULT_VMF_REL_PATH,
     GLHardwareInfo,
@@ -98,23 +98,23 @@ def test_probefahrt_report_formatting_and_verdict(tmp_path: Path) -> None:
             detail=f"Detail {i}",
             artifacts=(f"step{i}.png",) if i == 1 else (),
         )
-        for i in range(1, 8)
+        for i in range(1, 15)
     )
     rep_ok = ProbefahrtReport(vmf_source=tmp_path / "demo.vmf", gl_info=gl, steps=steps_ok, total_ms=3456.7)
     assert rep_ok.passed is True
     text_ok = rep_ok.format_text()
     assert "AMD Radeon RX 6700 XT" in text_ok
     assert f"[{STATUS_EXPORT_SEALED_OK}]" in text_ok
-    assert "GESAMT: [PASS] (7/7 Schritte)" in text_ok
+    assert "GESAMT: [PASS] (14/14 Schritte)" in text_ok
     data = rep_ok.to_dict()
     assert data["passed"] is True
-    assert len(data["steps"]) == 7
+    assert len(data["steps"]) == 14
     assert data["gl_info"]["vendor"] == "AMD"
 
-    steps_fail = (*steps_ok[:6], StepResult(7, "Cordon", False, STATUS_FAIL, 50.0, "RuntimeError: leak"))
+    steps_fail = (*steps_ok[:13], StepResult(14, "Hygiene", False, STATUS_FAIL, 50.0, "RuntimeError: timer"))
     rep_fail = ProbefahrtReport(vmf_source=tmp_path / "demo.vmf", gl_info=gl, steps=steps_fail, total_ms=2000.0)
     assert rep_fail.passed is False
-    assert "GESAMT: [FAIL] (6/7 Schritte)" in rep_fail.format_text()
+    assert "GESAMT: [FAIL] (13/14 Schritte)" in rep_fail.format_text()
 
 
 def test_pixel_metric_helpers() -> None:
@@ -148,22 +148,34 @@ def test_main_refuses_offscreen_platform(monkeypatch: pytest.MonkeyPatch, capsys
 
 
 def test_desktop_probefahrt_split_modules_headroom_and_acyclic_imports() -> None:
-    for rel_path in ("tools/desktop_probefahrt.py", "tools/desktop_probefahrt_steps.py"):
+    for rel_path, limit in (
+        ("tools/desktop_probefahrt.py", 500),
+        ("tools/desktop_probefahrt_helpers.py", 450),
+        ("tools/desktop_probefahrt_steps.py", 650),
+        ("tools/probefahrt_etappe1_3_steps.py", 1000),
+        ("tools/probefahrt_etappe4_steps.py", 1000),
+    ):
         line_count = len((REPO_ROOT / rel_path).read_text(encoding="utf-8").splitlines())
-        assert line_count < 650, f"{rel_path} has {line_count} lines (must stay < 650 for ratchet headroom)"
+        assert line_count < limit, f"{rel_path} has {line_count} lines (must stay < {limit} for ratchet headroom)"
 
-    steps_path = REPO_ROOT / "tools" / "desktop_probefahrt_steps.py"
-    tree = ast.parse(steps_path.read_text(encoding="utf-8"), filename=str(steps_path))
-    imported_modules: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported_modules.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported_modules.add(node.module)
-    assert not any(
-        mod == "tools.desktop_probefahrt" or mod.startswith("tools.desktop_probefahrt.")
-        for mod in imported_modules
-    ), f"tools/desktop_probefahrt_steps.py must stay acyclic: {sorted(imported_modules)}"
+    for mod_rel in (
+        "tools/desktop_probefahrt_helpers.py",
+        "tools/desktop_probefahrt_steps.py",
+        "tools/probefahrt_etappe1_3_steps.py",
+        "tools/probefahrt_etappe4_steps.py",
+    ):
+        steps_path = REPO_ROOT / mod_rel
+        tree = ast.parse(steps_path.read_text(encoding="utf-8"), filename=str(steps_path))
+        imported_modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported_modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported_modules.add(node.module)
+        assert not any(
+            mod == "tools.desktop_probefahrt" or mod.startswith("tools.desktop_probefahrt.")
+            for mod in imported_modules
+        ), f"{mod_rel} must stay acyclic: {sorted(imported_modules)}"
 
     for step_name in (
         "step1_unified_open_and_gl_render",
@@ -175,9 +187,24 @@ def test_desktop_probefahrt_split_modules_headroom_and_acyclic_imports() -> None
         "step7_fast_region_cordon_compile",
     ):
         assert callable(getattr(desktop_probefahrt_steps, step_name))
+    for step_name in (
+        "step8_live_mcp_bridge_and_drag_guard",
+        "step9_true_scale_gpu_matrix_and_esc_cancel",
+        "step10_direct_glb_pbr_gl_render",
+        "step11_brushwork_ortho_and_vmf_thaw_gpu",
+        "step12_idle_worker_and_gl_hygiene",
+    ):
+        assert callable(getattr(probefahrt_etappe1_3_steps, step_name))
+    assert callable(getattr(probefahrt_etappe4_steps, "step13_etappe4b_guardians_gpu_proof"))
+    assert callable(getattr(probefahrt_etappe4_steps, "step14_etappe4c_source_details_gpu_proof"))
 
 
-def test_load_test_mprefab_definition_builds_self_contained_bundle(tmp_path: Path) -> None:
+def test_load_test_mprefab_definition_builds_self_contained_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import source.mprefab_bundle as mprefab_bundle
+
+    monkeypatch.setattr(mprefab_bundle, "find_asset_forge_dist_dir", lambda: None)
     definition, label = _load_test_mprefab_definition(tmp_path)
     assert definition.asset_id == "probefahrt_bunker_01"
     assert label == "fixture:probefahrt_bunker_01"

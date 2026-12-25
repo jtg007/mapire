@@ -152,8 +152,8 @@ class Solid:
     def __post_init__(self) -> None:
         if isinstance(self.vmf_id, bool) or not isinstance(self.vmf_id, int) or self.vmf_id < 1:
             raise ValueError("vmf_id must be a positive integer")
-        if len(self.sides) != 6:
-            raise ValueError("a Phase-7 terrain solid must contain exactly six sides")
+        if len(self.sides) < 4:
+            raise ValueError("a VMF convex solid must contain at least four sides")
         if self.visgroup_id is not None and (isinstance(self.visgroup_id, bool) or not isinstance(self.visgroup_id, int) or self.visgroup_id < 1):
             raise ValueError("visgroup_id must be a positive integer or None")
 

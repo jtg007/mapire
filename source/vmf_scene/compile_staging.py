@@ -316,6 +316,38 @@ def extract_vmf_cubemap_fog_color(vmf_path: Path) -> str:
     return ambient_fallback or fog_fallback or DEFAULT_VMF_CUBEMAP_FOG_COLOR
 
 
+def stage_referenced_alpine_moon_assets(vmf_path: Path, staging_dir: Path) -> bool:
+    """Stage local custom alpine materials/skybox into *staging_dir* when referenced by *vmf_path*."""
+
+    try:
+        text = vmf_path.read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        return False
+    if "mapire_alpine_moon" not in text:
+        return False
+    from ..alpine_env_pack import stage_alpine_moon_env_assets
+
+    return bool(stage_alpine_moon_env_assets(staging_dir))
+
+
+def collect_referenced_alpine_mprefab_bundle_paths(vmf_path: Path) -> tuple[Path, ...]:
+    """Return sibling ``.mprefab`` bundle paths for any alpine skybox/prop models referenced in *vmf_path*."""
+    try:
+        text = vmf_path.read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        return ()
+    if "models/mapire_custom/" not in text:
+        return ()
+    from ..alpine_env_pack import ALL_ALPINE_MPREFAB_IDS, discover_alpine_mprefab_bundles
+
+    bundles = discover_alpine_mprefab_bundles(ALL_ALPINE_MPREFAB_IDS)
+    out: list[Path] = []
+    for asset_id, ref in sorted(bundles.items()):
+        if ref.model_path.lower() in text or f"/{asset_id.lower()}/" in text:
+            out.append(ref.bundle_path)
+    return tuple(out)
+
+
 def deduplicate_paths(paths: Sequence[Path]) -> tuple[Path, ...]:
     out: list[Path] = []
     seen: set[Path] = set()
@@ -331,8 +363,10 @@ __all__ = [
     "DEFAULT_VMF_CUBEMAP_FOG_COLOR",
     "VmfMinimapCompileSnapshot",
     "capture_vmf_minimap_snapshot",
+    "collect_referenced_alpine_mprefab_bundle_paths",
     "deduplicate_paths",
     "discover_and_stage_vmf_custom_asset_dirs",
     "extract_vmf_cubemap_fog_color",
+    "stage_referenced_alpine_moon_assets",
     "stage_vmf_compile_minimap",
 ]

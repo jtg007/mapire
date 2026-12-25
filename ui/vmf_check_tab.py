@@ -23,6 +23,7 @@ from core.scene import VmfBspRescueReport, VmfOverlaySceneBackend
 from .collapsible_drawer import CollapsibleAdvancedSection
 from .inspector_ui import inspector_section
 from .studio_controls import SelectionContextBanner, studio_hero_card
+from .studio_guardians_card import StudioGuardiansCard
 from .vmf_empires_panel import VmfEmpiresPanel
 
 
@@ -148,6 +149,14 @@ class VmfCheckTabWidget(QWidget):
         emp_layout.addLayout(wf_row)
         root.addWidget(emp_box)
 
+        # Real-Time Compiler & Gameplay Guardians (Leak Radar, VIS Splitters, Areaportals & Tank Gauge)
+        self.guardians_card = StudioGuardiansCard(
+            self,
+            settings=settings,
+            settings_key="studio/adv_vmf_compiler_guardians",
+        )
+        root.addWidget(self.guardians_card)
+
         # Measured Scene Analysis + Load Warnings (Progressive-Disclosure Drawer)
         self.analysis_drawer = CollapsibleAdvancedSection(
             "Scene Analysis && Load Warnings",
@@ -179,6 +188,7 @@ class VmfCheckTabWidget(QWidget):
         return QSize(0, max(0, super().minimumSizeHint().height()))
 
     def set_expert_mode(self, expert: bool) -> None:
+        self.guardians_card.set_expanded(bool(expert), persist=False)
         self.analysis_drawer.set_expanded(bool(expert), persist=False, emit=False)
 
     def _on_health_cta_clicked(self) -> None:

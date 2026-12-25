@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import tempfile
@@ -215,10 +216,59 @@ def atomic_write_text(
     return target
 
 
+def prune_temp_capture_dirs(
+    base_dir: str | os.PathLike[str],
+    *,
+    prefixes: tuple[str, ...] = ("capture_", "headless_"),
+    keep_latest: int = 16,
+    exclude: str | os.PathLike[str] | None = None,
+) -> int:
+    """Keep only the newest *keep_latest* auto-created capture directories under *base_dir* (cross-platform)."""
+
+    root = Path(base_dir)
+    if not root.is_dir():
+        return 0
+    keep = max(0, int(keep_latest))
+    excl_resolved = Path(exclude).resolve() if exclude is not None else None
+    candidates: list[tuple[int, str, Path]] = []
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        if prefixes and not any(entry.name.startswith(p) for p in prefixes):
+            continue
+        try:
+            resolved = entry.resolve()
+        except OSError:
+            resolved = entry
+        if excl_resolved is not None and resolved == excl_resolved:
+            continue
+        try:
+            mtime_ns = int(entry.stat().st_mtime_ns)
+        except OSError:
+            mtime_ns = 0
+        candidates.append((mtime_ns, entry.name, entry))
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    older_budget = max(0, keep - (1 if excl_resolved is not None else 0))
+    removed = 0
+    for _mtime, _name, target in candidates[older_budget:]:
+        try:
+            shutil.rmtree(target, ignore_errors=True)
+            if not target.exists():
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 __all__ = [
     "atomic_replace",
     "atomic_write_bytes",
     "atomic_write_text",
     "is_retryable_windows_lock",
+    "prune_temp_capture_dirs",
     "safe_unlink",
 ]

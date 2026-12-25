@@ -1,0 +1,58 @@
+<svg width="256" height="256" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="card" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22252b"/>
+      <stop offset="55%" stop-color="#191b1f"/>
+      <stop offset="100%" stop-color="#121316"/>
+    </linearGradient>
+    <radialGradient id="glow-be" cx="32%" cy="42%" r="48%">
+      <stop offset="0%" stop-color="#5c9ce6" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#5c9ce6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-nf" cx="68%" cy="42%" r="48%">
+      <stop offset="0%" stop-color="#d95353" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#d95353" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="be-lit" x1="22" y1="30" x2="54" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#78b4f5"/>
+      <stop offset="55%" stop-color="#3c78c8"/>
+      <stop offset="100%" stop-color="#1e3f78"/>
+    </linearGradient>
+    <linearGradient id="be-shade" x1="42" y1="32" x2="64" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#254882"/>
+      <stop offset="100%" stop-color="#132342"/>
+    </linearGradient>
+    <linearGradient id="nf-lit" x1="106" y1="30" x2="74" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ea6b6b"/>
+      <stop offset="55%" stop-color="#c2383d"/>
+      <stop offset="100%" stop-color="#6e181c"/>
+    </linearGradient>
+    <linearGradient id="nf-shade" x1="86" y1="32" x2="64" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#872227"/>
+      <stop offset="100%" stop-color="#420e11"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1="20" y1="30" x2="108" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c8e0fa"/>
+      <stop offset="50%" stop-color="#f5f7fa"/>
+      <stop offset="100%" stop-color="#f7c8c8"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4a505e"/>
+      <stop offset="50%" stop-color="#2a2d35"/>
+      <stop offset="100%" stop-color="#3a3e49"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#card)" stroke="url(#rim)" stroke-width="1.6"/>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#glow-be)"/>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#glow-nf)"/>
+  <path d="M22 83L64 106L106 83" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M29 92L64 111L99 92" stroke="#ffffff" stroke-opacity="0.07" stroke-width="1" stroke-linejoin="round"/>
+  <polygon points="20,80 43,29 50,70 64,102" fill="url(#be-lit)"/>
+  <polygon points="43,29 64,57 64,102 50,70" fill="url(#be-shade)"/>
+  <polygon points="108,80 85,29 78,70 64,102" fill="url(#nf-lit)"/>
+  <polygon points="85,29 64,57 64,102 78,70" fill="url(#nf-shade)"/>
+  <path d="M43 29L50 70L64 102L78 70L85 29" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.2" stroke-linejoin="round"/>
+  <line x1="64" y1="57" x2="64" y2="102" stroke="#121316" stroke-opacity="0.55" stroke-width="2"/>
+  <line x1="64" y1="57" x2="64" y2="102" stroke="#ffffff" stroke-opacity="0.28" stroke-width="0.8"/>
+  <path d="M20 80L43 29L64 57L85 29L108 80" stroke="url(#ridge)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

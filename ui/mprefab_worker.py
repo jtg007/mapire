@@ -21,6 +21,8 @@ from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
 
 from core import MprefabDefinition, ProjectState
 
+from .mprefab_scale_worker import MprefabScaleBakeRunner
+from .stock_prop_scale_worker import StockPropScaleBakeRunner
 from .mprefab_service import (
     MPREFAB_GL_SCOPE,
     MprefabBuildOutcome,
@@ -403,6 +405,64 @@ class MprefabModelPrefetcher(QObject):
         self._queue: deque[_MprefabModelRequest] = deque()
         self._queued_keys: set[tuple[str, str, int]] = set()
         self._cache: dict[tuple[str, str, int], Any] = {}
+        self._scale_baker = MprefabScaleBakeRunner(self._service, self)
+        self._stock_prop_baker = StockPropScaleBakeRunner(self)
+
+    @property
+    def scale_baker(self) -> MprefabScaleBakeRunner:
+        return self._scale_baker
+
+    @property
+    def stock_prop_baker(self) -> StockPropScaleBakeRunner:
+        return self._stock_prop_baker
+
+    def prewarm_scaled_mprefab(
+        self,
+        bundle_path: str | Path | None,
+        scale: float,
+        *,
+        game_dir: str | Path | None = None,
+        compiler_executable: str | Path | None = None,
+        studiomdl_executable: str | Path | None = None,
+        cache_root: str | Path | None = None,
+    ) -> bool:
+        """Schedule off-thread ``studiomdl`` cache prewarm for a non-identity scaled ``.mprefab``."""
+
+        return self._scale_baker.enqueue_prewarm(
+            bundle_path,
+            scale,
+            game_dir=game_dir,
+            compiler_executable=compiler_executable,
+            studiomdl_executable=studiomdl_executable,
+            cache_root=cache_root,
+        )
+
+    def prewarm_scaled_stock_prop(
+        self,
+        model_path: str | None,
+        scale: float,
+        *,
+        skin: int = 0,
+        kind_id: str | None = None,
+        source_vmf_path: str | Path | None = None,
+        game_dir: str | Path | None = None,
+        compiler_executable: str | Path | None = None,
+        studiomdl_executable: str | Path | None = None,
+        cache_root: str | Path | None = None,
+    ) -> bool:
+        """Schedule off-thread ``studiomdl`` cache prewarm for a non-identity scaled stock prop."""
+
+        return self._stock_prop_baker.enqueue_prewarm(
+            model_path,
+            scale,
+            skin=skin,
+            kind_id=kind_id,
+            source_vmf_path=source_vmf_path,
+            game_dir=game_dir,
+            compiler_executable=compiler_executable,
+            studiomdl_executable=studiomdl_executable,
+            cache_root=cache_root,
+        )
 
     @staticmethod
     def _cache_key(bundle_path: str | Path, model_path: str, skin: int) -> tuple[str, str, int]:
@@ -578,6 +638,8 @@ class MprefabModelPrefetcher(QObject):
     def wait_for_idle(self, timeout_ms: int = 5000) -> None:
         if self._thread is not None and self._thread.isRunning():
             self._thread.wait(max(50, int(timeout_ms)))
+        self._scale_baker.wait_for_idle(timeout_ms)
+        self._stock_prop_baker.wait_for_idle(timeout_ms)
 
     def shutdown(self) -> None:
         self._closing = True
@@ -591,6 +653,8 @@ class MprefabModelPrefetcher(QObject):
         self._worker = None
         self._thread = None
         self._inflight_req = None
+        self._scale_baker.shutdown()
+        self._stock_prop_baker.shutdown()
 
 
 __all__ = [

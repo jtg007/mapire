@@ -24,6 +24,7 @@ from .layout import (
     StarterBuildingOverride,
 )
 from .mprefab import MprefabDefinition, MprefabInstance
+from .stock_prop_scaling import StockPropScaleError, validate_scalable_stock_prop
 from .project_state import BorderStyle, ProjectState, generation_inputs
 from .route_curve import evaluate_catmull_rom
 from .skybox_settings import SkyboxSettings
@@ -566,6 +567,87 @@ class UpdateManualProp:
             raise _missing("manual prop", f"manual_props[{self.prop.prop_id}]")
         updated = tuple(self.prop if item.prop_id == self.prop.prop_id else item for item in state.manual_props)
         return ensure_valid(replace(state, manual_props=updated))
+
+
+@dataclass(frozen=True)
+class ScaleManualProps:
+    """Uniformly scale one or more manual/override props on the ``0.05`` grid in 1 Undo step."""
+
+    prop_ids: tuple[str, ...]
+    scale: float
+    strict_grid: bool = False
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        target_ids = {str(pid) for pid in self.prop_ids if str(pid)}
+        if not target_ids:
+            return state
+        try:
+            q_scale = validate_scalable_stock_prop(
+                None,
+                None,
+                self.scale,
+                require_model=False,
+                strict_grid=self.strict_grid,
+            )
+        except StockPropScaleError as exc:
+            raise _invalid("scale", "invalid_prop_scale", exc.message) from exc
+
+        matched: set[str] = set()
+        new_manual: list[ManualProp] = []
+        for prop in state.manual_props:
+            if prop.prop_id in target_ids:
+                eff_skin = None if (prop.model_id and "@skin" in prop.model_id.lower()) else 2
+                try:
+                    validate_scalable_stock_prop(
+                        "prop_static",
+                        prop.model_path,
+                        q_scale,
+                        skin=eff_skin,
+                        model_id=prop.model_id,
+                        require_model=False,
+                        strict_grid=self.strict_grid,
+                    )
+                except StockPropScaleError as exc:
+                    raise _invalid(f"manual_props[{prop.prop_id}]", exc.code.lower(), exc.message) from exc
+                matched.add(prop.prop_id)
+                new_manual.append(replace(prop, scale=q_scale))
+            else:
+                new_manual.append(prop)
+
+        new_overrides: list[GeneratedPropOverride] = []
+        for ov in state.generated_prop_overrides:
+            rep = ov.replacement
+            if rep is not None and (ov.source_id in target_ids or rep.prop_id in target_ids):
+                eff_skin = None if (rep.model_id and "@skin" in rep.model_id.lower()) else 2
+                try:
+                    validate_scalable_stock_prop(
+                        "prop_static",
+                        rep.model_path,
+                        q_scale,
+                        skin=eff_skin,
+                        model_id=rep.model_id,
+                        require_model=False,
+                        strict_grid=self.strict_grid,
+                    )
+                except StockPropScaleError as exc:
+                    raise _invalid(f"generated_prop_overrides[{ov.source_id}]", exc.code.lower(), exc.message) from exc
+                matched.add(ov.source_id)
+                matched.add(rep.prop_id)
+                new_overrides.append(replace(ov, replacement=replace(rep, scale=q_scale)))
+            else:
+                new_overrides.append(ov)
+
+        missing = sorted(target_ids - matched)
+        if missing:
+            raise _missing("manual prop", f"manual_props[{missing[0]}]")
+        return ensure_valid(
+            replace(
+                state,
+                manual_props=tuple(new_manual),
+                generated_prop_overrides=tuple(new_overrides),
+            )
+        )
 
 
 @dataclass(frozen=True)

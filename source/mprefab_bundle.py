@@ -14,7 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 import zipfile
 
 import numpy as np
@@ -29,6 +29,7 @@ from core.mprefab import (
 )
 
 from .mdl_read import ParsedModel, ScopedModelLibrary
+from .phy_read import extract_core_collision_hulls_from_phy
 from .mprefab_export import (
     MaterializedMprefabsVMF,
     VISGROUP_MAPIRE_MPREFABS,
@@ -77,7 +78,7 @@ class IsolatedMprefabCompileStage:
 
 @dataclass(frozen=True)
 class ForgeBuildResult:
-    """Result of invoking an external ``forge build`` prefab compiler CLI via subprocess."""
+    """Result of invoking sibling `mapire-asset-forge` (`forge build`) via subprocess."""
 
     success: bool
     output_path: Path | None
@@ -204,6 +205,13 @@ def load_mprefab_bundle(
         raise MprefabBundleError(
             f".mprefab {p.name} missing required game/ files declared in pak_files: {', '.join(missing[:6])}"
         )
+
+    if definition.is_solid and not definition.collision_hulls and definition.model_path.endswith(".mdl"):
+        phy_bytes = game_files.get(definition.model_path[:-4] + ".phy")
+        if phy_bytes:
+            phy_hulls = extract_core_collision_hulls_from_phy(phy_bytes)
+            if phy_hulls:
+                definition = replace(definition, collision_hulls=phy_hulls)
 
     preview_name = str(manifest.get("preview") or "").strip()
     preview_bytes = _read_bundle_bytes(p, preview_name) if preview_name else None
@@ -400,8 +408,9 @@ def stage_isolated_compile_game_dir(
     bundle_paths: Sequence[str | Path],
     uses_wine: bool = False,
     extra_search_dirs: Sequence[str | Path] = (),
+    extra_game_files: Mapping[str, bytes] | None = None,
 ) -> IsolatedMprefabCompileStage:
-    """Extract `.mprefab` `game/` assets into an isolated temp `-game` dir (0 writes to `real_game_dir`)."""
+    """Extract `.mprefab` `game/` assets (and baked scaled models) into an isolated temp `-game` dir."""
 
     real_dir = Path(real_game_dir).resolve()
     stage_dir = Path(staging_game_dir).resolve()
@@ -420,6 +429,9 @@ def stage_isolated_compile_game_dir(
         resolved_bundles.append(bp)
         for rel_posix, payload in list_mprefab_game_files(bp).items():
             deduped_files[rel_posix] = payload
+    if extra_game_files:
+        for rel_raw, payload in extra_game_files.items():
+            deduped_files[normalize_mprefab_posix_path(rel_raw)] = bytes(payload)
 
     staged_list: list[str] = []
     for rel_posix, payload in sorted(deduped_files.items()):
@@ -458,12 +470,13 @@ def resolve_isolated_mprefab_compile_context(
     base_pak_roots: Sequence[Path],
     *,
     extra_search_dirs: Sequence[Path] = (),
+    extra_game_files: Mapping[str, bytes] | None = None,
 ) -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
     """Return `(compile_game_dir, pak_search_roots, mprefab_bundles)` isolating custom assets from `real_game_dir`."""
 
     bundles = tuple(bundle_paths)
     extras = tuple(p for p in (Path(d) for d in extra_search_dirs) if p.is_dir())
-    if not bundles and not extras:
+    if not bundles and not extras and not extra_game_files:
         return real_game_dir, tuple(base_pak_roots), ()
     uses_wine = any("wine" in arg.lower() for arg in launcher)
     stage = stage_isolated_compile_game_dir(
@@ -472,6 +485,7 @@ def resolve_isolated_mprefab_compile_context(
         bundle_paths=bundles,
         uses_wine=uses_wine,
         extra_search_dirs=extras,
+        extra_game_files=extra_game_files,
     )
     pak_roots: list[Path] = [stage.staging_game_dir]
     for root in (*extras, *base_pak_roots):
@@ -527,41 +541,32 @@ def collect_mprefab_pak_entries(bundle_paths: Sequence[str | Path]) -> tuple[tup
     return tuple(sorted(merged.items()))
 
 
-# ------------------------------------------------------------------ Optional External Prefab Builder CLI Bridge
+# ------------------------------------------------------------------ Optional `mapire-asset-forge` CLI Bridge
 
 
-def find_prefab_builder_cli(builder_root: str | Path | None = None) -> Path | None:
-    """Locate an optional external ``forge`` prefab compiler CLI via env var, explicit path, or PATH."""
+def find_asset_forge_root(repo_root: str | Path | None = None) -> Path | None:
+    """Locate sibling `../mapire-asset-forge` repository if present locally (read-only discovery)."""
 
-    env_cli = os.environ.get("MAPIRE_PREFAB_CLI", "").strip()
-    if env_cli:
-        cand = Path(env_cli).expanduser()
-        if cand.is_file():
+    env_override = os.environ.get("MAPIRE_ASSET_FORGE_DIR", "").strip()
+    candidates: list[Path] = []
+    if env_override:
+        candidates.append(Path(env_override))
+    base = Path(repo_root).resolve() if repo_root is not None else Path(__file__).resolve().parents[1]
+    candidates.append(base.parent / "mapire-asset-forge")
+    for cand in candidates:
+        if cand.is_dir() and (cand / "src" / "mapire_asset_forge" / "cli.py").is_file():
             return cand.resolve()
-    if builder_root is not None:
-        root = Path(builder_root).expanduser()
-        if root.is_file():
-            return root.resolve()
-        for rel in (
-            Path("forge.exe") if sys.platform == "win32" else Path("forge"),
-            Path(".venv/Scripts/forge.exe") if sys.platform == "win32" else Path(".venv/bin/forge"),
-        ):
-            cand = root / rel
-            if cand.is_file():
-                return cand.resolve()
-    found = shutil.which("forge")
-    return Path(found).resolve() if found else None
+    return None
 
 
-def find_prefab_library_dir(repo_root: str | Path | None = None) -> Path | None:
-    """Return optional external ``.mprefab`` library directory from ``MAPIRE_MPREFAB_LIBRARY_DIR``."""
+def find_asset_forge_dist_dir(repo_root: str | Path | None = None) -> Path | None:
+    """Return read-only `../mapire-asset-forge/dist` directory when present locally."""
 
-    del repo_root
-    env_dir = os.environ.get("MAPIRE_MPREFAB_LIBRARY_DIR", "").strip()
-    if not env_dir:
+    root = find_asset_forge_root(repo_root)
+    if root is None:
         return None
-    cand = Path(env_dir).expanduser()
-    return cand.resolve() if cand.is_dir() else None
+    dist = root / "dist"
+    return dist if dist.is_dir() else None
 
 
 def build_forge_cli_command(
@@ -579,17 +584,29 @@ def build_forge_cli_command(
     wine_bin: str | None = None,
     no_preview: bool = False,
 ) -> tuple[tuple[str, ...], dict[str, str]]:
-    """Build a shell-free `(argv, env)` pair invoking an external ``forge build`` CLI headlessly."""
+    """Build a shell-free `(argv, env)` pair invoking `mapire-asset-forge` `build` headlessly."""
 
     clean_id = validate_mprefab_asset_id(asset_id)
-    cli_path = find_prefab_builder_cli(forge_root)
+    root = Path(forge_root).resolve() if forge_root is not None else find_asset_forge_root()
     env = os.environ.copy()
 
-    if cli_path is not None:
-        base_cmd = [str(cli_path)]
+    forge_exe = shutil.which("forge")
+    if root is not None:
+        venv_py = (
+            root / ".venv" / "Scripts" / "python.exe"
+            if sys.platform == "win32"
+            else root / ".venv" / "bin" / "python"
+        )
+        py_bin = str(venv_py) if venv_py.is_file() else sys.executable
+        src_dir = str(root / "src")
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{prev_pp}" if prev_pp else src_dir
+        base_cmd = [py_bin, "-m", "mapire_asset_forge"]
+    elif forge_exe:
+        base_cmd = [forge_exe]
     else:
         raise FileNotFoundError(
-            "External prefab compiler CLI ('forge') not found in PATH or MAPIRE_PREFAB_CLI."
+            "mapire-asset-forge not found beside Mapire (../mapire-asset-forge) and 'forge' is not in PATH."
         )
 
     argv: list[str] = [
@@ -722,8 +739,8 @@ __all__ = [
     "decode_mprefab_vtf",
     "discover_mprefab_bundles",
     "export_vmf_mprefabs_to_vmf",
-    "find_prefab_builder_cli",
-    "find_prefab_library_dir",
+    "find_asset_forge_dist_dir",
+    "find_asset_forge_root",
     "list_mprefab_game_files",
     "load_mprefab_bundle",
     "load_mprefab_parsed_model",

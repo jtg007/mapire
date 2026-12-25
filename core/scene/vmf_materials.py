@@ -501,15 +501,18 @@ def upsert_side_uv_override(
 def pick_face_from_backend(
     backend: "VmfOverlaySceneBackend",
     *,
-    side_id: int,
+    side_id: int | None,
     hit_xyz: tuple[float, float, float],
     surface_kind: str = "world_brush",
 ) -> VmfPickedFaceInfo | None:
     """Resolve base + effective material metadata for a clicked VMF ``side_id``."""
+    valid_sid = SurfaceHit.normalize_side_id(side_id)
+    if valid_sid is None:
+        return None
     base_mesh = backend.base_data.mesh
     if base_mesh.triangle_count == 0 or base_mesh.material_ids is None:
         return None
-    matches = np.nonzero(base_mesh.source_ids == int(side_id))[0]
+    matches = np.nonzero(base_mesh.source_ids == valid_sid)[0]
     if matches.size == 0:
         return None
     tri0 = int(matches[0])
@@ -521,11 +524,11 @@ def pick_face_from_backend(
     )
     overrides = backend.overlay.face_material_overrides
     global_map, side_map = build_face_material_override_maps(overrides)
-    has_side = int(side_id) in side_map
+    has_side = valid_sid in side_map
     has_global = base_mat in global_map
-    effective = side_map[int(side_id)] if has_side else global_map.get(base_mat, base_mat)
+    effective = side_map[valid_sid] if has_side else global_map.get(base_mat, base_mat)
     return VmfPickedFaceInfo(
-        side_id=int(side_id),
+        side_id=valid_sid,
         base_material=base_mat,
         effective_material=effective,
         surface_kind=str(surface_kind),
@@ -540,11 +543,12 @@ def pick_face_from_surface_hit(
     hit: SurfaceHit | None,
 ) -> VmfPickedFaceInfo | None:
     """Resolve clicked face info directly from a 3D BVH :class:`SurfaceHit`."""
-    if hit is None or hit.source_id is None:
+    sid = SurfaceHit.resolve_valid_side_id(hit)
+    if hit is None or sid is None:
         return None
     return pick_face_from_backend(
         backend,
-        side_id=int(hit.source_id),
+        side_id=sid,
         hit_xyz=(float(hit.x), float(hit.y), float(hit.z)),
         surface_kind=str(hit.surface_kind),
     )

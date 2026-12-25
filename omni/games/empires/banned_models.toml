@@ -1,0 +1,26 @@
+# Audited Empires banned models and mandatory foliage VRAD rules.
+# Enforced by Hard Source Engine Rules (AGENTS.md).
+
+# Model path fragments banned unconditionally as prop_static.
+banned_static_substrings = [
+    "lighttree04a",
+    "lighttree04b",
+    "lighttree04c",
+    "palms/palm01.mdl",
+    "palms/palm02.mdl",
+    "palms/palm03.mdl",
+    "palms/palm04.mdl",
+    "imp_crateammo",
+    "lake/spruce_",
+    "shrubs/bigbush1a",
+]
+
+[foliage_vrad_flags]
+disableselfshadowing = "1"
+ignorenormals = "1"
+
+# Models whose skin 0 uses broken $ssbump lighting on Empires static props.
+[[banned_model_skins]]
+substring = "rockcliff_cluster"
+skin = 0
+reason = "$ssbump skin 0 renders broken under VRAD -StaticPropPolys"

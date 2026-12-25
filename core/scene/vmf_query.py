@@ -241,6 +241,7 @@ def compute_vmf_overlay_diff(backend: VmfOverlaySceneBackend) -> tuple[VmfOverla
             continue
 
         move_op = next((o for o in reversed(ops) if o.op == "move"), None)
+        scale_op = next((o for o in reversed(ops) if o.op == "scale" and o.scale is not None), None)
         kv_keys: list[str] = []
         for o in ops:
             if o.op == "set_kv":
@@ -270,6 +271,8 @@ def compute_vmf_overlay_diff(backend: VmfOverlaySceneBackend) -> tuple[VmfOverla
                 )
             if not parts:
                 parts.append("Moved")
+        if scale_op is not None and scale_op.scale is not None:
+            parts.append(f"scale {float(scale_op.scale):.2f}×")
         if kv_keys:
             sample = ", ".join(kv_keys[:4])
             more = f" +{len(kv_keys) - 4}" if len(kv_keys) > 4 else ""
@@ -277,7 +280,7 @@ def compute_vmf_overlay_diff(backend: VmfOverlaySceneBackend) -> tuple[VmfOverla
         if io_ops:
             parts.append(f"I/O: {len(io_ops)} edit{'s' if len(io_ops) != 1 else ''}")
 
-        if move_op is not None and (kv_keys or io_ops):
+        if move_op is not None and (kv_keys or io_ops or scale_op is not None):
             dkind: VmfOverlayDiffKind = "moved_and_kv"
         elif move_op is not None:
             dkind = "moved"

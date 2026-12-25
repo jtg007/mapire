@@ -1,0 +1,5 @@
+[
+  {"cmd": "room", "name": "room1", "origin": [0, 0, 0], "size": [512, 384, 192], "wall_thickness": 16},
+  {"cmd": "object", "name": "lamp1", "classname": "light", "origin": "room1.center", "properties": {"_light": "255 255 240 200"}},
+  {"cmd": "object", "name": "start1", "classname": "info_player_start", "origin": [64, 0, 32]}
+]

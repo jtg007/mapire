@@ -10,8 +10,11 @@ from typing import Any
 
 import numpy as np
 
+from .brush_entities import BrushEntityRecord
+from .convex_brush import ConvexBrush
 from .errors import SerializationError, StateValidationError
 from .mprefab import MprefabDefinition, MprefabInstance
+from .mprefab_scaling import is_identity_scale
 from .layout import (
     ALLOWED_SPAWN_PROP_KINDS,
     AllowedSpawnModels,
@@ -130,6 +133,8 @@ def _manual_prop_to_dict(prop: ManualProp) -> dict[str, Any]:
         data["model_path"] = prop.model_path
     if prop.model_id is not None:
         data["model_id"] = prop.model_id
+    if not is_identity_scale(prop.scale):
+        data["scale"] = round(float(prop.scale), 4)
     return data
 
 
@@ -314,6 +319,21 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             if state.mprefab_instances
             else {}
         ),
+        **(
+            {"convex_brushes": [item.to_dict() for item in state.convex_brushes]}
+            if state.convex_brushes
+            else {}
+        ),
+        **(
+            {"brush_entities": [item.to_dict() for item in state.brush_entities]}
+            if state.brush_entities
+            else {}
+        ),
+        **(
+            {"added_entities": [item.to_dict() for item in state.added_entities]}
+            if state.added_entities
+            else {}
+        ),
         "junctions": [
             {
                 "id": junction.junction_id,
@@ -442,6 +462,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             "ground_patch_strength": state.terrain_settings.ground_patch_strength,
             "wall_terrace_hu": state.terrain_settings.wall_terrace_hu,
             "wall_erosion_hu": state.terrain_settings.wall_erosion_hu,
+            **(
+                {"geology_profile": state.terrain_settings.geology_profile}
+                if state.terrain_settings.geology_profile not in ("", "default")
+                else {}
+            ),
             "walkability_mode": state.terrain_settings.walkability_mode.value,
             "walkability_overrides": [
                 {"x": x, "y": y, "walkable": walkable}
@@ -477,6 +502,15 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                 }
                 for stroke in state.terrain_settings.sculpt_strokes
             ],
+            **(
+                {
+                    "brush_foundations": [
+                        spec.to_dict() for spec in state.terrain_settings.brush_foundations  # type: ignore[attr-defined]
+                    ]
+                }
+                if state.terrain_settings.brush_foundations
+                else {}
+            ),
         },
         "terrain_analysis_settings": {
             "max_slope_degrees": state.terrain_analysis_settings.max_slope_degrees,
@@ -569,6 +603,7 @@ def _parse_manual_prop(value: Any, path: str) -> ManualProp:
         z_offset_hu=raw.get("z_offset_hu", 0.0),
         model_path=model_path,
         model_id=model_id,
+        scale=raw.get("scale", 1.0),
     )
 
 
@@ -793,7 +828,18 @@ def _parse_terrain_settings(value: Any, path: str) -> TerrainSettings:
             _parse_sculpt_stroke(item, f"{path}.sculpt_strokes[{index}]")
             for index, item in enumerate(_list(raw.get("sculpt_strokes", []), f"{path}.sculpt_strokes"))
         ),
+        brush_foundations=_parse_brush_foundations(raw.get("brush_foundations"), f"{path}.brush_foundations"),
+        geology_profile=str(raw.get("geology_profile", "default") or "default"),
     )
+
+
+def _parse_brush_foundations(value: Any, path: str) -> tuple[object, ...]:
+    if value is None:
+        return ()
+    from .brush_auto_foundation import BrushFoundationSpec
+
+    items = _list(value, path)
+    return tuple(BrushFoundationSpec.from_dict(_mapping(item, f"{path}[{idx}]")) for idx, item in enumerate(items))
 
 
 def _parse_sculpt_stroke(value: Any, path: str) -> SculptStroke:
@@ -902,6 +948,18 @@ def _parse_terrain(value: Any, path: str) -> TerrainResult | None:
 
 def _reject_json_constant(value: str) -> None:
     raise ValueError(f"non-standard JSON constant {value!r}")
+
+
+def _deserialize_added_entities(raw_items: object) -> tuple[object, ...]:
+    items = _list(raw_items, "added_entities")
+    if not items:
+        return ()
+    from .scene.overlay_types import AddedEntity
+
+    return tuple(
+        AddedEntity.from_dict(_mapping(value, f"added_entities[{index}]"))
+        for index, value in enumerate(items)
+    )
 
 
 def project_from_dict(payload: object) -> ProjectState:
@@ -1014,6 +1072,15 @@ def project_from_dict(payload: object) -> ProjectState:
             _parse_mprefab_instance(value, f"mprefab_instances[{index}]")
             for index, value in enumerate(_list(raw.get("mprefab_instances", []), "mprefab_instances"))
         ),
+        convex_brushes=tuple(
+            ConvexBrush.from_dict(_mapping(value, f"convex_brushes[{index}]"))
+            for index, value in enumerate(_list(raw.get("convex_brushes", []), "convex_brushes"))
+        ),
+        brush_entities=tuple(
+            BrushEntityRecord.from_dict(_mapping(value, f"brush_entities[{index}]"))
+            for index, value in enumerate(_list(raw.get("brush_entities", []), "brush_entities"))
+        ),
+        added_entities=_deserialize_added_entities(raw.get("added_entities", [])),
         routes=routes,
         terrain_settings=_parse_terrain_settings(
             _required(raw, "terrain_settings", "project"), "terrain_settings"

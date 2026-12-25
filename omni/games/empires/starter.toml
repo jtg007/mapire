@@ -1,0 +1,40 @@
+# Empires starter map defaults for Omni (Paket 2.4).
+# Enforces Hard Source Engine Rules: farz >= 49152, fogenable = 1, spawnflags = 1.
+
+[arena]
+half_extent_hu = 4096.0
+floor_thickness_hu = 64.0
+sky_height_hu = 2048.0
+sky_wall_thickness_hu = 64.0
+floor_material = "DEV/DEV_MEASUREGENERIC01B"
+sky_material = "TOOLS/TOOLSSKYBOX"
+
+[atmosphere]
+skyname = "sky_day01_01"
+sun_angles = "0 315 0"
+sun_pitch = "-45"
+sun_light = "255 245 225 450"
+sun_ambient = "140 165 200 180"
+fog_enable = "1"
+fog_spawnflags = "1"
+fog_farz = 65536
+fog_start = 4096
+fog_end = 24576
+fog_max_density = "0.6"
+fog_color = "180 198 220"
+
+# Like REQUIRED_ENTITY_COUNTS in source/deployment/runtime_smoke_models.py, but without spawn points:
+# players spawn at the finished barracks, as on the official maps.
+[required_entity_counts]
+worldspawn = 1
+emp_info_params = 1
+emp_info_map_overview = 1
+light_environment = 1
+emp_imp_commander = 1
+emp_nf_commander = 1
+emp_building_imp_barracks = 1
+emp_building_nf_barracks = 1
+emp_building_imp_refinery = 1
+emp_building_nf_refinery = 1
+emp_resource_point = 2
+emp_resource_point_prop = 2

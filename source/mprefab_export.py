@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from srctools import Side, Solid as SrctoolsSolid, UVAxis, VMF, Vec
 
@@ -26,9 +26,13 @@ from core.mprefab import (
     MprefabDefinition,
     MprefabInstance,
     VmfMprefabInstance,
+    is_identity_scale,
+    quantize_mprefab_scale,
     resolve_mprefab_world_vis_blockers,
+    scale_bounds_hu,
     transform_mprefab_zone_to_world,
 )
+from core.scene.vmf_audit import is_foliage_model_path
 from core.scene.vmf_math import fmt_num as _fmt_num, fmt_vec3 as _fmt_vec3
 from core.terrain.heightfield import HeightField
 
@@ -66,15 +70,28 @@ def _mprefab_open_air_lighting_offset(
     bounds_max_hu: tuple[float, float, float],
     *,
     has_vis_blockers: bool = False,
+    scale: float = 1.0,
 ) -> tuple[float, float, float] | None:
     """Return a clean local open-air ``info_lighting`` offset for large/embedded ``.mprefab`` props."""
 
-    del asset_id
-    sx = float(bounds_max_hu[0]) - float(bounds_min_hu[0])
-    sy = float(bounds_max_hu[1]) - float(bounds_min_hu[1])
-    sz = float(bounds_max_hu[2]) - float(bounds_min_hu[2])
-    if max(sx, sy, sz) >= 220.0 or has_vis_blockers or float(bounds_min_hu[2]) < -16.0:
-        return (max(float(bounds_max_hu[0]) + 48.0, 64.0), 0.0, max(96.0, 0.45 * sz))
+    s = float(scale)
+    aid = asset_id.strip().lower()
+    if "bunker_hangar" in aid:
+        return (240.0 * s, 0.0, 160.0 * s)
+    if "avalanche_gallery" in aid:
+        return (0.0, 144.0 * s, 160.0 * s)
+    if "viaduct_bridge" in aid:
+        return (0.0, 0.0, 120.0 * s)
+    if "road_parapet" in aid:
+        return (0.0, -96.0 * s, 96.0 * s)
+    if "cliff_overhang" in aid:
+        return (0.0, -196.0 * s, 180.0 * s)
+    bmin, bmax = scale_bounds_hu(bounds_min_hu, bounds_max_hu, s)
+    sx = float(bmax[0]) - float(bmin[0])
+    sy = float(bmax[1]) - float(bmin[1])
+    sz = float(bmax[2]) - float(bmin[2])
+    if max(sx, sy, sz) >= 220.0 or has_vis_blockers or float(bmin[2]) < -16.0:
+        return (max(float(bmax[0]) + 48.0, 64.0), 0.0, max(96.0, 0.45 * sz))
     return None
 
 
@@ -89,11 +106,12 @@ def build_mprefab_info_lighting_entity(
     bounds_max_hu: tuple[float, float, float],
     has_vis_blockers: bool = False,
     visgroup_id: int | None = None,
+    scale: float = 1.0,
 ) -> tuple[str, VMFEntity] | None:
     """Build a compile-only open-air ``info_lighting`` anchor (0 edicts) for an embedded ``.mprefab``."""
 
     local_off = _mprefab_open_air_lighting_offset(
-        asset_id, bounds_min_hu, bounds_max_hu, has_vis_blockers=has_vis_blockers
+        asset_id, bounds_min_hu, bounds_max_hu, has_vis_blockers=has_vis_blockers, scale=scale
     )
     if local_off is None:
         return None
@@ -206,7 +224,7 @@ def sanitize_entities_against_nodraw_vis_solids(
                 if nz < gz + 16.0:
                     nz = gz + 24.0
                     moved = True
-                    # Re-verify lifted lighting origin stays clear of nodraw VIS boxes.
+                    # Re-verify lifted lighting origin stays clear of nodraw boxes (e.g. gallery vis_mountainwall).
                     for b in aabbs:
                         if b[0] - eps <= nx <= b[3] + eps and b[1] - eps <= ny <= b[4] + eps and b[2] - eps <= nz <= b[5] + eps:
                             nz = b[5] + pad
@@ -244,9 +262,11 @@ def resolve_mprefab_fade_distances(
     kind: str = "prefab",
     fog_end_hu: float | None = None,
     fog_max_density: float = 0.82,
+    scale: float = 1.0,
 ) -> tuple[float, float]:
     """Return 4-tier Empires-safe ``(fademindist, fademaxdist)`` for an ``.mprefab`` ``prop_static``."""
 
+    s = float(scale)
     if definition is not None:
         sx, sy, sz = definition.size_hu
         eff_kind = definition.kind
@@ -257,7 +277,7 @@ def resolve_mprefab_fade_distances(
         sx, sy, sz = (bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2])
         eff_kind = kind
         model_path = ""
-    max_dim = max(float(sx), float(sy), float(sz))
+    max_dim = max(float(sx), float(sy), float(sz)) * s
     if eff_kind == "prefab" or max_dim >= 220.0:
         return resolve_prop_fade_distances(
             "cliff_rock",
@@ -307,7 +327,7 @@ def plan_mprefab_vis_blockers(
         gz = _clamp_sample_z(field, inst.x, inst.y) + float(inst.z_offset_hu) + float(z_offset_hu)
         origin = (float(inst.x), float(inst.y), gz)
         for _name, box in resolve_mprefab_world_vis_blockers(
-            defn.vis_blockers, origin, inst.yaw_degrees, grid_hu=grid_hu
+            defn.vis_blockers, origin, inst.yaw_degrees, grid_hu=grid_hu, scale=inst.scale
         ):
             specs.append(
                 VisBoxSpec(
@@ -338,6 +358,7 @@ def materialize_mprefabs_vmf(
     fog_max_density: float = 0.82,
     max_prop_budget: int | None = None,
     grid_hu: float = 16.0,
+    scaled_model_paths: Mapping[tuple[str, float], str] | None = None,
 ) -> MaterializedMprefabsVMF:
     """Emit procedural ``prop_static``, ``mapire_mprefab_vis`` nodraw solids & Empires zones."""
 
@@ -360,12 +381,17 @@ def materialize_mprefabs_vmf(
             continue
         gz = _clamp_sample_z(field, inst.x, inst.y) + float(inst.z_offset_hu) + float(z_offset_hu)
         origin = (float(inst.x), float(inst.y), gz)
+        q_scale = quantize_mprefab_scale(inst.scale)
+        resolved_model = defn.model_path
+        if not is_identity_scale(q_scale) and scaled_model_paths is not None:
+            resolved_model = scaled_model_paths.get((defn.asset_id, q_scale), resolved_model)
         fade_min, fade_max = resolve_mprefab_fade_distances(
-            defn, fog_end_hu=fog_end_hu, fog_max_density=fog_max_density
+            defn, fog_end_hu=fog_end_hu, fog_max_density=fog_max_density, scale=q_scale
         )
         prop_id = ids.allocate()
+        is_fol = is_foliage_model_path(resolved_model)
         prop_kv: list[tuple[str, str]] = [
-            ("model", defn.model_path),
+            ("model", resolved_model),
             ("origin", f"{format_float(origin[0])} {format_float(origin[1])} {format_float(origin[2])}"),
             ("angles", f"0 {format_float(inst.yaw_degrees % 360.0)} 0"),
             ("skin", str(int(inst.skin))),
@@ -374,7 +400,10 @@ def materialize_mprefabs_vmf(
             ("fademaxdist", format_float(fade_max)),
             ("disableshadows", "0"),
             ("disablevertexlighting", "0"),
+            ("disableselfshadowing", "1" if is_fol else "0"),
         ]
+        if is_fol:
+            prop_kv.append(("ignorenormals", "1"))
         light_pair = build_mprefab_info_lighting_entity(
             ids=ids,
             prop_entity_id=prop_id,
@@ -385,6 +414,7 @@ def materialize_mprefabs_vmf(
             bounds_max_hu=defn.bounds_max_hu,
             has_vis_blockers=bool(defn.vis_blockers),
             visgroup_id=prop_visgroup_id,
+            scale=q_scale,
         )
         if light_pair is not None:
             light_name, light_ent = light_pair
@@ -401,7 +431,7 @@ def materialize_mprefabs_vmf(
 
         if inst.emit_vis_blockers and defn.vis_blockers:
             for _vb_name, box in resolve_mprefab_world_vis_blockers(
-                defn.vis_blockers, origin, inst.yaw_degrees, grid_hu=grid_hu
+                defn.vis_blockers, origin, inst.yaw_degrees, grid_hu=grid_hu, scale=q_scale
             ):
                 first_id = ids.allocate()
                 for _ in range(6):
@@ -432,7 +462,9 @@ def materialize_mprefabs_vmf(
 
         if inst.emit_zones and defn.zones:
             for z in defn.zones:
-                wz = transform_mprefab_zone_to_world(z, origin, inst.yaw_degrees, coord_limit_hu=limit)
+                wz = transform_mprefab_zone_to_world(
+                    z, origin, inst.yaw_degrees, coord_limit_hu=limit, scale=q_scale
+                )
                 if wz is None:
                     continue
                 spec = map_zone_spec(wz.zone_kind)
@@ -532,6 +564,7 @@ def export_vmf_mprefabs_to_vmf(
     instances: Sequence[VmfMprefabInstance],
     *,
     grid_hu: float = 16.0,
+    scaled_model_paths: Mapping[tuple[str, float], str] | None = None,
 ) -> VmfMprefabExportSummary:
     """Deterministically append VMF-overlay ``.mprefab`` props, VIS blockers & zones to *vmf*.
 
@@ -555,30 +588,39 @@ def export_vmf_mprefabs_to_vmf(
     limit = SOURCE_SAFE_COORD_LIMIT_HU
 
     for inst in ordered:
+        q_scale = quantize_mprefab_scale(inst.scale)
+        resolved_model = inst.model_path
+        if not is_identity_scale(q_scale) and scaled_model_paths is not None:
+            resolved_model = scaled_model_paths.get((inst.asset_id, q_scale), resolved_model)
         fade_min, fade_max = resolve_mprefab_fade_distances(
             None,
             bounds_min_hu=inst.bounds_min_hu,
             bounds_max_hu=inst.bounds_max_hu,
             kind="prefab" if (inst.vis_blockers or inst.zones) else "prop",
+            scale=q_scale,
         )
         ent = vmf.create_ent(
             classname="prop_static",
             origin=_fmt_vec3(inst.origin),
             angles=_fmt_vec3(inst.angles),
         )
-        ent["model"] = inst.model_path
+        ent["model"] = resolved_model
         ent["skin"] = str(int(inst.skin))
         ent["solid"] = "6" if inst.solid else "0"
         ent["fademindist"] = _fmt_num(fade_min)
         ent["fademaxdist"] = _fmt_num(fade_max)
+        is_fol = is_foliage_model_path(resolved_model)
         ent["disableshadows"] = "0"
         ent["disablevertexlighting"] = "0"
+        ent["disableselfshadowing"] = "1" if is_fol else "0"
+        if is_fol:
+            ent["ignorenormals"] = "1"
         ent.visgroup_ids.add(vg_props.id)
 
         yaw = float(inst.angles[1])
         if inst.emit_vis_blockers and inst.vis_blockers:
             for _vb_name, box in resolve_mprefab_world_vis_blockers(
-                inst.vis_blockers, inst.origin, yaw, grid_hu=grid_hu
+                inst.vis_blockers, inst.origin, yaw, grid_hu=grid_hu, scale=q_scale
             ):
                 if vg_vis is None:
                     vg_vis = find_or_create_visgroup(vmf, VISGROUP_MAPIRE_MPREFAB_VIS, (215, 165, 68))
@@ -592,7 +634,9 @@ def export_vmf_mprefabs_to_vmf(
 
         if inst.emit_zones and inst.zones:
             for z in inst.zones:
-                wz = transform_mprefab_zone_to_world(z, inst.origin, yaw, coord_limit_hu=limit)
+                wz = transform_mprefab_zone_to_world(
+                    z, inst.origin, yaw, coord_limit_hu=limit, scale=q_scale
+                )
                 if wz is None:
                     continue
                 if vg_zones is None:

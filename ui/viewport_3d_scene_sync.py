@@ -105,6 +105,7 @@ def sync_canvas_scene_backend_3d(
     preview_package: Any = None,
     build_preview_package_fn: Callable[[SceneBackend, Any], Any] | None = None,
     build_prop_overlay_fn: Callable[[SceneBackend, Any, Any], tuple[Any, Any, Any]] | None = None,
+    force_disp_refresh: bool = False,
 ) -> None:
     """Upload a ``SceneBackend`` 3D scene once to GPU; overlay edits update ONLY changed domains."""
     canvas._scene_backend = backend
@@ -164,7 +165,7 @@ def sync_canvas_scene_backend_3d(
     mesh_key = id(backend)
     disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
     base_rebuilt = canvas._scene_mesh_key != mesh_key
-    disp_changed = (not base_rebuilt) and (canvas._scene_disp_revision != disp_rev)
+    disp_changed = (not base_rebuilt) and (bool(force_disp_refresh) or (canvas._scene_disp_revision != disp_rev))
 
     if base_rebuilt:
         # Clear procedural-mode GPU buffers ONCE when entering / switching VMF scenes.
@@ -389,6 +390,9 @@ def apply_vmf_selected_refs_3d(canvas: Any, refs: tuple[VmfSelectionRef, ...]) -
     new_mp = next((r.item_id for r in norm if r.kind == "mprefab"), None)
     if new_mp != old_mp and getattr(canvas, "_scene_backend", None) is not None:
         canvas.refresh_mprefab_render()
+    brush_renderer = getattr(canvas, "_brush_renderer", None)
+    if brush_renderer is not None:
+        brush_renderer.invalidate()
 
 
 __all__ = [

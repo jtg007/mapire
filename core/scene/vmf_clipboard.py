@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from ..brush_entities import BrushEntityRecord, clone_brush_entities_for_copied_brushes
+from ..convex_brush import ConvexBrush
 from ..mprefab import (
     MprefabDefinition,
     VmfMprefabInstance,
@@ -50,6 +52,7 @@ class VmfClipboardEntityItem:
     angles: tuple[float, float, float]
     keyvalues: tuple[tuple[str, str], ...]
     offset_xyz: tuple[float, float, float]
+    scale: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,12 @@ class VmfClipboardProceduralZoneItem:
 
 
 @dataclass(frozen=True)
+class VmfClipboardConvexBrushItem:
+    brush: ConvexBrush
+    offset_xyz: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
 class VmfClipboardSnapshot:
     """Immutable centroid-relative clipboard payload for VMF Ctrl+C / Ctrl+V."""
 
@@ -99,6 +108,8 @@ class VmfClipboardSnapshot:
     volumes: tuple[VmfClipboardVolumeItem, ...] = ()
     routes: tuple[VmfClipboardRouteItem, ...] = ()
     procedural_zones: tuple[VmfClipboardProceduralZoneItem, ...] = ()
+    convex_brushes: tuple[VmfClipboardConvexBrushItem, ...] = ()
+    brush_entities: tuple[BrushEntityRecord, ...] = ()
 
     @property
     def total_count(self) -> int:
@@ -110,6 +121,7 @@ class VmfClipboardSnapshot:
             + len(self.volumes)
             + len(self.routes)
             + len(self.procedural_zones)
+            + len(self.convex_brushes)
         )
 
     @property
@@ -130,6 +142,7 @@ def copy_vmf_selection_to_clipboard(
     raw_vols: list[VmfBlockVolume] = []
     raw_routes: list[VmfOverlayRoute] = []
     raw_pzones: list[ProceduralZone] = []
+    raw_brushes: list[ConvexBrush] = []
     anchors: list[tuple[float, float, float]] = []
 
     for ref in refs:
@@ -180,12 +193,20 @@ def copy_vmf_selection_to_clipboard(
                         0.0,
                     )
                 )
+        elif ref.kind == "convex_brush":
+            br = next((b for b in ov.convex_brushes if b.brush_id == ref.item_id), None)
+            if br is not None:
+                raw_brushes.append(br)
+                anchors.append(br.origin)
 
     if not anchors:
         return None
     cx = sum(a[0] for a in anchors) / len(anchors)
     cy = sum(a[1] for a in anchors) / len(anchors)
     cz = sum(a[2] for a in anchors) / len(anchors)
+
+    ref_be_ids = {br.brush_entity_id for br in raw_brushes if br.brush_entity_id}
+    snap_brush_entities = tuple(e for e in ov.brush_entities if e.brush_entity_id in ref_be_ids)
 
     return VmfClipboardSnapshot(
         entities=tuple(
@@ -201,6 +222,7 @@ def copy_vmf_selection_to_clipboard(
                     and not str(k).lower().startswith("_mapire_")
                 ),
                 offset_xyz=(orig[0] - cx, orig[1] - cy, orig[2] - cz),
+                scale=float(getattr(o, "scale", 1.0)),
             )
             for o, orig in raw_ents
         ),
@@ -247,6 +269,14 @@ def copy_vmf_selection_to_clipboard(
             )
             for pz in raw_pzones
         ),
+        convex_brushes=tuple(
+            VmfClipboardConvexBrushItem(
+                br,
+                (br.origin[0] - cx, br.origin[1] - cy, br.origin[2] - cz),
+            )
+            for br in raw_brushes
+        ),
+        brush_entities=snap_brush_entities,
     )
 
 
@@ -275,6 +305,7 @@ def paste_vmf_clipboard_at(
     placed_vols: list[VmfBlockVolume] = []
     placed_routes: list[VmfOverlayRoute] = []
     placed_pzones: list[ProceduralZone] = []
+    placed_brushes: list[ConvexBrush] = []
 
     for item in clipboard.entities:
         nx, ny, nz = tx + item.offset_xyz[0], ty + item.offset_xyz[1], tz + item.offset_xyz[2]
@@ -291,6 +322,7 @@ def paste_vmf_clipboard_at(
             model=item.model,
             keyvalues=item.keyvalues,
             kind=item.kind,
+            scale=float(getattr(item, "scale", 1.0)),
         )
         doc = doc.with_added_entity(ent)
         placed_ents.append((ent, (nx, ny, nz)))
@@ -374,6 +406,46 @@ def paste_vmf_clipboard_at(
         placed_pzones.append(new_pz)
         created.append(VmfSelectionRef("procedural_zone", zid))
 
+    src_brushes_for_be: list[ConvexBrush] = []
+    raw_pasted_brushes: list[ConvexBrush] = []
+    brush_deltas: list[tuple[float, float, float]] = []
+    used_brush_ids = {b.brush_id for b in doc.convex_brushes}
+    for bitem in clipboard.convex_brushes:
+        br = bitem.brush
+        bcx, bcy, bcz = br.origin
+        nx = tx + bitem.offset_xyz[0]
+        ny = ty + bitem.offset_xyz[1]
+        nz = tz + bitem.offset_xyz[2]
+        dx, dy = nx - bcx, ny - bcy
+        if ground_snap:
+            hit = backend.surface.sample_ground(nx, ny, ref_z=nz)
+            dz = (float(hit.z) - float(br.bounds_min[2])) if hit is not None else (nz - bcz)
+        else:
+            dz = nz - bcz
+        idx_b = 1
+        while f"brush_{idx_b}" in used_brush_ids:
+            idx_b += 1
+        bid = f"brush_{idx_b}"
+        used_brush_ids.add(bid)
+        new_br = br.translated(dx, dy, dz, texture_lock=True, new_brush_id=bid)
+        src_brushes_for_be.append(br)
+        raw_pasted_brushes.append(new_br)
+        brush_deltas.append((dx, dy, dz))
+    if raw_pasted_brushes:
+        rebound_brushes, cloned_bents = clone_brush_entities_for_copied_brushes(
+            src_brushes_for_be,
+            raw_pasted_brushes,
+            clipboard.brush_entities,
+            doc.brush_entities,
+            per_brush_deltas=brush_deltas,
+        )
+        for rec in cloned_bents:
+            doc = doc.with_brush_entity(rec)
+        for new_br in rebound_brushes:
+            doc = doc.with_convex_brush(new_br)
+            placed_brushes.append(new_br)
+            created.append(VmfSelectionRef("convex_brush", new_br.brush_id))
+
     if mirror_axis is not None and mirror_axis.enabled and created:
         doc, _mirrored = append_mirrored_vmf_paste_items(
             backend,
@@ -386,6 +458,7 @@ def paste_vmf_clipboard_at(
             placed_volumes=placed_vols,
             placed_routes=placed_routes,
             placed_pzones=placed_pzones,
+            placed_brushes=placed_brushes,
             ground_snap=ground_snap,
             definitions_by_id=definitions_by_id,
         )
@@ -396,6 +469,7 @@ def paste_vmf_clipboard_at(
 
 
 __all__ = [
+    "VmfClipboardConvexBrushItem",
     "VmfClipboardEntityItem",
     "VmfClipboardInstanceItem",
     "VmfClipboardMprefabItem",

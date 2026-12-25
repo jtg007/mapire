@@ -19,6 +19,7 @@ from .gl_program_cache import GLProgramCache, aabb_intersects_frustum, bind_vmf_
 from .gl_scene_3d import (
     GL_BLEND,
     GL_FLOAT,
+    GL_ONE,
     GL_ONE_MINUS_SRC_ALPHA,
     GL_SRC_ALPHA,
     GL_TRIANGLES,
@@ -503,6 +504,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                     tint_rgb=batch.tint_rgb,
                     bounds_min=bmin,
                     bounds_max=bmax,
+                    material_name=str(getattr(batch, "material_name", "") or getattr(batch, "material", "")),
                 )
             )
 
@@ -564,6 +566,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                         if src_sids is not None and src_sids.size > 0
                         else frozenset()
                     ),
+                    material_name=str(getattr(batch, "material_name", "") or getattr(batch, "material", "")),
                     bounds_min=bmin,
                     bounds_max=bmax,
                 )
@@ -571,27 +574,27 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
         be_vis = canvas._scene_backend
         if be_vis is not None and canvas._vmf_gl_batches:
             vg_rev_now = int(getattr(be_vis, "visgroup_revision", 0))
-            if getattr(be_vis, "quick_hide_active", False) or getattr(be_vis, "visgroup_filter_active", False):
+            if getattr(be_vis, "quick_hide_active", False) or getattr(be_vis, "visgroup_filter_active", False) or getattr(be_vis, "has_active_solid_vis_filter", False):
                 _apply_batch_visibility_filter_gl(canvas._vmf_gl_batches, be_vis)
             canvas._vmf_uploaded_vg_rev = vg_rev_now
 
     if canvas._pending_vmf_disp_refresh:
-        canvas._pending_vmf_disp_refresh = False
-        canvas._shadow_map.mark_dirty()
         be = canvas._scene_backend
         disp_eng = getattr(be, "displacement_engine", None) if be is not None else None
         if disp_eng is not None and canvas._vmf_gl_batches:
+            canvas._pending_vmf_disp_refresh = False
+            canvas._shadow_map.mark_dirty()
             verts_arr, norms_arr, alphas_arr = disp_eng.current_channels_readonly()
             dirty_sides = (
                 disp_eng.consume_dirty_side_ids() if hasattr(disp_eng, "consume_dirty_side_ids") else None
             )
-            vis_active = bool(getattr(be, "quick_hide_active", False) or getattr(be, "visgroup_filter_active", False))
+            vis_active = bool(getattr(be, "quick_hide_active", False) or getattr(be, "visgroup_filter_active", False) or getattr(be, "has_active_solid_vis_filter", False))
             for batch in canvas._vmf_gl_batches:
                 fi = batch.source_vertex_indices
                 buf = batch.vertices_buf
                 if fi is None or buf is None or buf.shape[0] != fi.size:
                     continue
-                if dirty_sides is not None and batch.side_id_set and batch.side_id_set.isdisjoint(dirty_sides):
+                if dirty_sides is not None and len(dirty_sides) > 0 and batch.side_id_set and batch.side_id_set.isdisjoint(dirty_sides):
                     continue
                 buf[:, 0:3] = verts_arr[fi]
                 buf[:, 3:6] = norms_arr[fi]
@@ -603,6 +606,8 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                     batch.vbo.release()
             if vis_active:
                 _apply_batch_visibility_filter_gl(canvas._vmf_gl_batches, be, dirty_side_ids=dirty_sides)
+        elif (not getattr(canvas, "_vmf_has_textured_base", False)) or be is None or disp_eng is None:
+            canvas._pending_vmf_disp_refresh = False
 
     be_cur = canvas._scene_backend
     if be_cur is not None and canvas._vmf_gl_batches:
@@ -702,6 +707,7 @@ def draw_vmf_material_batches_3d(
         vprog,
         z_scale=float(canvas.z_scale),
         focus_xyz=(float(eye_vec.x()), float(eye_vec.y()), float(eye_vec.z())),
+        frustum_planes=frustum_planes,
     )
     locs.set_int(gl, "uShadowsEnabled", 1 if shadows_on else 0)
     locs.set_mat4("uLightMVP", q_light_mvp)
@@ -720,13 +726,33 @@ def draw_vmf_material_batches_3d(
     loc_s1 = locs.uniform("uScale1")
     loc_seam = locs.uniform("uSeamlessScale")
     loc_tint = locs.uniform("uTintRgb")
+    loc_tr = locs.uniform("uTranslucent")
+    loc_ad = locs.uniform("uAdditive")
+    loc_un = locs.uniform("uUnlit")
+    loc_as = locs.uniform("uAlphaScale")
     z_scale = float(canvas.z_scale)
+    if loc_tr >= 0: gl.glUniform1i(loc_tr, 0)
+    if loc_ad >= 0: gl.glUniform1i(loc_ad, 0)
+    if loc_un >= 0: gl.glUniform1i(loc_un, 0)
+    if loc_as >= 0: gl.glUniform1f(loc_as, 1.0)
 
+    def _is_trans_batch(b: Any) -> tuple[bool, bool, bool, float]:
+        low = str(getattr(b, "material_name", "") or "").lower()
+        is_add = bool(getattr(b, "additive", False)) or "canyon_mist_card" in low
+        is_tr = bool(getattr(b, "translucent", False)) or is_add or "cloud_abyss_sea" in low
+        is_un = bool(getattr(b, "unlit", False)) or is_add or "cloud_abyss_sea" in low
+        return is_tr, is_add, is_un, float(getattr(b, "alpha_scale", 1.0))
+
+    opaque_b, trans_b = [], []
     for batch in active_mat_batches:
         if batch.vertex_count <= 0:
             continue
         if frustum_planes and not aabb_intersects_frustum(frustum_planes, batch.bounds_min, batch.bounds_max, z_scale=z_scale):
             continue
+        flags = _is_trans_batch(batch)
+        (trans_b if flags[0] else opaque_b).append((batch, flags))
+
+    def _draw_one(batch: Any) -> None:
         if batch.tex0 is not None:
             batch.tex0.bind(0)
             gl.glUniform1i(loc_t0, 0)
@@ -745,35 +771,44 @@ def draw_vmf_material_batches_3d(
         gl.glUniform1f(loc_s1, float(batch.scale1))
         gl.glUniform1f(loc_seam, float(batch.seamless_scale))
         gl.glUniform3f(loc_tint, float(batch.tint_rgb[0]), float(batch.tint_rgb[1]), float(batch.tint_rgb[2]))
-
         bvao = bind_vmf_batch_vao(batch, locs, shadow_only=False)
         if bvao is not None:
             gl.glDrawArrays(GL_TRIANGLES, 0, batch.vertex_count)
             bvao.release()
         else:
-            a_pos = locs.attrib("aPos")
-            a_nrm = locs.attrib("aNormal")
-            a_uv = locs.attrib("aUv")
-            a_alp = locs.attrib("aAlpha")
+            a_pos, a_nrm, a_uv, a_alp = locs.attrib("aPos"), locs.attrib("aNormal"), locs.attrib("aUv"), locs.attrib("aAlpha")
             batch.vbo.bind()
-            vprog.enableAttributeArray(a_pos)
-            vprog.enableAttributeArray(a_nrm)
-            vprog.enableAttributeArray(a_uv)
-            vprog.enableAttributeArray(a_alp)
-            vprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, 36)
-            vprog.setAttributeBuffer(a_nrm, GL_FLOAT, 12, 3, 36)
-            vprog.setAttributeBuffer(a_uv, GL_FLOAT, 24, 2, 36)
-            vprog.setAttributeBuffer(a_alp, GL_FLOAT, 32, 1, 36)
+            for a, n, off in ((a_pos, 3, 0), (a_nrm, 3, 12), (a_uv, 2, 24), (a_alp, 1, 32)):
+                vprog.enableAttributeArray(a)
+                vprog.setAttributeBuffer(a, GL_FLOAT, off, n, 36)
             gl.glDrawArrays(GL_TRIANGLES, 0, batch.vertex_count)
-            vprog.disableAttributeArray(a_pos)
-            vprog.disableAttributeArray(a_nrm)
-            vprog.disableAttributeArray(a_uv)
-            vprog.disableAttributeArray(a_alp)
+            for a in (a_pos, a_nrm, a_uv, a_alp):
+                vprog.disableAttributeArray(a)
             batch.vbo.release()
         if batch.tex1 is not None:
             batch.tex1.release(1)
         if batch.tex0 is not None:
             batch.tex0.release(0)
+
+    for batch, _ in opaque_b:
+        _draw_one(batch)
+    if trans_b:
+        gl.glEnable(GL_BLEND)
+        gl.glDepthMask(False)
+        for batch, (_tr, is_add, is_un, asc) in trans_b:
+            gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE if is_add else GL_ONE_MINUS_SRC_ALPHA)
+            if loc_tr >= 0: gl.glUniform1i(loc_tr, 1)
+            if loc_ad >= 0: gl.glUniform1i(loc_ad, 1 if is_add else 0)
+            if loc_un >= 0: gl.glUniform1i(loc_un, 1 if is_un else 0)
+            if loc_as >= 0: gl.glUniform1f(loc_as, asc)
+            _draw_one(batch)
+        gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDepthMask(True)
+        gl.glDisable(GL_BLEND)
+        if loc_tr >= 0: gl.glUniform1i(loc_tr, 0)
+        if loc_ad >= 0: gl.glUniform1i(loc_ad, 0)
+        if loc_un >= 0: gl.glUniform1i(loc_un, 0)
+        if loc_as >= 0: gl.glUniform1f(loc_as, 1.0)
     if shadows_on:
         canvas._shadow_map.release_texture(gl, 2)
     vprog.release()
@@ -795,6 +830,7 @@ def draw_colored_layers_3d(
     used_textured_horizon: bool,
     used_real_props: bool,
     used_real_vehicle: bool,
+    frustum_planes: tuple = (),
 ) -> None:
     """Render colored 3D scene/fallback/overlay layers (extracted from ``ui/viewport_3d.py``)."""
     layers_to_draw = []
@@ -873,7 +909,13 @@ def draw_colored_layers_3d(
         want_accent = name in lit_layers
         if accent_bound is not want_accent:
             if want_accent:
-                canvas._accent_lights.upload_uniforms(gl, cprog, z_scale=float(canvas.z_scale), focus_xyz=focus_xyz)
+                canvas._accent_lights.upload_uniforms(
+                    gl,
+                    cprog,
+                    z_scale=float(canvas.z_scale),
+                    focus_xyz=focus_xyz,
+                    frustum_planes=frustum_planes,
+                )
             else:
                 canvas._accent_lights.clear_uniforms(gl, cprog)
             accent_bound = want_accent

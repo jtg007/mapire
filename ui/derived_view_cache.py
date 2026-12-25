@@ -74,6 +74,7 @@ def _manual_to_placement(prop: ManualProp) -> PropPlacement:
         z_offset_hu=float(prop.z_offset_hu),
         placement_id=prop.prop_id,
         model_path=encode_prop_model_ref(prop.model_path, prop.model_id),
+        scale=float(prop.scale),
     )
 
 
@@ -89,6 +90,7 @@ def _placement_to_manual(p: PropPlacement) -> ManualProp:
         p.z_offset_hu,
         model_path=decoded_path,
         model_id=decoded_id,
+        scale=float(p.scale),
     )
 
 

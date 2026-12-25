@@ -21,28 +21,34 @@ from core import (
     AddResource,
     AddRoute,
     AddStructures,
+    BrushEntityRecord,
     BuildPlot,
     Command,
     CompoundCommand,
+    ConvexBrush,
     Junction,
     ManualProp,
     MapZone,
     MprefabInstance,
     Point2D,
     PropZone,
+    ReplaceConvexBrushes,
     Resource,
     Route,
     StructurePrefab,
     SymmetryMode,
     mirror_structures,
 )
+from core.brush_entities import clone_brush_entities_for_copied_brushes
+from core.convex_brush import next_convex_brush_id
 from core.symmetry import (
     mirror_mprefab_instances,
     symmetric_points,
     symmetric_polylines,
     symmetric_transforms,
 )
-from core.symmetry.geometry import _mirror_faction_for_mode, transform_point
+from core.symmetry.convex_brushes import mirror_convex_brush_mode
+from core.symmetry.geometry import _mirror_faction_for_mode, symmetric_point, transform_point
 
 from .project_controller import ProjectController
 from .tools import Selection, SelectionKind
@@ -62,6 +68,8 @@ class ProceduralClipboardSnapshot:
     prop_zones: tuple[PropZone, ...] = ()
     routes: tuple[Route, ...] = ()
     mprefabs: tuple[MprefabInstance, ...] = ()
+    convex_brushes: tuple[ConvexBrush, ...] = ()
+    brush_entities: tuple[BrushEntityRecord, ...] = ()
 
     @property
     def total_count(self) -> int:
@@ -75,6 +83,7 @@ class ProceduralClipboardSnapshot:
             + len(self.prop_zones)
             + len(self.routes)
             + len(self.mprefabs)
+            + len(self.convex_brushes)
         )
 
     @property
@@ -142,6 +151,7 @@ def copy_procedural_selection(
     pzones: list[PropZone] = []
     routes: list[Route] = []
     mprefabs: list[MprefabInstance] = []
+    brushes: list[ConvexBrush] = []
     anchors: list[tuple[float, float]] = []
 
     seen: set[tuple[SelectionKind, str]] = set()
@@ -195,9 +205,16 @@ def copy_procedural_selection(
             if mp is not None:
                 mprefabs.append(mp)
                 anchors.append((mp.x, mp.y))
+        elif sel.kind is SelectionKind.CONVEX_BRUSH:
+            br = next((x for x in state.convex_brushes if x.brush_id == sel.object_id), None)
+            if br is not None:
+                brushes.append(br)
+                anchors.append((float(br.origin[0]), float(br.origin[1])))
 
     if not anchors:
         return None
+    ref_be_ids = {b.brush_entity_id for b in brushes if b.brush_entity_id}
+    snap_bents = tuple(e for e in state.brush_entities if e.brush_entity_id in ref_be_ids)
     cx = sum(a[0] for a in anchors) / len(anchors)
     cy = sum(a[1] for a in anchors) / len(anchors)
     return ProceduralClipboardSnapshot(
@@ -211,6 +228,8 @@ def copy_procedural_selection(
         prop_zones=tuple(pzones),
         routes=tuple(routes),
         mprefabs=tuple(mprefabs),
+        convex_brushes=tuple(brushes),
+        brush_entities=snap_bents,
     )
 
 
@@ -446,6 +465,58 @@ def paste_procedural_clipboard_at(
                 occupied_mp.append((item.x, item.y))
                 used_mp.add(item.instance_id)
                 commands.append(AddMprefabInstance(item))
+
+    if clipboard.convex_brushes:
+        pool_brushes: list[ConvexBrush] = list(state.convex_brushes)
+        pool_bents: list[BrushEntityRecord] = list(state.brush_entities)
+        raw_primary_b: list[ConvexBrush] = []
+        primary_deltas: list[tuple[float, float, float]] = []
+        for br in clipboard.convex_brushes:
+            bcx, bcy, _bcz = br.origin
+            nx, ny = _clamp_xy(controller, bcx + dx, bcy + dy)
+            bdx, bdy = nx - bcx, ny - bcy
+            bid = next_convex_brush_id(pool_brushes)
+            moved_br = br.translated(bdx, bdy, 0.0, texture_lock=True, new_brush_id=bid)
+            pool_brushes.append(moved_br)
+            raw_primary_b.append(moved_br)
+            primary_deltas.append((bdx, bdy, 0.0))
+        rebound_primary, cloned_bents = clone_brush_entities_for_copied_brushes(
+            clipboard.convex_brushes,
+            raw_primary_b,
+            clipboard.brush_entities,
+            pool_bents,
+            per_brush_deltas=primary_deltas,
+        )
+        rebound_by_id = {b.brush_id: b for b in rebound_primary}
+        pool_brushes = [rebound_by_id.get(b.brush_id, b) for b in pool_brushes]
+        pool_bents.extend(cloned_bents)
+        for pbr in rebound_primary:
+            created.append(Selection.convex_brush(pbr.brush_id))
+        if sub_modes:
+            occupied_b: list[tuple[float, float]] = [(b.origin[0], b.origin[1]) for b in rebound_primary]
+            for sm in sub_modes:
+                sm_srcs: list[ConvexBrush] = []
+                sm_mirs: list[ConvexBrush] = []
+                for pbr in rebound_primary:
+                    cand_id = next_convex_brush_id(pool_brushes)
+                    mbr = mirror_convex_brush_mode(pbr, sm, new_brush_id=cand_id)
+                    if mbr is None or _has_point_near(occupied_b, mbr.origin[0], mbr.origin[1], 16.0):
+                        continue
+                    occupied_b.append((mbr.origin[0], mbr.origin[1]))
+                    pool_brushes.append(mbr)
+                    sm_srcs.append(pbr)
+                    sm_mirs.append(mbr)
+                if sm_mirs:
+                    def _mirror_orig(o: tuple[float, float, float], m: SymmetryMode = sm) -> tuple[float, float, float]:
+                        mp = symmetric_point(Point2D(o[0], o[1]), m)
+                        return o if mp is None else (float(mp.x), float(mp.y), float(o[2]))
+                    reb_m, new_mbents = clone_brush_entities_for_copied_brushes(
+                        sm_srcs, sm_mirs, pool_bents, pool_bents, mirror_origin_fn=_mirror_orig,
+                    )
+                    reb_m_map = {b.brush_id: b for b in reb_m}
+                    pool_brushes = [reb_m_map.get(b.brush_id, b) for b in pool_brushes]
+                    pool_bents.extend(new_mbents)
+        commands.append(ReplaceConvexBrushes(brushes=tuple(pool_brushes), brush_entities=tuple(pool_bents)))
 
     if not commands:
         return ()

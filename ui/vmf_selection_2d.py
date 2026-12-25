@@ -107,6 +107,7 @@ def resolve_vmf_marquee_selection(
     additive: bool = False,
     max_z: float | None = None,
     return_refs: bool = False,
+    hide_clip_volumes: bool = False,
 ) -> tuple:
     """Resolve visible VMF entity IDs (or all 7 ``VmfSelectionRef`` types when ``return_refs=True``) inside a 2D marquee."""
 
@@ -114,7 +115,7 @@ def resolve_vmf_marquee_selection(
     w1 = transform.screen_to_world(end_screen)
     if return_refs:
         hits_refs = resolve_vmf_refs_in_world_box_2d(
-            backend, w0.x, w0.y, w1.x, w1.y, include_props=include_props, max_z=max_z
+            backend, w0.x, w0.y, w1.x, w1.y, include_props=include_props, max_z=max_z, hide_clip_volumes=hide_clip_volumes
         )
         if not additive:
             return hits_refs
@@ -216,6 +217,7 @@ def finish_vmf_marquee_2d(editor, start_sc, end_sc, *, additive: bool) -> None:
             additive=additive,
             max_z=editor.effective_cutaway_z() if hasattr(editor, "effective_cutaway_z") else None,
             return_refs=True,
+            hide_clip_volumes=bool(editor.overlay_flags.hide_clip_volumes),
         )
         editor.vmf_objects_selected.emit(hits)
     elif not additive:
@@ -268,7 +270,13 @@ def try_alt_quick_erase_vmf_2d(editor, screen, world) -> bool:
             return True
         if ov is not None:
             ref = hit_test_vmf_non_entity_2d(
-                ov, wx, wy, max_z=cut_z, quick_hide=qh, surface=backend.surface
+                ov,
+                wx,
+                wy,
+                max_z=cut_z,
+                quick_hide=qh,
+                surface=backend.surface,
+                hide_clip_volumes=bool(editor.overlay_flags.hide_clip_volumes),
             )
             if ref is not None:
                 editor.vmf_ref_delete_requested.emit(ref.kind, ref.item_id)
