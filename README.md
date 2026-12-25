@@ -168,7 +168,7 @@ No Rust or Python installation needed — grab a standalone build from GitHub Re
 
 ## MCP Integration (Optional)
 
-Mapire does **not** bundle or require any AI service. If you want to connect an external MCP client (such as Claude Code, Codex, or Cursor), `mapire-cli mcp` exposes a lean **8-tool MCP server** (`overview`, `find`, `describe`, `apply`, `file`, `play`, `look`, `check`):
+Mapire does **not** bundle or require any AI service. If you want to connect an external MCP client (such as Antigravity, Claude Code, Codex, or Cursor), `mapire-cli mcp` exposes a lean **8-tool MCP server** (`overview`, `find`, `describe`, `apply`, `file`, `play`, `look`, `check`):
 
 - **Human-in-the-loop Ghost Preview:** External agents stage edits as translucent cyan ghosts inside the live viewport — nothing changes in your map until you click **Accept**, and every accepted batch is 1 atomic `Ctrl+Z` step.
 - **3D Chalk (`M`) &amp; Visual QA:** Mark spots in 3D for an agent to inspect, and capture 4-panel contact sheets directly from the `wgpu` renderer.
