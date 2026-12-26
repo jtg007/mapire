@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "omni-app"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -1883,7 +1883,7 @@ dependencies = [
 
 [[package]]
 name = "omni-checks"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "glam",
  "omni-map",
@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "omni-commands"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "blake3",
  "glam",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "omni-logic"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "omni-map",
  "serde",
@@ -1914,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "omni-map"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "glam",
  "serde",
@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "omni-mcp"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "interprocess",
  "omni-session",
@@ -1936,7 +1936,7 @@ dependencies = [
 
 [[package]]
 name = "omni-session"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "blake3",
  "glam",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "omni-source"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "glam",
  "omni-map",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "omni-terrain"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "blake3",
  "glam",
@@ -1976,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "omni-view"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "glam",
  "omni-map",
@@ -3940,7 +3940,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "3.0.0-beta.2"
+version = "3.0.0-beta.3"
 dependencies = [
  "serde",
  "serde_json",
