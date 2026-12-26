@@ -41,7 +41,6 @@ fn version_string_matches_package_version() {
         version_string(),
         format!("mapire {}", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(version_string(), "mapire 3.0.0-beta.3");
 }
 
 #[test]
@@ -100,7 +99,10 @@ fn run_prints_version_to_stdout_on_version_flags() {
         let mut err = Vec::new();
         let code = run([flag], &mut out, &mut err);
         assert_eq!(code, ExitCode::SUCCESS);
-        assert_eq!(String::from_utf8(out).unwrap(), "mapire 3.0.0-beta.3\n");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("mapire {}\n", env!("CARGO_PKG_VERSION"))
+        );
         assert!(err.is_empty());
     }
 }

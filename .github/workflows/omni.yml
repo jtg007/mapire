@@ -9,16 +9,21 @@ on:
     branches: [main, master]
     paths: ['omni/**', '.github/workflows/omni.yml']
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish a new auto-incremented v3.*-beta.N GitHub Release'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  # Share a concurrency group between branch and tag pushes on the same commit so pushing
-  # main + v3.* together never runs Tests twice. Only tag pushes (and PR updates) cancel
-  # an in-progress run in the group, so a branch push can never cancel a release tag build.
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id)) || format('sha-{0}', github.sha) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v3.') }}
+  # Cancel superseded branch/PR builds so fast pushes to main never race on the same
+  # auto-incremented v3.*-beta.N tag, while explicit v3.* tag builds stay isolated.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id)) || (startsWith(github.ref, 'refs/tags/') && format('tag-{0}', github.ref_name)) || format('branch-{0}', github.ref_name) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) }}
 
 defaults:
   run:
@@ -39,28 +44,60 @@ jobs:
       run_tests: ${{ steps.decide.outputs.run_tests }}
       run_package: ${{ steps.decide.outputs.run_package }}
       run_release: ${{ steps.decide.outputs.run_release }}
+      release_tag: ${{ steps.decide.outputs.release_tag }}
+      release_version: ${{ steps.decide.outputs.release_version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          fetch-tags: true
       - name: Decide jobs for this ref
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
           GIT_TERMINAL_PROMPT: '0'
+          DISPATCH_PUBLISH: ${{ inputs.publish_release }}
         run: |
           set -euo pipefail
-          is_tag=false
-          if [[ "${GITHUB_REF}" == refs/tags/v3.* ]]; then
-            is_tag=true
-          fi
 
           run_tests=true
           run_package=false
           run_release=false
+          release_tag=""
+          release_version=""
           reason="Run full test matrix."
 
-          if [[ "$is_tag" == "true" ]]; then
+          compute_next_beta() {
+            local ws_ver base_ver max_n tag num
+            ws_ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' omni/Cargo.toml | head -n 1)"
+            base_ver="${ws_ver%%-*}"
+            max_n=0
+            if [[ "$ws_ver" =~ -beta\.([0-9]+)$ ]]; then
+              max_n="${BASH_REMATCH[1]}"
+            fi
+            while IFS= read -r tag; do
+              if [[ "$tag" =~ ^v${base_ver}-beta\.([0-9]+)$ ]]; then
+                num="${BASH_REMATCH[1]}"
+                if (( num > max_n )); then
+                  max_n="$num"
+                fi
+              fi
+            done < <(
+              {
+                git tag -l "v${base_ver}-beta.*"
+                gh release list --repo "${GITHUB_REPOSITORY}" --limit 100 --json tagName --jq '.[].tagName' 2>/dev/null || true
+              } | sort -u
+            )
+            release_version="${base_ver}-beta.$(( max_n + 1 ))"
+            release_tag="v${release_version}"
+          }
+
+          if [[ "${GITHUB_REF}" == refs/tags/v3.* ]]; then
+            release_tag="${GITHUB_REF_NAME}"
+            release_version="${release_tag#v}"
             run_package=true
             run_release=true
-            reason="Tag ${GITHUB_REF_NAME}: run tests, packaging, and release."
+            reason="Tag ${release_tag}: run tests, packaging, and release."
 
             # If both CI test jobs already passed on this exact commit SHA, skip re-running them.
             if checks_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?per_page=100" 2>/dev/null)"; then
@@ -84,23 +121,31 @@ jobs:
               ' || echo false)"
               if [[ "$already_passed" == "true" ]]; then
                 run_tests=false
-                reason="Tag ${GITHUB_REF_NAME}: both Tests (ubuntu-22.04) and Tests (windows-latest) already passed on ${GITHUB_SHA}; skipping duplicate test run."
+                reason="Tag ${release_tag}: both Tests (ubuntu-22.04) and Tests (windows-latest) already passed on ${GITHUB_SHA}; skipping duplicate test run."
               fi
             fi
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             run_package=true
-            reason="Manual dispatch: run tests and packaging."
+            if [[ "${DISPATCH_PUBLISH}" == "true" ]]; then
+              compute_next_beta
+              run_release=true
+              reason="Manual dispatch: run tests, packaging, and publish ${release_tag}."
+            else
+              reason="Manual dispatch: run tests and packaging (no release)."
+            fi
           elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "branch" ]]; then
-            # If this exact commit is tagged with v3.*, the tag workflow handles tests + packaging + release.
-            if tags_on_sha="$(
-              git -c 'credential.helper=!f() { echo username=x-access-token; echo password=$GH_TOKEN; }; f' \
-                ls-remote --tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" 'refs/tags/v3.*' 2>/dev/null \
-                | awk -v sha="${GITHUB_SHA}" '$1 == sha { print $2 }'
-            )"; then
-              if [[ -n "$tags_on_sha" ]]; then
-                run_tests=false
-                reason="Commit ${GITHUB_SHA} is tagged (${tags_on_sha//$'\n'/, }); skipping duplicate branch run."
-              fi
+            existing_tags="$(git tag --points-at HEAD 'v3.*' | tr '\n' ' ' | xargs || true)"
+            subject="$(git log -1 --pretty=%s)"
+            if [[ -n "$existing_tags" ]]; then
+              run_tests=false
+              reason="Commit ${GITHUB_SHA} is already tagged (${existing_tags}); skipping duplicate branch run."
+            elif printf '%s\n' "$subject" | grep -Eiq '^(ci|docs)(\(|:)|^chore\(ci\)|\[skip release\]'; then
+              reason="Branch push (${subject}): run tests only (CI/docs commit; skipping beta release)."
+            else
+              compute_next_beta
+              run_package=true
+              run_release=true
+              reason="Branch push on ${GITHUB_REF_NAME}: auto-release ${release_tag} in a single CI run."
             fi
           fi
 
@@ -109,6 +154,8 @@ jobs:
           echo "run_tests=$run_tests" >> "$GITHUB_OUTPUT"
           echo "run_package=$run_package" >> "$GITHUB_OUTPUT"
           echo "run_release=$run_release" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "release_version=$release_version" >> "$GITHUB_OUTPUT"
 
   test:
     name: Tests (${{ matrix.os }})
@@ -173,6 +220,46 @@ jobs:
           workspaces: omni
           cache-on-failure: "true"
           save-if: "true"
+      - name: Stamp release version
+        if: needs.plan.outputs.release_version != ''
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          if python3 -c "import sys" >/dev/null 2>&1; then
+            py=python3
+          else
+            py=python
+          fi
+          "$py" - "$RELEASE_VERSION" <<'PY'
+          import pathlib, re, sys
+
+          ver = sys.argv[1]
+          toml_p = pathlib.Path("Cargo.toml")
+          toml_txt = toml_p.read_text(encoding="utf-8")
+          old_m = re.search(r'^version = "([^"]+)"', toml_txt, re.M)
+          assert old_m, "workspace version not found in omni/Cargo.toml"
+          old_ver = old_m.group(1)
+          if old_ver != ver:
+              toml_p.write_text(
+                  re.sub(r'^(version = )"[^"]+"', f'\\1"{ver}"', toml_txt, count=1, flags=re.M),
+                  encoding="utf-8",
+              )
+              lock_p = pathlib.Path("Cargo.lock")
+              lock_txt = lock_p.read_text(encoding="utf-8")
+              def repl_pkg(m):
+                  blk = m.group(0)
+                  name_m = re.search(r'^name = "([^"]+)"', blk, re.M)
+                  if name_m and (name_m.group(1).startswith("omni-") or name_m.group(1) == "xtask"):
+                      return re.sub(r'^(version = )"[^"]+"', f'\\1"{ver}"', blk, count=1, flags=re.M)
+                  return blk
+              lock_p.write_text(
+                  re.sub(r'\[\[package\]\]\n(?:(?!\[\[package\]\]).)*', repl_pkg, lock_txt, flags=re.S),
+                  encoding="utf-8",
+              )
+          print(f"Stamped release version: {old_ver} -> {ver}")
+          PY
       - name: Build the folder that is shipped
         run: cargo xtask dist
       - name: Read the version
@@ -192,11 +279,17 @@ jobs:
       # The shipped programs themselves: command line, a new map, export, reading it back, a picture.
       - name: Smoke test
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.release_version }}
         run: |
           set -euo pipefail
           bin="target/dist/${{ steps.meta.outputs.folder }}"
           work="$(mktemp -d)"
-          "$bin/mapire-cli" --version
+          ver_out="$("$bin/mapire-cli" --version)"
+          echo "$ver_out"
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            test "$ver_out" = "mapire $RELEASE_VERSION"
+          fi
           "$bin/mapire-cli" run packaging/smoke.json --out "$work/smoke.mapire" --export-vmf "$work/smoke.vmf"
           "$bin/mapire-cli" status "$work/smoke.mapire" --json
           "$bin/mapire-cli" import "$work/smoke.vmf" "$work/again.mapire"
@@ -266,7 +359,7 @@ jobs:
             omni/target/dist/*.AppImage
             omni/target/dist/*.tar.gz
 
-  # A tag like v3.0.0-beta.3 publishes the release automatically and marks it as Latest.
+  # Auto-publishes incremented v3.*-beta.N releases on main pushes (and explicit v3.* tags) as Latest.
   release:
     name: Publish release
     needs: [plan, test, package]
@@ -290,8 +383,16 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
         run: |
           set -euo pipefail
+          test -n "$RELEASE_TAG"
           cd files
           sha256sum * > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest --title "Mapire ${GITHUB_REF_NAME#v}" --generate-notes ./*
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --latest \
+            --title "Mapire ${RELEASE_TAG#v}" \
+            --generate-notes \
+            ./*
