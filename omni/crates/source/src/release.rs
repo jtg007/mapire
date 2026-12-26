@@ -12,7 +12,7 @@ use crate::bzip2_write::encode_bzip2;
 use crate::map_config::{
     MapBriefingConfig, MapReleaseConfig, format_cvar_float, render_map_cfg, sanitize_kv_text,
 };
-use crate::minimap_render::{encode_vtf_72_bgr888_overview, render_minimap_for_config_with_filter};
+use crate::minimap_files::prepare_minimap_files;
 use crate::release_skybox::{
     PlayableGeometryFilter, classify_playable_geometry, compute_playable_bounds_with_filter,
 };
@@ -196,7 +196,7 @@ fn compute_overview_inner(
     compute_overview_with_filter(map, map_name, briefing, &filter)
 }
 
-fn compute_overview_with_filter(
+pub(crate) fn compute_overview_with_filter(
     map: &Map,
     map_name: &str,
     briefing: &MapBriefingConfig,
@@ -286,30 +286,6 @@ pub fn bump_map_version_stage(name: &str, stage: Option<ReleaseStage>) -> String
     format!("{stem}_{tag}1")
 }
 
-/// Generate the `materials/maps/<map>.vmt` UnlitGeneric overview material descriptor.
-pub fn overview_vmt_text(map_name: &str) -> String {
-    vmt_text_for(&format!("maps/{}", sanitize_map_name(map_name)))
-}
-
-/// Generate the `materials/vgui/maps/<map>.vmt` UnlitGeneric loading/VGUI overview material descriptor.
-pub fn vgui_overview_vmt_text(map_name: &str) -> String {
-    vmt_text_for(&format!("vgui/maps/{}", sanitize_map_name(map_name)))
-}
-
-fn vmt_text_for(base_texture: &str) -> String {
-    format!(
-        "\"UnlitGeneric\"\n\
-         {{\n\
-         \t\"$baseTexture\"\t\t\"{base_texture}\"\n\
-         \t\"$vertexcolor\"\t\t\"1\"\n\
-         \t\"$vertexalpha\"\t\t\"1\"\n\
-         \t\"$no_fullbright\"\t\"1\"\n\
-         \t\"$ignorez\"\t\t\"1\"\n\
-         \t\"%keywords\"\t\t\"empires\"\n\
-         }}\n"
-    )
-}
-
 /// Generate the `maps/<map>.res` FastDL resource manifest listing all 5 overview/briefing files.
 pub fn map_res_manifest_text(map_name: &str) -> String {
     let clean = sanitize_map_name(map_name);
@@ -365,54 +341,11 @@ pub fn write_atomic_release_bundle(
         None => None,
     };
 
-    let filter = classify_playable_geometry(map);
-    let overview = compute_overview_with_filter(
-        map,
-        &normalized_cfg.map_name,
-        &normalized_cfg.briefing,
-        &filter,
-    );
-    let rendered = render_minimap_for_config_with_filter(
-        map,
-        &overview,
-        OVERVIEW_SIZE_PX,
-        &normalized_cfg.briefing,
-        &filter,
-    );
-    let tunnel_cells = rendered.tunnel_cells;
-    let excluded_skybox_blocks = rendered.excluded_skybox_blocks;
-    let vtf_bytes =
-        encode_vtf_72_bgr888_overview(OVERVIEW_SIZE_PX, OVERVIEW_SIZE_PX, &rendered.rgb8)
-            .map_err(AssetError::InvalidFormat)?;
-
-    let maps_vmt_text = overview_vmt_text(&map_name);
-    let vgui_vmt_text = vgui_overview_vmt_text(&map_name);
-    let res_txt = overview.to_resource_txt_with_briefing(&normalized_cfg.briefing);
+    let minimap = prepare_minimap_files(map, &normalized_cfg)?;
     let cfg_txt = render_map_cfg(&normalized_cfg);
     let res_manifest = map_res_manifest_text(&map_name);
 
-    let maps_vtf = output_root
-        .join("materials")
-        .join("maps")
-        .join(format!("{map_name}.vtf"));
-    let maps_vmt = output_root
-        .join("materials")
-        .join("maps")
-        .join(format!("{map_name}.vmt"));
-    let vgui_vtf = output_root
-        .join("materials")
-        .join("vgui")
-        .join("maps")
-        .join(format!("{map_name}.vtf"));
-    let vgui_vmt = output_root
-        .join("materials")
-        .join("vgui")
-        .join("maps")
-        .join(format!("{map_name}.vmt"));
-    let resource_txt = output_root
-        .join("resource")
-        .join("maps")
-        .join(format!("{map_name}.txt"));
+    let minimap = minimap.write(output_root)?;
     let map_cfg = output_root
         .join("cfg")
         .join("maps")
@@ -420,11 +353,6 @@ pub fn write_atomic_release_bundle(
     let map_res = output_root.join("maps").join(format!("{map_name}.res"));
 
     for (path, bytes) in [
-        (&maps_vtf, vtf_bytes.as_slice()),
-        (&maps_vmt, maps_vmt_text.as_bytes()),
-        (&vgui_vtf, vtf_bytes.as_slice()),
-        (&vgui_vmt, vgui_vmt_text.as_bytes()),
-        (&resource_txt, res_txt.as_bytes()),
         (&map_cfg, cfg_txt.as_bytes()),
         (&map_res, res_manifest.as_bytes()),
     ] {
@@ -455,18 +383,18 @@ pub fn write_atomic_release_bundle(
     Ok(ReleaseBundleResult {
         map_name,
         output_root: output_root.to_path_buf(),
-        maps_vtf,
-        maps_vmt,
-        vgui_vtf,
-        vgui_vmt,
-        resource_txt,
+        maps_vtf: minimap.maps_vtf,
+        maps_vmt: minimap.maps_vmt,
+        vgui_vtf: minimap.vgui_vtf,
+        vgui_vmt: minimap.vgui_vmt,
+        resource_txt: minimap.resource_txt,
         map_cfg,
         map_res,
         bsp_path,
         fastdl_bz2_path,
         fastdl_bz2_bytes,
-        tunnel_cells,
-        excluded_skybox_blocks,
+        tunnel_cells: minimap.tunnel_cells,
+        excluded_skybox_blocks: minimap.excluded_skybox_blocks,
     })
 }
 

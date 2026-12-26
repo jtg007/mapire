@@ -46,6 +46,7 @@ mod instances;
 mod instances_support;
 mod lock;
 mod opt_ops;
+mod play_minimap;
 mod playtest_runtime;
 mod playtest_runtime_support;
 mod release_ops;

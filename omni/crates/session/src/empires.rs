@@ -18,6 +18,7 @@ use crate::empires_helpers::{
     map_references_paket_63b_assets, maybe_launch_empires, resolve_play_staging,
 };
 use crate::error::SessionError;
+use crate::play_minimap::PendingMinimap;
 use crate::session::Session;
 
 fn default_true() -> bool {
@@ -150,14 +151,15 @@ struct HotpatchJobSpec {
 #[derive(Debug, Clone)]
 pub struct PreparedPlayJob {
     vmf_path: PathBuf,
-    compile_dir: PathBuf,
-    search_roots: Vec<PathBuf>,
+    pub(crate) compile_dir: PathBuf,
+    pub(crate) search_roots: Vec<PathBuf>,
     cleanup_temp_dir: bool,
-    map_name: String,
+    pub(crate) map_name: String,
     req: PlayRequest,
     hotpatch: Option<HotpatchJobSpec>,
     pending_stage_63b: Option<(PathBuf, Map)>,
     pending_foliage_rad: Option<String>,
+    pub(crate) pending_minimap: Option<PendingMinimap>,
 }
 
 impl PreparedPlayJob {
@@ -244,6 +246,9 @@ impl PreparedPlayJob {
         let mut pre_diagnostics = Vec::new();
         if let Err(err) = self.stage_pending_63b_assets(resolved_game_dir.as_deref()) {
             pre_diagnostics.push(format!("[warning] stage_63b_assets: {err}"));
+        }
+        if let Err(err) = self.stage_minimap() {
+            pre_diagnostics.push(format!("[warning] minimap: {err}"));
         }
 
         let profile = self.req.effective_profile();
@@ -426,6 +431,7 @@ pub fn prepare_play_job(
             }),
             pending_stage_63b: None,
             pending_foliage_rad: None,
+            pending_minimap: None,
         });
     }
 
@@ -468,6 +474,11 @@ pub fn prepare_play_job(
         .static_prop_lighting
         .then(|| build_foliage_rad_text(session.map()));
 
+    let pending_minimap = req.auto_pak.then(|| PendingMinimap {
+        map: session.map().clone(),
+        config: session.resolved_release_config(),
+    });
+
     Ok(PreparedPlayJob {
         vmf_path,
         compile_dir,
@@ -478,6 +489,7 @@ pub fn prepare_play_job(
         hotpatch: None,
         pending_stage_63b,
         pending_foliage_rad,
+        pending_minimap,
     })
 }
 

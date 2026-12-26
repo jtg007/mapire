@@ -58,11 +58,14 @@ pub mod mdl;
 pub mod mdl_mesh;
 mod mdl_vtx;
 mod minimap_annotations;
+mod minimap_colors;
 mod minimap_draw;
+mod minimap_files;
 mod minimap_font;
 mod minimap_grid;
 mod minimap_props;
 pub mod minimap_render;
+mod minimap_spans;
 pub mod mprefab_bundle;
 pub mod navmesh;
 mod navmesh_verify;
@@ -195,6 +198,9 @@ pub use mdl::{
     parse_mdl_header, safe_default_skin,
 };
 pub use mdl_mesh::{MdlMesh, MdlSubmesh, MdlVertex, load_mdl_mesh_from_library, parse_mdl_mesh};
+pub use minimap_files::{
+    MinimapFiles, PreparedMinimap, overview_vmt_text, prepare_minimap_files, vgui_overview_vmt_text,
+};
 pub use minimap_render::{
     MinimapRenderResult, MinimapTerrainCache, VTF_OVERVIEW_FLAGS, build_minimap_terrain_cache,
     count_tunnel_cells, encode_vtf_72_bgr888_overview, render_minimap_for_config,
@@ -252,8 +258,8 @@ pub use release::{
     MinimapOverview, OVERVIEW_SIZE_PX, ReleaseBundleResult, ReleaseStage, bump_map_version,
     bump_map_version_stage, compute_minimap_overview, compute_minimap_overview_for_config,
     compute_playable_bounds_excluding_skybox, is_point_in_3d_skybox, map_res_manifest_text,
-    overview_vmt_text, sanitize_map_name, sector_code_at_world, sector_grid_dims,
-    skybox_exclusion_aabbs, vgui_overview_vmt_text, write_atomic_release_bundle,
+    sanitize_map_name, sector_code_at_world, sector_grid_dims, skybox_exclusion_aabbs,
+    write_atomic_release_bundle,
 };
 pub use skybox::{DecodedSkybox, SKYBOX_CUBE_SUFFIXES};
 pub use starter_layout::{
