@@ -542,3 +542,32 @@ fn only_teams_without_barracks_need_spawn_points() {
         .retain(|e| e.classname != "emp_building_nf_barracks");
     assert_eq!(missing(&map).len(), 2);
 }
+
+#[test]
+fn narrow_gap_counts_only_where_a_tank_can_drive() {
+    let base = make_clean_empires_starter();
+    let gaps_at = |z: f64| {
+        let mut map = base.clone();
+        for (id, x) in [("gap_a", -164.0), ("gap_b", 100.0)] {
+            let min = glam::DVec3::new(x, -256.0, z);
+            let max = glam::DVec3::new(x + 64.0, 256.0, z + 256.0);
+            map.blocks
+                .push(omni_map::Block::from_aabb(id, min, max, "dev/wall").unwrap());
+        }
+        let report = run_all_checks(&map);
+        let named = |f: &&_| -> bool {
+            let f: &omni_checks::CheckFinding = f;
+            f.code == "narrow_vehicle_passage" && f.target_ids.iter().any(|t| t == "gap_a")
+        };
+        report.findings.iter().filter(named).count()
+    };
+    let floor = base
+        .blocks
+        .iter()
+        .filter_map(|b| b.bounds().ok())
+        .filter(|b| b.min.x < -164.0 && b.max.x > 164.0 && b.min.y < 0.0 && b.max.y > 0.0)
+        .map(|b| b.max.z)
+        .fold(f64::INFINITY, f64::min);
+    assert_eq!(gaps_at(floor), 1, "walls on the floor at {floor}");
+    assert_eq!(gaps_at(floor + 300.0), 0, "parts high up on a machine");
+}

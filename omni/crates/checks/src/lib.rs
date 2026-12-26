@@ -16,6 +16,7 @@ pub mod overlay_checks;
 pub mod prop_bake_checks;
 pub mod spawn_stuck;
 pub mod symmetry_economy_checks;
+mod vehicle_passages;
 pub mod vehicles_and_balance;
 pub mod vis_and_leaks;
 pub mod voxel_and_portals;

@@ -5,10 +5,10 @@ use omni_map::{Aabb, Entity, Map};
 
 use crate::empires::prop_ci;
 use crate::model::{CheckCategory, CheckFinding, Severity};
+use crate::vehicle_passages::check_narrow_vehicle_passages;
 
 const COMMANDER_CORE_RADIUS_HU: f64 = 128.0;
 const COMMANDER_STRICT_RADIUS_HU: f64 = 192.0;
-const HEAVY_TANK_WIDTH_MARGIN_HU: f64 = 240.0; // NF Heavy Tank 216 HU + 24 HU margin
 const RESOURCE_PAIR_RADIUS_HU: f64 = 64.0;
 const REFINERY_NODE_SNAP_RADIUS_HU: f64 = 128.0;
 const MAX_FAIR_DISTANCE_ASYMMETRY: f64 = 0.15;
@@ -25,10 +25,10 @@ pub fn check_vehicles_and_balance(map: &Map, findings: &mut Vec<CheckFinding>) {
     check_tactical_fairness_and_overview(map, &solid_boxes, findings);
 }
 
-struct SolidBox {
-    id: String,
-    aabb: Aabb,
-    is_sky: bool,
+pub(crate) struct SolidBox {
+    pub(crate) id: String,
+    pub(crate) aabb: Aabb,
+    pub(crate) is_sky: bool,
 }
 
 fn is_non_solid_tool_brush(blk: &omni_map::Block) -> bool {
@@ -183,72 +183,6 @@ fn check_commander_and_building_clearance(
                 });
             }
         }
-    }
-}
-
-fn check_narrow_vehicle_passages(solids: &[SolidBox], map: &Map, findings: &mut Vec<CheckFinding>) {
-    let has_commanders = map.entities.iter().any(|e| {
-        e.classname.eq_ignore_ascii_case("emp_imp_commander")
-            || e.classname.eq_ignore_ascii_case("emp_nf_commander")
-    });
-    if !has_commanders {
-        return;
-    }
-
-    // Collect vertical interior wall-like solids (not skybox, not floor slabs).
-    let walls: Vec<&SolidBox> = solids
-        .iter()
-        .filter(|s| {
-            let sz = s.aabb.size();
-            !s.is_sky && sz.z >= 96.0 && sz.x.min(sz.y) <= 128.0
-        })
-        .collect();
-
-    let mut narrow_pairs = Vec::new();
-    for i in 0..walls.len() {
-        for j in (i + 1)..walls.len() {
-            if walls[i].id == walls[j].id {
-                continue;
-            }
-            let a = &walls[i].aabb;
-            let b = &walls[j].aabb;
-            let z_overlap = a.max.z.min(b.max.z) - a.min.z.max(b.min.z);
-            if z_overlap < 96.0 {
-                continue;
-            }
-            let x_gap = (b.min.x - a.max.x).max(a.min.x - b.max.x);
-            let y_gap = (b.min.y - a.max.y).max(a.min.y - b.max.y);
-            let x_overlap = a.max.x.min(b.max.x) - a.min.x.max(b.min.x);
-            let y_overlap = a.max.y.min(b.max.y) - a.min.y.max(b.min.y);
-
-            let narrow_x = x_gap > 16.0 && x_gap < HEAVY_TANK_WIDTH_MARGIN_HU && y_overlap > 32.0;
-            let narrow_y = y_gap > 16.0 && y_gap < HEAVY_TANK_WIDTH_MARGIN_HU && x_overlap > 32.0;
-            if narrow_x || narrow_y {
-                narrow_pairs.push(walls[i].id.clone());
-                narrow_pairs.push(walls[j].id.clone());
-                if narrow_pairs.len() >= 16 {
-                    break;
-                }
-            }
-        }
-    }
-
-    if !narrow_pairs.is_empty() {
-        findings.push(CheckFinding {
-            code: "narrow_vehicle_passage".to_owned(),
-            category: CheckCategory::VehicleClearance,
-            severity: Severity::Warning,
-            message_en: format!(
-                "Detected {} narrow wall gap(s) (< 240 HU) — NF/BE Heavy Tanks (216 HU wide) cannot pass through.",
-                narrow_pairs.len() / 2
-            ),
-            message_de: format!(
-                "{} enge Durchfahrt(en) (< 240 HU) erkannt — schwere Panzer (216 HU breit) passen hier nicht durch.",
-                narrow_pairs.len() / 2
-            ),
-            target_ids: narrow_pairs,
-            fix: None,
-        });
     }
 }
 
