@@ -3,12 +3,13 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 
 use crate::error::GeometryError;
-use crate::geometry::BlockMetrics;
+use crate::geometry::{BlockMetrics, ReconstructedFace};
 use crate::model::Block;
 use crate::reconstruct::{DEDUP_EPS, MIN_VOLUME, collect_canonical_vertices, reconstruct_block};
 
-const COPLANAR_TOL_HU: f64 = 1e-2;
 const MIN_TRI_AREA: f64 = 1e-6;
+/// Distance up to which VBSP treats two points as one.
+const VBSP_WELD_HU: f64 = 0.1;
 
 /// Validates that a `Block` reconstructs to a closed, positive-volume, strictly convex polyhedron.
 ///
@@ -62,7 +63,7 @@ pub(crate) fn validate_block(block: &Block) -> Result<BlockMetrics, GeometryErro
     }
 
     let open_edges = edge_counts.values().filter(|&&c| c < 2).count();
-    if open_edges > 0 {
+    if open_edges > 0 && !is_closed_within_rounding(&reconstructed.faces) {
         return Err(GeometryError::OpenShell { open_edges });
     }
 
@@ -78,7 +79,7 @@ pub(crate) fn validate_block(block: &Block) -> Result<BlockMetrics, GeometryErro
             }
         }
     }
-    if max_concavity > COPLANAR_TOL_HU {
+    if max_concavity > VBSP_WELD_HU {
         return Err(GeometryError::NonConvex {
             max_concavity_hu: max_concavity,
         });
@@ -91,6 +92,24 @@ pub(crate) fn validate_block(block: &Block) -> Result<BlockMetrics, GeometryErro
         vertex_count: vertices.len(),
         is_micro: reconstructed.is_micro,
     })
+}
+
+/// Whether the faces enclose the solid up to gaps from rounded plane points.
+///
+/// The area vectors of a closed solid add up to zero, whatever is left over is the size of the
+/// opening. Many-sided rocks have corners where planes miss each other by a fraction of a unit; VBSP
+/// merges points that close, so gaps up to that width along the edges are no openings.
+fn is_closed_within_rounding(faces: &[ReconstructedFace]) -> bool {
+    let (mut opening, mut edges) = (DVec3::ZERO, 0.0f64);
+    for face in faces {
+        let v = &face.vertices;
+        for (i, &a) in v.iter().enumerate() {
+            let b = v[(i + 1) % v.len()];
+            opening += 0.5 * (a - v[0]).cross(b - v[0]);
+            edges += a.distance(b);
+        }
+    }
+    opening.is_finite() && opening.length() <= VBSP_WELD_HU * edges / faces.len().max(1) as f64
 }
 
 fn find_vertex_index(vertices: &[DVec3], pt: DVec3) -> Option<usize> {

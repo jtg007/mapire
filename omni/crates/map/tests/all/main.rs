@@ -1,5 +1,6 @@
 // Consolidated integration test binary for `omni-map` (avoids linking 19 separate executables).
 
+mod layered_terrain;
 mod overlays_decals;
 mod paket_4b_map;
 mod paket_4c_map;

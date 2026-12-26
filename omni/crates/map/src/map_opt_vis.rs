@@ -4,8 +4,9 @@
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
-use crate::battlefield_area::{POINTS_HU, surface_points, terrain_of_battlefield};
+use crate::battlefield_area::terrain_of_battlefield;
 use crate::csg::block_has_displacement;
+use crate::ground_layers::visible_ground_cells;
 use crate::hill_blockers::{
     HILL_CORE_PREFIX, HILL_HINT_NAME, HILL_SKY_PREFIX, HillArea, VIS_HELPER_TAG, merge, play_height,
 };
@@ -29,7 +30,6 @@ pub const MANUAL_CHOKE_TAG: &str = "manual_vis_choke";
 pub(crate) const CELL_HU: f64 = 256.0;
 pub(crate) const BSP_GRID_HU: f64 = 1024.0;
 pub(crate) const DEFAULT_COVER_HU: f64 = 32.0;
-pub(crate) const NO_GROUND: (f64, f64) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
 
 /// How automatic VIS passes interact with user-drawn manual hill cores and choke curtains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -210,32 +210,13 @@ pub(crate) fn collect_playable_terrain_cells(map: &Map) -> Option<(OptCells, Hil
         return None;
     }
     let (cols, rows) = (count.x as usize, count.y as usize);
-    let mut cells = OptCells {
+    let range = visible_ground_cells(map, &disp_blocks, first, (cols, rows), CELL_HU);
+    let cells = OptCells {
         first,
         cols,
         rows,
-        range: vec![NO_GROUND; cols * rows],
+        range,
     };
-    for block in disp_blocks {
-        surface_points(block, POINTS_HU, |p| {
-            let q = (p.truncate() / CELL_HU - cells.first).floor();
-            for (dx, dy) in [(0.0, 0.0), (-1.0, 0.0), (0.0, -1.0), (-1.0, -1.0)] {
-                let c = DVec2::new(q.x + dx, q.y + dy);
-                let edge = (c + 1.0) * CELL_HU + cells.first * CELL_HU;
-                if (dx < 0.0 && p.x > edge.x + 1.0) || (dy < 0.0 && p.y > edge.y + 1.0) {
-                    continue;
-                }
-                if c.x >= 0.0 && c.y >= 0.0 && c.x < cols as f64 && c.y < rows as f64 {
-                    let slot = &mut cells.range[c.y as usize * cols + c.x as usize];
-                    *slot = if *slot == NO_GROUND {
-                        (p.z, p.z)
-                    } else {
-                        (slot.0.min(p.z), slot.1.max(p.z))
-                    };
-                }
-            }
-        });
-    }
     Some((cells, area))
 }
 

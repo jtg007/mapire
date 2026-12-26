@@ -8,6 +8,7 @@ use crate::boundary_wall::{
 };
 use crate::csg::block_has_displacement;
 use crate::disp_grid::sanitize_face_normal;
+use crate::ground_layers::visible_surface_points;
 use crate::hill_blockers::{HILL_CORE_PREFIX, HillArea, play_height};
 use crate::skybox_ring_geom::is_skybox_ring_block;
 use crate::{Block, Map};
@@ -355,7 +356,7 @@ pub fn hidden_ground_in_the_way(map: &Map) -> Vec<(String, Option<Block>)> {
         .map(|(_, _, b)| b.max.z)
         .fold(f64::NEG_INFINITY, f64::max);
     let mut lowest = vec![f64::INFINITY; hidden.len()];
-    for block in map.blocks.iter().filter(|b| {
+    let terrain = map.blocks.iter().filter(|b| {
         block_has_displacement(b)
             && !is_skybox_ring_block(b)
             && sky_z.is_none_or(|sz| {
@@ -364,15 +365,14 @@ pub fn hidden_ground_in_the_way(map: &Map) -> Vec<(String, Option<Block>)> {
                     !seal_ref_z.is_finite() || (cz - seal_ref_z).abs() <= (cz - sz).abs()
                 })
             })
-    }) {
-        surface_points(block, POINTS_HU, |p| {
-            for (low, (_, _, b)) in lowest.iter_mut().zip(&hidden) {
-                if p.x > b.min.x && p.x < b.max.x && p.y > b.min.y && p.y < b.max.y {
-                    *low = low.min(p.z);
-                }
+    });
+    visible_surface_points(map, &terrain.collect::<Vec<_>>(), |p| {
+        for (low, (_, _, b)) in lowest.iter_mut().zip(&hidden) {
+            if p.x > b.min.x && p.x < b.max.x && p.y > b.min.y && p.y < b.max.y {
+                *low = low.min(p.z);
             }
-        });
-    }
+        }
+    });
     hidden
         .iter()
         .zip(lowest)

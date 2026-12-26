@@ -362,7 +362,7 @@ fn compute_max_content_z(playable: &[&Block], map: &Map) -> f64 {
     if max_z.is_finite() { max_z } else { 256.0 }
 }
 
-fn is_non_spatial_or_atmo_entity(cls: &str) -> bool {
+pub(crate) fn is_non_spatial_or_atmo_entity(cls: &str) -> bool {
     matches!(
         cls,
         "sky_camera"

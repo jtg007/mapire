@@ -46,6 +46,7 @@ mod flat_floor;
 mod geometry;
 mod glb_collision;
 mod glb_collision_hull;
+mod ground_layers;
 mod hill_blockers;
 mod hill_limits;
 mod hotspot_uv;

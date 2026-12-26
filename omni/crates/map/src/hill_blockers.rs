@@ -13,8 +13,9 @@ use std::ops::Range;
 
 use glam::{DVec2, DVec3};
 
-use crate::battlefield_area::{POINTS_HU, surface_points, terrain_of_battlefield};
+use crate::battlefield_area::terrain_of_battlefield;
 use crate::boundary_wall::is_tall_clip_wall;
+use crate::ground_layers::{NO_GROUND, visible_ground_cells};
 use crate::hill_limits::HILL_LIMIT_PREFIX;
 use crate::model::{Block, Entity, Map};
 use crate::skybox_ring::SKYBOX_RING_TAG_KEY;
@@ -115,8 +116,6 @@ struct Cells {
     rows: usize,
     range: Vec<(f64, f64)>,
 }
-
-const NO_GROUND: (f64, f64) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
 
 impl Cells {
     fn new(area: &HillArea) -> Option<Self> {
@@ -263,27 +262,8 @@ pub fn trim_hill_core(map: &Map, core: &Block) -> Vec<Block> {
 fn cells_of(map: &Map) -> Option<(Cells, HillArea)> {
     let (area, blocks) = terrain_of_battlefield(map)?;
     let mut cells = Cells::new(&area)?;
-    for block in blocks {
-        surface_points(block, POINTS_HU, |p| {
-            let q = (p.truncate() / CELL_HU - cells.first).floor();
-            // A point on the border between two cells belongs to both.
-            for (dx, dy) in [(0.0, 0.0), (-1.0, 0.0), (0.0, -1.0), (-1.0, -1.0)] {
-                let c = DVec2::new(q.x + dx, q.y + dy);
-                let edge = (c + 1.0) * CELL_HU + cells.first * CELL_HU;
-                if (dx < 0.0 && p.x > edge.x + 1.0) || (dy < 0.0 && p.y > edge.y + 1.0) {
-                    continue;
-                }
-                if c.x >= 0.0 && c.y >= 0.0 && c.x < cells.cols as f64 && c.y < cells.rows as f64 {
-                    let cell = &mut cells.range[c.y as usize * cells.cols + c.x as usize];
-                    *cell = if *cell == NO_GROUND {
-                        (p.z, p.z)
-                    } else {
-                        (cell.0.min(p.z), cell.1.max(p.z))
-                    };
-                }
-            }
-        });
-    }
+    let count = (cells.cols, cells.rows);
+    cells.range = visible_ground_cells(map, &blocks, cells.first, count, CELL_HU);
     Some((cells, area))
 }
 
