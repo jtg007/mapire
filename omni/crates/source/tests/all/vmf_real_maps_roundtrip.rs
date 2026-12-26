@@ -279,16 +279,18 @@ fn repo_vmf_fixtures_roundtrip_cleanly() {
         panic!("repo root not found on Linux");
     };
     let fixtures = [
-        "tests/fixtures/vmf/minimal_valid.vmf",
-        "tests/fixtures/vmf/comments.vmf",
+        "omni/crates/source/tests/fixtures/vmf/minimal_valid.vmf",
+        "omni/crates/source/tests/fixtures/vmf/comments.vmf",
     ];
     for rel in fixtures {
         let path = root.join(rel);
         let parsed = read_vmf(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
         assert_vmf_map_roundtrip_lossless(rel, &parsed);
     }
-    let dup_raw = std::fs::read_to_string(root.join("tests/fixtures/vmf/duplicate_keys.vmf"))
-        .expect("read duplicate_keys.vmf");
+    let dup_raw = std::fs::read_to_string(
+        root.join("omni/crates/source/tests/fixtures/vmf/duplicate_keys.vmf"),
+    )
+    .expect("read duplicate_keys.vmf");
     let dup_tree =
         omni_source::vmf::parser::parse_raw_tree(&dup_raw).expect("parse duplicate_keys");
     assert!(!dup_tree.blocks.is_empty());

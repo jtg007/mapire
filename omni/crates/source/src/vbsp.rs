@@ -73,7 +73,7 @@ impl fmt::Display for VbspError {
             Self::RepoRootNotFound => {
                 write!(
                     f,
-                    "unable to locate repository root containing `source/compiler/__main__.py`"
+                    "unable to locate repository root containing `omni/Cargo.toml`"
                 )
             }
             Self::PythonNotFound(root) => {
@@ -115,7 +115,7 @@ impl From<std::io::Error> for VbspError {
     }
 }
 
-/// Locate the repository root containing `source/compiler/__main__.py` (used for legacy config lookup).
+/// Locate the repository root containing `omni/Cargo.toml`.
 pub fn discover_repo_root() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(cwd) = env::current_dir() {
@@ -127,12 +127,7 @@ pub fn discover_repo_root() -> Option<PathBuf> {
 
     for start in candidates {
         for ancestor in start.ancestors() {
-            if ancestor
-                .join("source")
-                .join("compiler")
-                .join("__main__.py")
-                .is_file()
-            {
+            if ancestor.join("omni").join("Cargo.toml").is_file() {
                 return Some(ancestor.to_path_buf());
             }
         }

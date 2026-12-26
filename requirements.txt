@@ -1,2 +1,0 @@
-# Mapire runtime dependencies (delegates to config/requirements.txt; aligned with pyproject.toml)
--r config/requirements.txt

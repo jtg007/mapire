@@ -1,58 +1,28 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[cod]
-*$py.class
-
-# Virtual environments
-venv/
-.venv/
-env/
-ENV/
-
 # IDE
 .vscode/
 .idea/
 *.swp
 *.swo
 
-# Generated files
-output/
-*.bsp
-*.vmf
-!tests/fixtures/vmf/*.vmf
-*.png
-!docs/screenshots/*.png
-*.raw
-
-# PyInstaller & native Rust build outputs
-*.spec.bak
-dist/
-dist-wheels/
-build/
-native/mapire_native/target/
-
 # OS files
 .DS_Store
 Thumbs.db
 
-# Python
-*.egg-info/
-*.egg
-
-# Config with user paths (keep config.json.dist)
-config/config.json
-
-# Test files
-*.log
-
-# Local generated candidates, compile outputs and release bundles
+# Generated files & local caches
+.cache/
+output/
+dist/
+build/
 temp/
 tmp/
+*.bsp
+*.vmf
+*.png
+!docs/screenshots/*.png
+*.raw
+*.log
 
-# Local knowledge graph cache and outputs
-graphify-out/
-
-# Omni (new Rust editor)
+# Omni (Mapire 3 Rust workspace)
 !omni/**/*.vmf
 !omni/**/*.png
 omni/target/
@@ -63,9 +33,6 @@ omni/**/.local/
 saves/
 
 # Internal planning docs & local showcase examples
-AUDIT_REPORT.md
-HANDOFF.md
-TODO.md
 MASTERPLAN_AENDERUNGEN.md
 ULTIMATE_EDITOR_MASTERPLAN.md
 omni/BAUPLAN.md

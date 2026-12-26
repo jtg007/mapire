@@ -2,9 +2,8 @@
 * text=auto eol=lf
 
 # Source code, configs, docs, and Source Engine text assets/fixtures: always LF
-*.py text eol=lf
-*.pyi text eol=lf
 *.rs text eol=lf
+*.wgsl text eol=lf
 Cargo.lock text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
@@ -19,10 +18,8 @@ Cargo.lock text eol=lf
 *.cfg text eol=lf
 *.rad text eol=lf
 *.res text eol=lf
-*.spec text eol=lf
 *.desktop text eol=lf
 *.svg text eol=lf
-*.qss text eol=lf
 *.ini text eol=lf
 .gitattributes text eol=lf
 .gitignore text eol=lf
@@ -53,22 +50,4 @@ Cargo.lock text eol=lf
 *.gz binary
 *.AppImage binary
 
-# Graphify custom merge driver
-graphify-out/graph.json merge=graphify
-
-# GitHub Linguist: accurately reflect Mapire 3 (Rust + WGSL) and exclude legacy Mapire 2.3 tree
 *.rs linguist-language=Rust
-core/** linguist-vendored
-source/** linguist-vendored
-ui/** linguist-vendored
-tools/** linguist-vendored
-tests/** linguist-vendored
-native/** linguist-vendored
-packaging/** linguist-vendored
-config/** linguist-vendored
-build_exe.py linguist-vendored
-build_appimage.py linguist-vendored
-mapire.spec linguist-vendored
-terrain.sh linguist-vendored
-terrain.ps1 linguist-vendored
-mapire.bat linguist-vendored

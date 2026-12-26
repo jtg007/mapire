@@ -199,46 +199,6 @@ cargo xtask check                         # Arch, line limits, fmt, clippy, test
 
 ---
 
-## Migrating from Mapire 2
-
-Have existing Mapire 2 `.tgv2.json` projects? Convert them into complete `.vmf` maps (terrain, bases, props, roads, lighting, and custom materials) and import them straight into Mapire 3:
-
-```bash
-python -m tools.export_omni_map my_map.tgv2.json
-mapire-cli import my_map_omni.vmf my_map.mapire
-```
-
-<details>
-<summary>Legacy Mapire 2.3 (Python / PySide6) &amp; Repository Layout</summary>
-<br />
-
-The previous Python 3.11+ / PySide6 edition (`core/`, `source/`, `ui/`, `native/`, `tools/`) and its **[Wiki](wiki/Home.md)** / **[Changelog](wiki/Changelog.md)** remain in this repository for existing workflows.
-
-```bash
-# Linux (Ubuntu / Mint / Debian: sudo apt install python3-venv libxcb-cursor0)
-./terrain.sh --setup-v2
-./terrain.sh --doctor
-./terrain.sh --repair-v2
-./terrain.sh
-
-# Windows (PowerShell) or direct Python
-.\terrain.ps1 -Setup && .\terrain.ps1
-python -m ui
-```
-
-```text
-omni/       Mapire 3 native Rust + wgpu workspace (10 crates, xtask, Windows/Linux packaging)
-core/       Legacy Mapire 2.3 domain logic
-source/     Legacy Mapire 2.3 Source Engine I/O & compiler bridge
-ui/         Legacy Mapire 2.3 PySide6 + OpenGL 3.3 desktop app
-tools/      Migration (export_omni_map.py) & release utilities
-wiki/       Documentation & Changelog
-```
-
-</details>
-
----
-
 ## License
 
 Released under the [MIT License](LICENSE). *Empires*, *Source*, and *Hammer* belong to their respective owners; Mapire is an independent community project.
