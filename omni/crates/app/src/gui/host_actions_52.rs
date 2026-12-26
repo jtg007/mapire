@@ -47,6 +47,7 @@ impl StudioHost {
             self.ui_state.studio_42b.world_63b.open = false;
             self.ui_state.studio_42b.assets_71a.open = false;
             self.ui_state.studio_42b.rescue_73.open = false;
+            self.ui_state.studio_42b.opt.close_overlay();
             self.ui_state.show_tie_entity_popover = false;
             self.ui_state.show_brush_ops_popover = false;
             self.ui_state.show_arch_shapes_popover = false;

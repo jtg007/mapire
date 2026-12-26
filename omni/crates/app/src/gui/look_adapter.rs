@@ -7,7 +7,7 @@ use glam::DVec3;
 use omni_session::{
     Aabb, ChalkAuthor, ChalkKind, ChalkMarker, LookCapture, LookProvider, LookRequest, Map,
     Session, TERRAIN_SEAL_NAME, block_has_displacement, is_skybox_ring_block,
-    sample_displacement_height_at,
+    sample_displacement_height_at, skybox_exclusion_aabbs,
 };
 use omni_view::{
     Camera, ChalkOverlay, ChalkOverlayKind, ContactSheetOptions, DisplayMode, OffscreenRenderer,
@@ -300,19 +300,42 @@ fn is_atmosphere_helper_entity(classname: &str) -> bool {
 }
 
 /// Computes playable interior bounds for camera framing, excluding invisible shell walls,
-/// buried `terrain_seal` slabs, 3D skybox chamber rings/props, and high-altitude atmosphere
-/// helpers while expanding displacement blocks & StudioMDL props to their exact 3D heights.
-pub(crate) fn compute_map_bounds(map: &Map) -> Aabb {
+/// buried `terrain_seal` slabs, detached 3D skybox compartments (both Mapire-tagged and external
+/// Hammer VMFs), corrupt out-of-world outlier coordinates, and high-altitude atmosphere helpers.
+pub fn compute_map_bounds(map: &Map) -> Aabb {
+    const MAX_PLAYABLE_COORD_HU: f64 = 33_000.0;
     let mut min = DVec3::splat(f64::INFINITY);
     let mut max = DVec3::splat(f64::NEG_INFINITY);
     let mut any = false;
     let model_bounds = collect_entity_model_bounds(map);
-    let sky_cam_z = map
+    let sky_boxes = skybox_exclusion_aabbs(map);
+    let sky_cam_pos = map
         .entities
         .iter()
         .find(|e| e.classname.eq_ignore_ascii_case("sky_camera"))
         .and_then(|e| e.origin())
-        .map(|o| o.z);
+        .filter(|p| p.is_finite());
+    let in_3d_skybox = |pt: DVec3| -> bool {
+        if sky_boxes.iter().any(|(lo, hi)| {
+            pt.x >= lo[0] - 64.0
+                && pt.x <= hi[0] + 64.0
+                && pt.y >= lo[1] - 64.0
+                && pt.y <= hi[1] + 64.0
+                && pt.z >= lo[2] - 64.0
+                && pt.z <= hi[2] + 64.0
+        }) {
+            return true;
+        }
+        if let Some(sc) = sky_cam_pos {
+            let detached = sc.z < -1024.0 || sc.length() > 2048.0;
+            if detached && pt.distance(sc) < 1536.0 {
+                return true;
+            }
+        }
+        false
+    };
+    let in_world_range =
+        |pt: DVec3| pt.is_finite() && pt.abs().max_element() <= MAX_PLAYABLE_COORD_HU;
 
     for block in map
         .blocks
@@ -326,6 +349,10 @@ pub(crate) fn compute_map_bounds(map: &Map) -> Aabb {
             continue;
         }
         if let Some(b) = displacement_world_bounds(block).or_else(|| block.bounds().ok()) {
+            let c = b.center();
+            if in_3d_skybox(c) || !in_world_range(b.min) || !in_world_range(b.max) {
+                continue;
+            }
             min = min.min(b.min);
             max = max.max(b.max);
             any = true;
@@ -336,10 +363,7 @@ pub(crate) fn compute_map_bounds(map: &Map) -> Aabb {
             continue;
         }
         if let Some(o) = ent.origin() {
-            if let Some(sz) = sky_cam_z
-                && (o.z - sz).abs() < 1024.0
-                && sz < -1024.0
-            {
+            if !in_world_range(o) || in_3d_skybox(o) {
                 continue;
             }
             let key = entity_model_lookup_key(ent);

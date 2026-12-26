@@ -170,11 +170,7 @@ impl MsaaAttachments {
                 resolve_target: (!defer_resolve_for_gizmo).then_some(target_view),
                 ops: wgpu::Operations {
                     load: color_load,
-                    store: if defer_resolve_for_gizmo {
-                        wgpu::StoreOp::Store
-                    } else {
-                        wgpu::StoreOp::Discard
-                    },
+                    store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {

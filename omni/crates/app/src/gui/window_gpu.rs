@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use omni_session::GraphicsBackend;
 use omni_view::{ViewRenderer, ViewportTarget};
 use winit::dpi::LogicalSize;
 use winit::event_loop::ActiveEventLoop;
@@ -44,6 +45,8 @@ pub(crate) struct GpuWindowState {
     pub(crate) device: wgpu::Device,
     pub(crate) instance: wgpu::Instance,
     pub(crate) window: Arc<Window>,
+    pub(crate) active_gpu_info: String,
+    pub(crate) fallback_notice: Option<String>,
     pub(crate) last_frame_instant: Instant,
 }
 
@@ -103,40 +106,131 @@ fn window_attributes() -> WindowAttributes {
     attributes
 }
 
-pub(crate) fn init_gpu_window(event_loop: &ActiveEventLoop) -> Result<GpuWindowState, String> {
+fn is_running_under_wine() -> bool {
+    cfg!(windows)
+        && (std::env::var_os("WINELOADER").is_some()
+            || std::env::var_os("WINEPREFIX").is_some()
+            || std::path::Path::new(r"C:\windows\system32\winevulkan.dll").exists())
+}
+
+fn backend_candidates(preferred: GraphicsBackend) -> Vec<(wgpu::Backends, GraphicsBackend)> {
+    let mut out = Vec::new();
+    let mut push_unique = |b: wgpu::Backends, k: GraphicsBackend| {
+        if !out.iter().any(|&(eb, _)| eb == b) {
+            out.push((b, k));
+        }
+    };
+    match preferred {
+        GraphicsBackend::Vulkan => push_unique(wgpu::Backends::VULKAN, GraphicsBackend::Vulkan),
+        GraphicsBackend::Dx12 => push_unique(wgpu::Backends::DX12, GraphicsBackend::Dx12),
+        GraphicsBackend::Gl => push_unique(wgpu::Backends::GL, GraphicsBackend::Gl),
+        GraphicsBackend::Auto => {
+            if let Some(env_b) = wgpu::Backends::from_env() {
+                push_unique(env_b, GraphicsBackend::Auto);
+            }
+        }
+    }
+    if cfg!(windows) {
+        if is_running_under_wine() {
+            push_unique(wgpu::Backends::VULKAN, GraphicsBackend::Vulkan);
+            push_unique(wgpu::Backends::DX12, GraphicsBackend::Dx12);
+            push_unique(wgpu::Backends::GL, GraphicsBackend::Gl);
+        } else {
+            push_unique(wgpu::Backends::DX12, GraphicsBackend::Dx12);
+            push_unique(wgpu::Backends::VULKAN, GraphicsBackend::Vulkan);
+            push_unique(wgpu::Backends::GL, GraphicsBackend::Gl);
+        }
+    } else {
+        push_unique(wgpu::Backends::VULKAN, GraphicsBackend::Vulkan);
+        push_unique(wgpu::Backends::GL, GraphicsBackend::Gl);
+    }
+    out
+}
+
+pub(crate) fn init_gpu_window(
+    event_loop: &ActiveEventLoop,
+    preferred: GraphicsBackend,
+) -> Result<GpuWindowState, String> {
     let window = Arc::new(
         event_loop
             .create_window(window_attributes())
             .map_err(|err| format!("create window: {err}"))?,
     );
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(
-        Box::new(event_loop.owned_display_handle()),
-    ));
-    let surface = instance
-        .create_surface(Arc::clone(&window))
-        .map_err(|err| format!("create wgpu surface: {err}"))?;
-    let req_adapter = |power_preference, force_fallback_adapter| {
-        let req = wgpu::RequestAdapterOptions {
-            power_preference,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter,
-            ..Default::default()
-        };
-        block_on_simple(instance.request_adapter(&req)).ok()
-    };
-    let adapter = req_adapter(wgpu::PowerPreference::HighPerformance, false)
-        .or_else(|| req_adapter(wgpu::PowerPreference::LowPower, true))
-        .ok_or_else(|| "request GPU adapter: no compatible adapter found".to_owned())?;
-    let (device, queue) = block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("omni_window_device"),
-        ..Default::default()
-    }))
-    .map_err(|err| format!("request GPU device: {err}"))?;
+    let mut last_err = String::from("no compatible GPU adapter found");
+    let candidates = backend_candidates(preferred);
+    let mut chosen = None;
+    // Try hardware adapters across ALL candidate backends before falling back to software WARP/llvmpipe.
+    'search: for force_fallback_adapter in [false, true] {
+        for (idx, &(backends, kind)) in candidates.iter().enumerate() {
+            let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
+                event_loop.owned_display_handle(),
+            ));
+            desc.backends = backends;
+            let instance = wgpu::Instance::new(desc);
+            let Ok(surface) = instance.create_surface(Arc::clone(&window)) else {
+                last_err = format!("create surface for {}", kind.label());
+                continue;
+            };
+            let req_adapter = |power_preference| {
+                let req = wgpu::RequestAdapterOptions {
+                    power_preference,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter,
+                    ..Default::default()
+                };
+                block_on_simple(instance.request_adapter(&req)).ok()
+            };
+            let adapter = if force_fallback_adapter {
+                req_adapter(wgpu::PowerPreference::LowPower)
+            } else {
+                req_adapter(wgpu::PowerPreference::HighPerformance)
+                    .or_else(|| req_adapter(wgpu::PowerPreference::LowPower))
+            };
+            let Some(adapter) = adapter else {
+                last_err = format!("no GPU adapter for {}", kind.label());
+                continue;
+            };
+            let Ok((device, queue)) =
+                block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("omni_window_device"),
+                    ..Default::default()
+                }))
+            else {
+                last_err = format!("request GPU device for {}", kind.label());
+                continue;
+            };
+            let size = window.inner_size();
+            let Some(surface_config) =
+                surface.get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            else {
+                last_err = format!("unsupported surface config for {}", kind.label());
+                continue;
+            };
+            let fallback_notice = (idx > 0 && preferred != GraphicsBackend::Auto).then(|| {
+                format!(
+                    "Requested {} renderer was unavailable; using {:?} instead.",
+                    preferred.label(),
+                    adapter.get_info().backend
+                )
+            });
+            chosen = Some((
+                instance,
+                surface,
+                adapter,
+                device,
+                queue,
+                surface_config,
+                fallback_notice,
+            ));
+            break 'search;
+        }
+    }
+    let (instance, surface, adapter, device, queue, mut surface_config, fallback_notice) =
+        chosen.ok_or_else(|| format!("request GPU adapter: {last_err}"))?;
+    let info = adapter.get_info();
+    let active_gpu_info = format!("{:?} · {}", info.backend, info.name);
 
     let size = window.inner_size();
-    let mut surface_config = surface
-        .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-        .ok_or_else(|| "surface is not supported by selected GPU adapter".to_owned())?;
     let caps = surface.get_capabilities(&adapter);
     if let Some(non_srgb) = caps.formats.iter().copied().find(|f| !f.is_srgb()) {
         surface_config.format = non_srgb;
@@ -180,6 +274,8 @@ pub(crate) fn init_gpu_window(event_loop: &ActiveEventLoop) -> Result<GpuWindowS
         device,
         instance,
         window,
+        active_gpu_info,
+        fallback_notice,
         last_frame_instant: Instant::now(),
     })
 }

@@ -96,6 +96,7 @@ pub fn push_61a_search_hits(q: &str, de: bool, hits: &mut Vec<SearchHit>) {
     crate::gui::studio_72_state::push_72_search_hits(q, de, hits);
     crate::gui::studio_73_state::push_73_search_hits(q, de, hits);
     crate::gui::studio_81_state::push_81_search_hits(q, de, hits);
+    crate::gui::studio_opt_state::push_opt_search_hits(q, de, hits);
 }
 
 /// Resolves `__omni_52:*`, `__omni_53:*`, and `__omni_61a:*` Quick Search sentinel IDs.
@@ -129,6 +130,9 @@ pub fn dispatch_search_sentinel(id: &str) -> Option<UiAction> {
     }
     if let Some(a81) = crate::gui::studio_81_state::action81_from_search_id(id) {
         return Some(a81);
+    }
+    if let Some(aopt) = crate::gui::studio_opt_state::action_opt_from_search_id(id) {
+        return Some(aopt);
     }
     match id {
         SEARCH_VOXEL_LEAK_RADAR_ID => Some(UiAction::Action61a(UiAction61a::RunVoxelLeakRadar)),

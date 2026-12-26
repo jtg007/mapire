@@ -149,6 +149,7 @@ pub(crate) fn draw_central_sheets_and_overlays(
     crate::gui::tactics_sym_sheet::draw_tactics_sym_sheet(ctx, panel_rect, state, session, actions);
     crate::gui::release_sheet::draw_release_sheet(ctx, panel_rect, state, session, actions);
     crate::gui::world_63b_sheet::draw_world_63b_sheet(ctx, panel_rect, state, session, actions);
+    crate::gui::opt_sheet::draw_opt_sheet(ctx, panel_rect, state, session, actions);
     crate::gui::assets_71a_sheet::draw_assets_71a_sheet(ctx, panel_rect, state, session, actions);
     crate::gui::rescue_73_sheet::draw_rescue_73_sheet(ctx, panel_rect, state, session, actions);
     crate::gui::settings_sheet::draw_settings_sheet(ctx, panel_rect, state, actions);

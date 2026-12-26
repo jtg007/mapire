@@ -72,9 +72,11 @@ mod host_actions_73_apply;
 mod host_actions_73_workers;
 mod host_actions_81;
 mod host_actions_dispatch;
+mod host_actions_opt;
 mod host_files;
 mod host_models;
 mod host_nudge;
+mod host_overlays;
 mod host_play;
 mod host_playtest_72;
 mod host_settings;
@@ -109,6 +111,9 @@ mod measure_overlay_2d;
 mod minimap_dock_2d;
 mod minimap_editor_canvas;
 mod minimap_editor_panel;
+mod opt_sheet;
+mod opt_sheet_tabs;
+mod opt_sheet_tabs_more;
 mod overlays;
 mod particle_preview_card;
 mod particle_viewport;
@@ -152,6 +157,7 @@ mod studio_73_state;
 mod studio_81_state;
 mod studio_controls;
 mod studio_controls_chips;
+mod studio_opt_state;
 pub mod surface_images;
 mod surface_images_ui;
 mod tactics_sym_sheet;
@@ -167,6 +173,7 @@ mod tools_drag_subobj;
 mod tools_draw_box;
 mod tools_helpers;
 mod tools_measure;
+mod tools_opt;
 mod tools_polygon;
 mod tools_shortcuts;
 mod tools_terrain;
@@ -201,9 +208,10 @@ pub use keymap_profiles::{
     KeymapProfile, bindings_for_profile, cheat_sheet_rows_for_profile, lookup_logical_for_profile,
     shortcut_hint_for_profile, validate_profile_table,
 };
-pub use look_adapter::{ViewLookProvider, capture_map_png_to_file};
+pub use look_adapter::{ViewLookProvider, capture_map_png_to_file, compute_map_bounds};
 pub use minimap_editor_canvas::pick_top_annotation_to_erase as pick_minimap_erase_target;
 pub use presets::{SmartPreset, build_practice_room_commands};
+pub use settings_state::SettingsAction;
 pub use shortcuts::{
     FlyKey, KeyTrigger, LogicalKey, ShortcutAction, ShortcutBinding, all_bindings,
     cheat_sheet_rows, lookup_logical, validate_shortcut_table,
@@ -246,6 +254,7 @@ pub use studio_73_state::{
     RebaseModeChoice, Rescue73State, Rescue73Tab, Rescue73WorkerStatus, UiAction73,
 };
 pub use studio_81_state::{CHALK_PALETTE, ChalkToolState, UiAction81};
+pub use studio_opt_state::{OptDrawMode, OptTab, StudioOptState, UiActionOpt};
 pub use theme::apply_terrain_forge_theme;
 pub use tools::ToolController;
 pub use visgroup_classify::{

@@ -21,6 +21,7 @@ use crate::exec_io_vis_cordon::{exec_set_connections, exec_set_cordon, exec_visg
 use crate::exec_modify::{
     exec_batch_set, exec_delete, exec_move, exec_rename, exec_set, exec_texture,
 };
+use crate::exec_opt::exec_optimize_map;
 use crate::exec_overlay_clip::exec_clip_block;
 use crate::exec_overlays::exec_overlays;
 use crate::exec_polygon::exec_polygon_block;
@@ -398,6 +399,7 @@ pub(crate) fn execute_single(ctx: &mut ExecContext<'_>, cmd: &Command) -> Result
         | Command::ApplyScaledPropBake(_) => exec_bake_71b(ctx, &cmd_bytes, cmd),
         Command::RebaseMap(_) | Command::ApplyBspRescue(_) => exec_73(ctx, cmd),
         Command::PlaceOverlay(_) | Command::EditOverlay(_) => exec_overlays(ctx, &cmd_bytes, cmd),
+        Command::OptimizeMap(spec) => exec_optimize_map(ctx, &cmd_bytes, spec),
         Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled by History::apply"),
     }
 }

@@ -15,6 +15,8 @@ mod images_and_keyboard_editing;
 mod insert_place;
 mod landscape_props;
 mod live_mouse_editing;
+mod map_opt_acceptance;
+mod map_opt_visual_qa;
 mod mcp_stdio;
 mod onboarding_ux_3_2c;
 mod paket_42a_acceptance;

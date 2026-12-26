@@ -14,6 +14,7 @@ use crate::describe_commands_71a::{describe_command_71a, expected_command_shape_
 use crate::describe_commands_71b::{describe_command_71b, expected_command_shape_71b};
 use crate::describe_commands_73::{describe_command_73, expected_command_shape_73};
 use crate::describe_commands_81::{describe_command_81, expected_command_shape_81};
+use crate::describe_commands_opt::{describe_command_opt, expected_command_shape_opt};
 use crate::describe_commands_overlay::{describe_command_overlay, expected_command_shape_overlay};
 use crate::error::SessionError;
 
@@ -90,6 +91,7 @@ const COMMAND_TOPICS: &[&str] = &[
     "apply_scaled_prop_bake",
     "rebase_map",
     "apply_bsp_rescue",
+    "optimize_map",
     "chalk",
     "undo",
     "redo",
@@ -147,6 +149,7 @@ pub fn expected_command_shape(cmd: &str) -> Option<&'static str> {
             .or_else(|| expected_command_shape_71b(other))
             .or_else(|| expected_command_shape_73(other))
             .or_else(|| expected_command_shape_81(other))
+            .or_else(|| expected_command_shape_opt(other))
             .or_else(|| expected_command_shape_overlay(other)),
     }
 }
@@ -486,6 +489,7 @@ pub(crate) fn describe_command(name: &str) -> Result<DescribeResult, SessionErro
             .or_else(|| describe_command_71b(&lower))
             .or_else(|| describe_command_73(&lower))
             .or_else(|| describe_command_81(&lower))
+            .or_else(|| describe_command_opt(&lower))
             .or_else(|| describe_command_overlay(&lower))
         {
             Some(entry) => entry,

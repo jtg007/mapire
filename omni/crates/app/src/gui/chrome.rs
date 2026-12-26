@@ -139,6 +139,7 @@ pub enum UiAction {
     Action72(crate::gui::studio_72_state::UiAction72),
     Action73(crate::gui::studio_73_state::UiAction73),
     Action81(crate::gui::studio_81_state::UiAction81),
+    ActionOpt(crate::gui::studio_opt_state::UiActionOpt),
 }
 
 /// Live count of rendered controls for `BAUPLAN.md` section 11 control-budget enforcement.

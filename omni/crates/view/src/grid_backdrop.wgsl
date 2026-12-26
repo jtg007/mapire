@@ -87,6 +87,24 @@ fn eval_studio_backdrop(ray_dir: vec3<f32>, sun_dir: vec3<f32>, mode: f32) -> ve
     return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn compute_ray_dir(ndc: vec2<f32>) -> vec3<f32> {
+    let p_near = unproject_world(ndc, 0.0);
+    let p_mid = unproject_world(ndc, 0.5);
+    let raw_dir = p_mid - p_near;
+    let raw_len_sq = dot(raw_dir, raw_dir);
+    if raw_len_sq > 1e-6 {
+        return raw_dir * inverseSqrt(raw_len_sq);
+    }
+    let fwd_raw = cam.cam_forward_aspect.xyz;
+    let fwd = select(vec3<f32>(0.65, 0.65, -0.38), normalize(fwd_raw), dot(fwd_raw, fwd_raw) > 1e-6);
+    let r_raw = cross(fwd, vec3<f32>(0.0, 0.0, 1.0));
+    let right = select(vec3<f32>(1.0, 0.0, 0.0), normalize(r_raw), dot(r_raw, r_raw) > 1e-6);
+    let up = cross(right, fwd);
+    let aspect = max(cam.cam_forward_aspect.w, 0.1);
+    let tan_half = 0.7002075;
+    return normalize(fwd + right * (ndc.x * aspect * tan_half) + up * (ndc.y * tan_half));
+}
+
 @fragment
 fn fs_backdrop(in: FullscreenOut) -> @location(0) vec4<f32> {
     let view_code = cam.camera_pos_view.w;
@@ -95,10 +113,7 @@ fn fs_backdrop(in: FullscreenOut) -> @location(0) vec4<f32> {
     let has_skybox = (flags & 2u) != 0u;
     let dither = ign_dither(in.clip_pos.xy);
 
-    let p_near = unproject_world(in.ndc, 0.0);
-    let p_mid = unproject_world(in.ndc, 0.985);
-    let raw_dir = p_mid - p_near;
-    let ray_dir = normalize(select(vec3<f32>(0.0, 1.0, 0.0), raw_dir, dot(raw_dir, raw_dir) > 1e-12));
+    let ray_dir = compute_ray_dir(in.ndc);
     // Source world `(dx, dy, dz)` maps zero-rotation to WebGPU cube layers `[ft, bk, up, dn, rt, lf]`
     // via `vec3(dx, dz, dy)`. Sample unconditionally before any branch for strict WGSL uniformity.
     let cube_dir = vec3<f32>(ray_dir.x, ray_dir.z, ray_dir.y);
@@ -149,9 +164,7 @@ fn fs_grid(in: FullscreenOut) -> GridFragOut {
 
     // Perspective ray-plane intersection (`z = grid_z`).
     let ray_origin = cam.camera_pos_view.xyz;
-    let p_near = unproject_world(in.ndc, 0.0);
-    let p_mid = unproject_world(in.ndc, 0.985);
-    let ray_dir = normalize(p_mid - p_near);
+    let ray_dir = compute_ray_dir(in.ndc);
     let denom = select(ray_dir.z, 1e-5, abs(ray_dir.z) < 1e-5);
     let t_raw = (grid_z - ray_origin.z) / denom;
     let persp_valid = !is_ortho && abs(ray_dir.z) >= 1e-5 && t_raw > 0.0;
@@ -202,8 +215,8 @@ fn fs_grid(in: FullscreenOut) -> GridFragOut {
     // Calmer height-adaptive radial & grazing-angle fade in Perspective3D; full clarity in Ortho.
     let horiz_dist = length(persp_pos.xy - ray_origin.xy);
     let cam_h = max(abs(ray_origin.z - grid_z), 128.0);
-    let fade_start = clamp(cam_h * 2.0, 512.0, 3584.0);
-    let fade_end = clamp(cam_h * 8.5, 2400.0, 12288.0);
+    let fade_start = clamp(cam_h * 2.0, 512.0, 16384.0);
+    let fade_end = clamp(cam_h * 8.5, 2400.0, 65536.0);
     let dist_raw = 1.0 - smoothstep(fade_start, fade_end, horiz_dist);
     let dist_fade = select(dist_raw * dist_raw, 1.0, is_ortho);
     let grazing_fade = select(smoothstep(0.035, 0.22, abs(ray_dir.z)), 1.0, is_ortho);

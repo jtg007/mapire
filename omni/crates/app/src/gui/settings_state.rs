@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use omni_session::ToolStatus;
+use omni_session::{GraphicsBackend, ToolStatus};
 
 use crate::gui::i18n::Lang;
 use crate::gui::keymap_profiles::KeymapProfile;
@@ -20,6 +20,7 @@ pub enum SettingsAction {
     ToggleSheet,
     SetLang(Lang),
     SetKeymap(KeymapProfile),
+    SetRenderer(GraphicsBackend),
     PickFolder(SettingsFolder),
     /// Forget the picked folder and search automatically again.
     ResetFolder(SettingsFolder),
@@ -38,6 +39,9 @@ pub struct SettingsState {
     pub keymap_chosen: bool,
     /// Shows the expert cards of the World tab.
     pub show_advanced: bool,
+    pub renderer: GraphicsBackend,
+    /// Active GPU adapter and backend reported after window initialization (e.g. `"Vulkan · ..."`).
+    pub active_gpu_info: Option<String>,
     pub game_dir: Option<PathBuf>,
     pub compiler_dir: Option<PathBuf>,
     /// Result of the last background search; `None` while it has not finished yet.
@@ -56,6 +60,8 @@ impl Default for SettingsState {
             open: false,
             keymap_chosen: true,
             show_advanced: false,
+            renderer: GraphicsBackend::Auto,
+            active_gpu_info: None,
             game_dir: None,
             compiler_dir: None,
             tools: None,

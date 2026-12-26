@@ -63,7 +63,7 @@ pub fn usage_string() -> &'static str {
      mapire-cli export <project.mapire> <out.vmf>\n  \
      mapire-cli import <map.vmf> <project.mapire>\n  \
      mapire-cli mcp [--project <project.mapire> | --attach <endpoint>]\n  \
-     mapire-cli edit [project.mapire | map.vmf] [--new-empires[=<ground>[:<size>][:<sky>][:<seed>][:props=none|few|many]]] [--ipc <endpoint>] [--headless-screenshot <out.png>] [--lang en|de]"
+     mapire-cli edit [project.mapire | map.vmf] [--new-empires[=<ground>[:<size>][:<sky>][:<seed>][:props=none|few|many]]] [--ipc <endpoint>] [--headless-screenshot <out.png>] [--lang en|de] [--renderer auto|vulkan|dx12|gl]"
 }
 
 /// Parses CLI arguments (excluding the program name in `argv[0]`).
@@ -275,6 +275,30 @@ fn parse_edit_args(rest: &[OsString]) -> CliAction {
                     }
                 }
                 i += 2;
+            }
+            Some("--renderer") => {
+                let Some(val) = rest.get(i + 1).and_then(|v| v.to_str()) else {
+                    return CliAction::UnknownArgument(
+                        "missing `auto|vulkan|dx12|gl` after `--renderer`".to_string(),
+                    );
+                };
+                let Some(backend) = omni_session::GraphicsBackend::parse(val) else {
+                    return CliAction::UnknownArgument(format!(
+                        "unsupported `--renderer {val}` (use `auto`, `vulkan`, `dx12`, or `gl`)"
+                    ));
+                };
+                opts.renderer = Some(backend);
+                i += 2;
+            }
+            Some(arg) if arg.starts_with("--renderer=") => {
+                let val = &arg["--renderer=".len()..];
+                let Some(backend) = omni_session::GraphicsBackend::parse(val) else {
+                    return CliAction::UnknownArgument(format!(
+                        "unsupported `--renderer={val}` (use `auto`, `vulkan`, `dx12`, or `gl`)"
+                    ));
+                };
+                opts.renderer = Some(backend);
+                i += 1;
             }
             Some(flag) if flag.starts_with("--") => {
                 return CliAction::UnknownArgument(flag.to_string());

@@ -30,6 +30,7 @@ impl StudioHost {
             || self.try_execute_ui_action_72(action)
             || self.try_execute_ui_action_73(action)
             || self.try_execute_ui_action_81(action)
+            || self.try_execute_ui_action_opt(action)
     }
 
     pub(crate) fn exec_bump_release_version(&mut self) {

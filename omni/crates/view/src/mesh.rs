@@ -12,7 +12,7 @@ use crate::entity_bounds::{append_point_entity_icon, entity_color, entity_local_
 use crate::fgd_helpers::append_fgd_helper_edges;
 use crate::gizmo_scene::append_scene_gizmos;
 use crate::instancing::{ModelInstancePlacement, build_model_placement};
-use crate::mesh_block::append_block_geometry;
+use crate::mesh_block::{append_block_geometry, is_hidden_tool_entity};
 use crate::model_mesh::{
     ViewModelAsset, append_instanced_entity_overlays, entity_model_lookup_key, parse_source_angles,
     rotated_bounds_aabb,
@@ -264,7 +264,10 @@ impl SceneMeshBuilder {
                 continue;
             }
             let ent_selected = selection.selected_entities.contains(&entity.id);
-            if !ent_selected && is_hidden_limit(entity) {
+            if !ent_selected
+                && (is_hidden_limit(entity)
+                    || is_hidden_tool_entity(entity, show_tool_brushes, &selection.selected_blocks))
+            {
                 continue;
             }
             let accent = entity_color(&entity.classname);

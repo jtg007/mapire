@@ -5,6 +5,8 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 
+use omni_session::GraphicsBackend;
+
 use crate::gui::chrome::UiAction;
 use crate::gui::i18n::Lang;
 use crate::gui::keymap_profiles::KeymapProfile;
@@ -195,6 +197,28 @@ fn draw_body(ui: &mut Ui, cw: f32, state: &mut EditorUiState, actions: &mut Vec<
             emit(SettingsAction::OpenCompilerDownloadPage);
         }
     }
+
+    caption(
+        ui,
+        t(
+            "GRAFIK-RENDERER (3D-VIEWPORT)",
+            "GRAPHICS RENDERER (3D VIEWPORT)",
+        ),
+    );
+    let active_r = state.settings.renderer;
+    let renderers = GraphicsBackend::ALL.map(|r| seg((r.label(), active_r == r)));
+    if let Some(i) = segmented_switch(ui, "omni_settings_renderer", cw, 26.0, &renderers) {
+        emit(SettingsAction::SetRenderer(GraphicsBackend::ALL[i]));
+    }
+    let gpu_line = match &state.settings.active_gpu_info {
+        Some(info) => format!("{}: {info}", t("Aktiv", "Active")),
+        None => t(
+            "Bei leerem 3D-Viewport Vulkan oder OpenGL wählen und Mapire neu starten.",
+            "If the 3D viewport is blank, pick Vulkan or OpenGL and restart Mapire.",
+        )
+        .to_owned(),
+    };
+    ui.label(RichText::new(gpu_line).size(10.5).color(theme::TEXT_MUTED));
 
     caption(ui, t("ANSICHT", "VIEW"));
     checkbox(

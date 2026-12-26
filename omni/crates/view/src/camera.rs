@@ -221,17 +221,25 @@ impl Camera {
         let radius = (size.length() * 0.5).max(32.0);
         match self.kind {
             ViewKind::Perspective3D => {
+                if !self.yaw_rad.is_finite()
+                    || !self.pitch_rad.is_finite()
+                    || self.pitch_rad > -0.08
+                {
+                    self.yaw_rad = 40.0 * DEG_TO_RAD;
+                    self.pitch_rad = -24.0 * DEG_TO_RAD;
+                }
                 let half_fov = (self.fov_y_deg * 0.5 * DEG_TO_RAD).clamp(0.1, 1.4);
                 let sc = DVec2::from_angle(half_fov);
                 let sin_half = sc.y.max(0.1);
                 let dist = (radius / sin_half) * 1.15;
                 let (forward, _, _) = self.basis();
-                let dir = if forward.length_squared() > 0.5 {
+                let dir = if forward.length_squared() > 0.5 && forward.is_finite() {
                     forward
                 } else {
                     DVec3::new(0.65, 0.65, -0.38).normalize()
                 };
                 self.position = center - dir * dist;
+                self.far = (dist + radius * 3.0).max(DEFAULT_FAR_HU);
             }
             ViewKind::TopXY => {
                 self.position = center;

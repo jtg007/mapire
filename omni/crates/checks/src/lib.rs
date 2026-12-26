@@ -11,6 +11,7 @@ pub mod empires_fgd_traps;
 pub mod fgd_schema;
 pub mod model;
 pub mod mprefab_checks;
+mod opt_checks;
 pub mod overlay_checks;
 pub mod prop_bake_checks;
 pub mod spawn_stuck;
@@ -69,6 +70,7 @@ pub fn run_all_checks_with_context(
     overlay_checks::check_overlay_surfaces(map, &mut findings);
     findings.extend(atmo_vis_checks::check_atmo_vis_63b(map));
     battlefield_checks::check_battlefield(map, &mut findings);
+    opt_checks::check_map_optimization(map, &mut findings);
     findings.extend(mprefab_checks::check_mprefab_rules(map));
     findings.extend(prop_bake_checks::check_prop_bake_rules(map));
 

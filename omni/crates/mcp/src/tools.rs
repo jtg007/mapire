@@ -155,7 +155,7 @@ pub fn tool_definitions() -> Vec<Tool> {
             schema_obj(json!({
                 "type": "object",
                 "properties": {
-                    "focus": { "type": "string", "enum": ["rules", "terrain", "tactics", "economy", "io", "rescue", "all"] },
+                    "focus": { "type": "string", "enum": ["rules", "terrain", "tactics", "economy", "io", "rescue", "optimization", "all"] },
                     "target_players": { "type": "integer", "minimum": 2, "maximum": 64 },
                     "structural_grid_hu": { "type": "integer", "enum": [0, 16, 32, 64] },
                     "auto_fix": { "type": "boolean" },

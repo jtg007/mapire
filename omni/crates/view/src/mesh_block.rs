@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::DVec3;
-use omni_map::{Block, DisplacementGrid, is_hidden_helper, is_water_material};
+use omni_map::{Block, DisplacementGrid, Entity, is_hidden_helper, is_water_material};
 
 use crate::displacement::{
     block_has_displacement, displacement_world_bounds, effective_displacement,
@@ -257,6 +257,22 @@ fn append_polygon_edges(verts: &[DVec3], color: [f32; 4], out: &mut Vec<LineVert
         let b = verts[(i + 1) % n].as_vec3().to_array();
         push_line(out, a, b, color);
     }
+}
+
+/// Returns `true` for brush entities that are pure VIS/culling optimization volumes
+/// (`func_viscluster`, `func_occluder`) hidden unless "Show Tool Brushes" is enabled or selected.
+pub(crate) fn is_hidden_tool_entity(
+    entity: &Entity,
+    show_tool_brushes: bool,
+    selected_blocks: &BTreeSet<String>,
+) -> bool {
+    !show_tool_brushes
+        && (entity.classname.eq_ignore_ascii_case("func_viscluster")
+            || entity.classname.eq_ignore_ascii_case("func_occluder"))
+        && !entity
+            .blocks
+            .iter()
+            .any(|b| selected_blocks.contains(&b.id))
 }
 
 const HELPER_FACE_ALPHA: f32 = 0.3;

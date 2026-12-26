@@ -56,6 +56,7 @@ impl StudioHost {
         let st = &mut self.ui_state.settings;
         st.keymap_chosen = keymap.is_some();
         st.show_advanced = settings.show_advanced;
+        st.renderer = settings.renderer;
         st.game_dir.clone_from(&settings.game_dir);
         st.compiler_dir.clone_from(&settings.compiler_dir);
         st.recent_files.clone_from(&settings.recent_files);
@@ -304,6 +305,23 @@ impl StudioHost {
                 let id = profile.id().to_owned();
                 // An explicit choice is stored even when it equals the default profile.
                 self.write_settings(|s| s.keymap = Some(id));
+            }
+            SettingsAction::SetRenderer(renderer) => {
+                self.ui_state.settings.renderer = *renderer;
+                let chosen = *renderer;
+                self.write_settings(|s| s.renderer = chosen);
+                let msg = if self.ui_state.lang == Lang::De {
+                    format!(
+                        "Grafik-Renderer auf {} gesetzt — wird beim nächsten Start von Mapire aktiv.",
+                        chosen.label()
+                    )
+                } else {
+                    format!(
+                        "Graphics renderer set to {} — takes effect the next time you start Mapire.",
+                        chosen.label()
+                    )
+                };
+                self.ui_state.settings.notice = Some(msg);
             }
             SettingsAction::PickFolder(folder) => self.spawn_folder_picker(*folder),
             SettingsAction::ResetFolder(folder) => self.set_tool_folder(*folder, None),

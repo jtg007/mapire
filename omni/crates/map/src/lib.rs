@@ -51,6 +51,13 @@ mod hill_limits;
 mod hotspot_uv;
 mod lightmap_budget;
 mod lightmap_smooth;
+mod map_opt_audit;
+mod map_opt_cull;
+mod map_opt_cull_faces;
+mod map_opt_terrain;
+mod map_opt_vis;
+mod map_opt_vis_choke;
+mod map_opt_vis_manual;
 mod map_resize;
 mod map_zones;
 mod model;
@@ -234,6 +241,30 @@ pub use lightmap_smooth::{
     LightmapOptReport, MAX_SOURCE_LUXELS_PER_FACE, NodrawBlockRole, auto_smooth_blocks,
     face_luxel_dimensions, min_safe_lightmap_scale, nodraw_hidden_faces,
     nodraw_hidden_faces_scoped, optimize_lightmaps_64p,
+};
+pub use map_opt_audit::{MapOptimizationAudit, audit_map_optimization};
+pub use map_opt_cull::{
+    TOOL_AREAPORTAL, TOOL_BLACK, TOOL_OCCLUDER, convert_blocks_to_areaportal_window,
+    embed_occluders_in_targets, fix_occluder_edge_faces, plan_auto_wall_occluders,
+};
+pub use map_opt_cull_faces::{
+    MaterialBatchReport, PropFadeUpdate, analyze_material_and_prop_batching,
+    find_unseen_faces_for_nodraw, plan_consolidate_rare_materials, plan_raycast_prop_fades,
+};
+pub use map_opt_terrain::{
+    DISP_FLAG_NO_HULL_COLL, DISP_FLAG_NO_PHYSICS_COLL, DISP_FLAG_NO_RAY_COLL,
+    DISP_FLAGS_SKYBOX_NO_COLL, DispLodPlan, WaterTrimPlan, distinct_expensive_water_heights,
+    plan_adaptive_displacement_lod, plan_prop_physics_diet, plan_trim_buried_water,
+};
+pub use map_opt_vis::{
+    CHOKE_HINT_PREFIX, MANUAL_CHOKE_HINT_PREFIX, MANUAL_CHOKE_TAG, MANUAL_HILL_CORE_PREFIX,
+    MANUAL_VIS_CORE_TAG, VisBuildMode, VisPassConfig, VisPassPlan, build_sky_hint_block,
+    evaluate_vis_plane_benefit, is_choke_hint_block, is_vis_core_block, plan_vis_pass,
+};
+pub use map_opt_vis_manual::{
+    ManualCoreSnapPlan, VisXraySnapshot, build_manual_hill_core_polygon,
+    build_vertical_hint_curtain, compute_live_vis_xray, detect_poking_vis_cores,
+    snap_hill_cores_below_terrain,
 };
 pub use map_resize::{RESIZE_RANGE, lift_map, lift_off_origin, resize_map};
 pub use map_zones::{

@@ -42,6 +42,8 @@ pub struct GuiLaunchOptions {
     pub headless_screenshot: Option<PathBuf>,
     /// Explicit `--lang` override (`None` auto-detects the OS system locale `DE`/`EN`).
     pub lang: Option<Lang>,
+    /// Optional `--renderer` override (`auto|vulkan|dx12|gl`); `None` uses saved user setting.
+    pub renderer: Option<omni_session::GraphicsBackend>,
 }
 
 impl GuiLaunchOptions {
@@ -101,10 +103,12 @@ pub fn run_gui(opts: GuiLaunchOptions) -> Result<(), String> {
         host.remember_recent_file(opened);
     }
     host.set_look_provider(look_provider);
+    let preferred_renderer = opts.renderer.unwrap_or(settings.renderer);
     let mut app = OmniWindowApp {
         host,
         _ipc_server: ipc_server,
         gpu: None,
+        preferred_renderer,
         modifiers: ModifiersState::empty(),
         rmb_down: false,
         mouselook_cursor: MouselookCursor::default(),
@@ -130,6 +134,7 @@ struct OmniWindowApp {
     host: StudioHost,
     _ipc_server: IpcServer,
     gpu: Option<GpuWindowState>,
+    preferred_renderer: omni_session::GraphicsBackend,
     modifiers: ModifiersState,
     rmb_down: bool,
     mouselook_cursor: MouselookCursor,
@@ -212,8 +217,13 @@ impl ApplicationHandler for OmniWindowApp {
         if self.gpu.is_some() {
             return;
         }
-        match init_gpu_window(event_loop) {
+        match init_gpu_window(event_loop, self.preferred_renderer) {
             Ok(state) => {
+                self.host.ui_state.settings.active_gpu_info = Some(state.active_gpu_info.clone());
+                if let Some(notice) = state.fallback_notice.clone() {
+                    self.host.ui_state.compile_log.push(notice.clone());
+                    self.host.ui_state.settings.notice = Some(notice);
+                }
                 state.window.request_redraw();
                 self.gpu = Some(state);
             }

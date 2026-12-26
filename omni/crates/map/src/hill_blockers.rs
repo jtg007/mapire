@@ -58,11 +58,14 @@ pub fn is_hidden_helper(block: &Block) -> bool {
                 names.iter().any(|n| m.ends_with(n))
             })
     };
-    if block
-        .name
-        .as_deref()
-        .is_some_and(|n| n.starts_with(HILL_LIMIT_PREFIX))
-    {
+    if block.name.as_deref().is_some_and(|n| {
+        n.starts_with(HILL_LIMIT_PREFIX)
+            || n.starts_with(HILL_SKY_PREFIX)
+            || n == HILL_HINT_NAME
+            || n.starts_with(crate::map_opt_vis::CHOKE_HINT_PREFIX)
+            || n.starts_with("opt_occluder_")
+            || n.starts_with("apw_window_")
+    }) {
         return true;
     }
     let hint = only(&["toolshint", "toolsskip"]);
@@ -178,7 +181,9 @@ pub fn hill_state(map: &Map) -> HillState {
     let cores: Vec<_> = map
         .blocks
         .iter()
-        .filter(|b| named(b, HILL_CORE_PREFIX))
+        .filter(|b| {
+            named(b, HILL_CORE_PREFIX) || named(b, crate::map_opt_vis::MANUAL_HILL_CORE_PREFIX)
+        })
         .filter_map(|b| b.bounds().ok())
         .collect();
     let plane = map.blocks.iter().find(|b| named(b, HILL_HINT_NAME));

@@ -84,6 +84,7 @@ impl StudioHost {
                 .hover_xy
                 .take()
                 .is_some()
+                || self.ui_state.studio_42b.opt.hover_xy.take().is_some()
             {
                 self.bump_overlay();
             }
@@ -126,6 +127,7 @@ impl StudioHost {
                     ctrl,
                 } => {
                     if self.playtest_pointer_hover(view, norm, aspect)
+                        || self.try_opt_hover(&sess, view, norm, aspect)
                         || self.try_terrain_hover(&sess, view, norm, aspect)
                         || self.try_zone_hover(&sess, view, norm, aspect, ctrl)
                         || self.try_chalk_hover(&sess, view, norm, aspect)
@@ -156,6 +158,7 @@ impl StudioHost {
                     self.ui_state.active_pane = pane_kind_for_view(view);
                     if self.playtest_pointer_click(view, norm, aspect)
                         || self.try_pick_io_pipette(&sess, view, norm, aspect)
+                        || self.try_opt_click(&mut sess, view, norm, aspect)
                     {
                         continue;
                     }
@@ -195,7 +198,8 @@ impl StudioHost {
                     ctrl,
                     alt,
                 } => {
-                    if self.is_playtest_active() {
+                    if self.is_playtest_active() || self.ui_state.studio_42b.opt.draw_mode.is_some()
+                    {
                         continue;
                     }
                     self.ui_state.active_pane = pane_kind_for_view(view);
@@ -231,7 +235,8 @@ impl StudioHost {
                     aspect,
                     ctrl,
                 } => {
-                    if self.is_playtest_active() {
+                    if self.is_playtest_active() || self.ui_state.studio_42b.opt.draw_mode.is_some()
+                    {
                         continue;
                     }
                     if self.try_cordon_drag_move(view, norm, aspect, ctrl)
@@ -261,7 +266,8 @@ impl StudioHost {
                     shift,
                     ctrl,
                 } => {
-                    if self.is_playtest_active() {
+                    if self.is_playtest_active() || self.ui_state.studio_42b.opt.draw_mode.is_some()
+                    {
                         continue;
                     }
                     if self.try_cordon_drag_end(&mut sess)
@@ -293,6 +299,7 @@ impl StudioHost {
                     self.cancel_terrain_drag();
                     self.cancel_zone_draft();
                     self.cancel_chalk_drag();
+                    self.cancel_opt_draw();
                     self.tools.cancel();
                     self.bump_scene();
                 }
@@ -318,6 +325,7 @@ impl StudioHost {
         self.cancel_terrain_drag();
         self.cancel_zone_draft();
         self.cancel_chalk_drag();
+        self.cancel_opt_draw();
         self.end_camera_drag();
         self.ui_state.hovered_drop_path = None;
         if had_state {
@@ -341,6 +349,7 @@ impl StudioHost {
             self.cancel_terrain_drag();
             self.cancel_zone_draft();
             self.cancel_chalk_drag();
+            self.cancel_opt_draw();
             self.tools.clear_hover();
             self.ui_state.clear_sub_selection();
             if cur.tool != crate::gui::state::ToolKind::Terrain {

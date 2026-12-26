@@ -164,6 +164,8 @@ pub enum SuggestedFix {
     FillHills,
     /// Moves the hidden blocks below a generated landscape out of dug holes.
     LowerHiddenGround,
+    /// Converts thin non-blocking side/top/bottom faces on `func_occluder` brushes to `toolsnodraw`.
+    FixOccluderEdges,
 }
 
 /// Single diagnostic emitted by `omni-checks`, localized in EN and DE.

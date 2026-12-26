@@ -2,10 +2,10 @@
 
 use omni_session::{
     AutoFixSummary, CheckFocus, CheckReport, EconomyQuerySummary, FindQuery, IoAuditReport,
-    IoSimResult, Map, RescueQuerySummary, SpatialHit, SurfaceSample, TacticsQuerySummary,
-    TerrainQuerySummary, economy_query_summary_offlock, raycast_map_offlock,
-    rescue_query_summary_offlock, sample_surface_offlock, tactics_query_summary_offlock,
-    terrain_query_summary_offlock,
+    IoSimResult, Map, MapOptimizationAudit, RescueQuerySummary, SpatialHit, SurfaceSample,
+    TacticsQuerySummary, TerrainQuerySummary, audit_map_optimization_offlock,
+    economy_query_summary_offlock, raycast_map_offlock, rescue_query_summary_offlock,
+    sample_surface_offlock, tactics_query_summary_offlock, terrain_query_summary_offlock,
 };
 use serde_json::{Value, json};
 
@@ -268,6 +268,23 @@ pub(crate) fn format_focused_check(
                 format!("rescue: {} finding(s)", res.total_findings),
             )
         }
+        CheckFocus::Optimization => {
+            let opt = audit_map_optimization_offlock(map);
+            (
+                json!({
+                    "focus": "optimization",
+                    "optimization": compact_opt_json(&opt),
+                    "selection": selection,
+                }),
+                format!(
+                    "opt: vis={}, unseen={}, fades={}, disp_p2={}",
+                    opt.hill_state,
+                    opt.unseen_face_count,
+                    opt.tightenable_prop_fades,
+                    opt.reducible_power3_tiles
+                ),
+            )
+        }
         CheckFocus::All => {
             let report = report.expect("report computed for all focus");
             let io_audit = io_audit.expect("io audit computed for all focus");
@@ -275,6 +292,7 @@ pub(crate) fn format_focused_check(
             let tac = tactics_query_summary_offlock(map);
             let eco = economy_query_summary_offlock(map);
             let res = rescue_query_summary_offlock(map);
+            let opt = audit_map_optimization_offlock(map);
             let v = json!({
                 "focus": "all",
                 "overall": report.overall,
@@ -318,6 +336,15 @@ pub(crate) fn format_focused_check(
                     "fog": res.needs_farz_fix,
                     "sky": res.needs_sky_camera_sync,
                     "stuck": res.stuck_spawns,
+                },
+                "opt": {
+                    "vis": opt.hill_state,
+                    "hide_pct": round1(opt.hidden_valley_pairs_pct),
+                    "unseen": opt.unseen_face_count,
+                    "fades": opt.tightenable_prop_fades,
+                    "solid0": opt.solid_diet_props,
+                    "water_trim": opt.trimmable_water_ids.len(),
+                    "disp_p2": opt.reducible_power3_tiles,
                 },
                 "selection": selection,
             });
@@ -413,6 +440,31 @@ fn compact_rescue_json(r: &RescueQuerySummary) -> Value {
         "needs_farz_fix": r.needs_farz_fix,
         "needs_sky_camera_sync": r.needs_sky_camera_sync,
         "stuck_spawns": r.stuck_spawns,
+    })
+}
+
+fn compact_opt_json(o: &MapOptimizationAudit) -> Value {
+    json!({
+        "hill_state": o.hill_state,
+        "plane_z": round1_opt(o.current_plane_z),
+        "optimal_plane_z": round1_opt(o.optimal_plane_z),
+        "hidden_valley_pct": round1(o.hidden_valley_pairs_pct),
+        "cores": [o.auto_core_count, o.manual_core_count],
+        "poking_cores": o.poking_core_ids.len(),
+        "choke_hints": [o.choke_hint_count, o.suggested_choke_hints],
+        "visclusters": o.viscluster_count,
+        "oversized_viscluster": o.oversized_single_viscluster,
+        "unseen_faces": o.unseen_face_count,
+        "tightenable_fades": o.tightenable_prop_fades,
+        "solid_diet_props": o.solid_diet_props,
+        "occluders": [o.occluder_count, o.bad_occluder_edge_ids.len()],
+        "rare_mats_props": [o.rare_material_count, o.rare_prop_model_count],
+        "trimmable_water": o.trimmable_water_ids.len(),
+        "buried_water_pct": round1(o.buried_water_pct),
+        "water_heights": o.distinct_water_heights,
+        "reducible_p3_tiles": o.reducible_power3_tiles,
+        "tris_saved_est": o.triangles_saved_est,
+        "lightmap_mb": round1(o.lightmap_budget.estimated_pass_mb),
     })
 }
 

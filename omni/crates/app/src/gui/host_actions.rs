@@ -469,7 +469,8 @@ impl StudioHost {
             | UiAction::Action71a(_)
             | UiAction::Action72(_)
             | UiAction::Action73(_)
-            | UiAction::Action81(_) => {}
+            | UiAction::Action81(_)
+            | UiAction::ActionOpt(_) => {}
         }
     }
 }

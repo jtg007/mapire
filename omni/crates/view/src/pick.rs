@@ -134,7 +134,10 @@ impl ScenePicker {
         }
 
         for entity in &map.entities {
-            if hidden_ids.contains(&entity.id) || is_hidden_limit(entity) {
+            if hidden_ids.contains(&entity.id)
+                || is_hidden_limit(entity)
+                || (!pick_tool_brushes && entity.classname.eq_ignore_ascii_case("func_viscluster"))
+            {
                 continue;
             }
             if entity.is_brush_entity() {

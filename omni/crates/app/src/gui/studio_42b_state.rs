@@ -228,17 +228,22 @@ pub struct Studio42bState {
     pub assets_71a: crate::gui::studio_71a_state::Assets71aState,
     pub playtest_72: crate::gui::studio_72_state::Studio72State,
     pub rescue_73: crate::gui::studio_73_state::Rescue73State,
+    pub opt: crate::gui::studio_opt_state::StudioOptState,
 }
 
 impl Studio42bState {
     pub fn has_active_overlay(&self) -> bool {
-        self.io_editor_open || self.io_pipette.is_some() || self.cordon_drag.is_some()
+        self.io_editor_open
+            || self.io_pipette.is_some()
+            || self.cordon_drag.is_some()
+            || self.opt.draw_mode.is_some()
     }
 
     pub fn close_overlay(&mut self) {
         self.io_editor_open = false;
         self.io_pipette = None;
         self.cordon_drag = None;
+        self.opt.close_overlay();
     }
 
     pub fn reset_session(&mut self) {
@@ -271,6 +276,7 @@ impl Studio42bState {
         self.assets_71a.reset_session();
         self.playtest_72.reset_session();
         self.rescue_73.reset_session();
+        self.opt.reset_session();
     }
 
     pub fn bump_visgroup_gen(&mut self) {

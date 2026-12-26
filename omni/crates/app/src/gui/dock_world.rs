@@ -20,6 +20,7 @@ use crate::gui::studio_71a_state::UiAction71a;
 use crate::gui::studio_73_state::UiAction73;
 use crate::gui::studio_81_state::UiAction81;
 use crate::gui::studio_controls::truncate_to_width;
+use crate::gui::studio_opt_state::UiActionOpt;
 use crate::gui::theme;
 
 type Card<'a> = (IconKind, &'a str, &'a str, Color32, UiAction);
@@ -109,6 +110,16 @@ pub fn draw_world_tab_body(
         t("PRÜFEN & VERÖFFENTLICHEN", "CHECK & PUBLISH"),
         actions,
         [
+            (
+                IconKind::GuardianShield,
+                t("Karten-Optimierung", "Map Optimization"),
+                t(
+                    "VIS, Hint/Skip, Occluder & FPS",
+                    "VIS, hint/skip, occluders & FPS",
+                ),
+                theme::SUCCESS,
+                UiAction::ActionOpt(UiActionOpt::ToggleOptSheet),
+            ),
             (
                 IconKind::GuardianShield,
                 s.card_vbsp_title,

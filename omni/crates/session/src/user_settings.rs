@@ -11,6 +11,49 @@ use serde::{Deserialize, Serialize};
 /// Longest list of recently opened maps kept on disk.
 pub const MAX_RECENT_FILES: usize = 8;
 
+/// Preferred 3D viewport graphics backend (saved per user; takes effect on startup).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphicsBackend {
+    #[default]
+    Auto,
+    Vulkan,
+    Dx12,
+    Gl,
+}
+
+impl GraphicsBackend {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Vulkan, Self::Dx12, Self::Gl];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Vulkan => "vulkan",
+            Self::Dx12 => "dx12",
+            Self::Gl => "gl",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Vulkan => "Vulkan",
+            Self::Dx12 => "DX12",
+            Self::Gl => "OpenGL",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "vulkan" | "vk" => Some(Self::Vulkan),
+            "dx12" | "d3d12" | "directx12" | "directx" => Some(Self::Dx12),
+            "gl" | "opengl" | "gles" => Some(Self::Gl),
+            _ => None,
+        }
+    }
+}
+
 /// Everything Omni remembers between two starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -19,6 +62,8 @@ pub struct UserSettings {
     pub lang: Option<String>,
     /// `"omni"` / `"hammer"` / `"blender"`; `None` until the user picks one on first start.
     pub keymap: Option<String>,
+    /// Preferred 3D viewport graphics API (`auto`, `vulkan`, `dx12`, `gl`).
+    pub renderer: GraphicsBackend,
     /// Empires game folder picked by the user; `None` searches Steam automatically.
     pub game_dir: Option<PathBuf>,
     /// Folder with `vbsp`/`vbsp++`; `None` searches automatically.
@@ -164,6 +209,7 @@ mod tests {
         let mut settings = UserSettings {
             lang: Some("de".into()),
             keymap: Some("hammer".into()),
+            renderer: GraphicsBackend::Vulkan,
             game_dir: Some(dir.join("Empires").join("empires")),
             compiler_dir: None,
             show_advanced: true,

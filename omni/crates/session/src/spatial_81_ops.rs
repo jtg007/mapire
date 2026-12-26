@@ -45,6 +45,7 @@ pub enum CheckFocus {
     Economy,
     Io,
     Rescue,
+    Optimization,
     All,
 }
 

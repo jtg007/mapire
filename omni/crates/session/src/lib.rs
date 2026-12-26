@@ -32,6 +32,7 @@ mod describe_commands_71a;
 mod describe_commands_71b;
 mod describe_commands_73;
 mod describe_commands_81;
+mod describe_commands_opt;
 mod describe_commands_overlay;
 mod empires;
 mod empires_helpers;
@@ -39,10 +40,12 @@ mod error;
 mod facade;
 mod flat_ground;
 mod guardian;
+mod guardian_fixes;
 mod guardian_snap;
 mod instances;
 mod instances_support;
 mod lock;
+mod opt_ops;
 mod playtest_runtime;
 mod playtest_runtime_support;
 mod release_ops;
@@ -115,6 +118,7 @@ pub use flat_ground::{flat_floor_area, flat_floor_to_terrain_cmds};
 pub use guardian::AutoFixSummary;
 pub use guardian_snap::extend_starter_sky_walls_down_cmds;
 pub use lock::{OwnerInfo, read_active_owner_info};
+pub use opt_ops::{audit_map_optimization_offlock, compute_vis_xray_offlock};
 pub use playtest_runtime::{
     PlaytestIoEventLog, PlaytestOverlaySnapshot, PlaytestSession,
     collect_map_phy_hulls_for_playtest,
@@ -143,8 +147,8 @@ pub use storage::{
 };
 pub use user_prefabs::{CameraBookmark, UserPrefabEntry};
 pub use user_settings::{
-    MAX_RECENT_FILES, ToolStatus, UserSettings, default_settings_path, probe_tool_status,
-    user_config_dir,
+    GraphicsBackend, MAX_RECENT_FILES, ToolStatus, UserSettings, default_settings_path,
+    probe_tool_status, user_config_dir,
 };
 pub use world_63b_ops::{
     PanoramaImportOutcome, apply_panorama_atmosphere_to_session, custom_skybox_fallback_root,
@@ -175,12 +179,12 @@ pub use omni_commands::{
     MPREFAB_ROLE_VIS_BLOCKER, MPREFAB_ROLE_VIS_SEALER, MPREFAB_ROLE_ZONE, MPREFAB_SCHEMA_VERSION,
     MPREFAB_SHA256_KEY, MapZoneCategory, MapZoneKind, MapZoneSpec, MapZoneTeam, MprefabBoundsHu,
     MprefabCollisionMeta, MprefabGeometryMeta, MprefabManifest, MprefabPlacementConfig,
-    MprefabPlacementOutput, MprefabScaleMeta, MprefabVisBlocker, MprefabZone,
-    PLAYERCLIP_SEALER_GRID_HU, PlaceMprefabCmd, PlaceOverlayCmd, PositionSpec, PropSpraySpec,
-    ReplaceBlockoutCmd, RoadBenchReport, RoadBenchSample, RoadBenchSpec, RoofExploitHit,
-    RopeChainSpec, SKYBOX_RING_TAG_KEY, SKYBOX_RING_TAG_VAL, SkyboxRingConfig, SkyboxRingOutput,
-    SprayKind, StructureFootprint, StructureStitchReport, SurfaceImageKind, SurfaceOpKind,
-    SymmetryMode, SymmetryReport, SymmetrySourceSide, TracktrainSpec, VALID_ANCHORS,
+    MprefabPlacementOutput, MprefabScaleMeta, MprefabVisBlocker, MprefabZone, OptimizeMapCmd,
+    OptimizeMapOp, PLAYERCLIP_SEALER_GRID_HU, PlaceMprefabCmd, PlaceOverlayCmd, PositionSpec,
+    PropSpraySpec, ReplaceBlockoutCmd, RoadBenchReport, RoadBenchSample, RoadBenchSpec,
+    RoofExploitHit, RopeChainSpec, SKYBOX_RING_TAG_KEY, SKYBOX_RING_TAG_VAL, SkyboxRingConfig,
+    SkyboxRingOutput, SprayKind, StructureFootprint, StructureStitchReport, SurfaceImageKind,
+    SurfaceOpKind, SymmetryMode, SymmetryReport, SymmetrySourceSide, TracktrainSpec, VALID_ANCHORS,
     VIS_SEALER_GRID_HU, VisHelperConfig, VisHelperPlan, VisgroupOpKind, WaterDepthAnalysis,
     WaterDepthClass, WaterDepthSample, WaterVolumeSpec, WeatherKind, WeatherSpec, WorldFxKind,
     WorldFxOutput, WorldFxSpec, analyze_water_ford_depths, analyze_water_ford_depths_in_map,
@@ -229,35 +233,39 @@ pub use omni_map::{
     ArtilleryWeaponSpec, BRUSH_ENTITY_PRESETS, Block, BrushEntityPreset, CommanderCursorEval,
     DEFAULT_VEHICLE_ID, DisplacementGrid, EMPIRES_PLAYER_HULL_HALF_XY, EMPIRES_PLAYER_HULL_HEIGHT,
     EMPIRES_VEHICLES, EconomyReport, EditorMeta, EmpiresVehicleSpec, Entity, FOLIAGE_VRAD_FLAGS,
-    Face, FgdClassSchema, GaugeClearanceStatus, HotspotLayout, HotspotRegion, HotspotRole,
-    InstanceFixupStyle, InteractableHit, IoConnection, JustifyMode, LightmapBudgetEstimate,
-    LightmapBudgetGrade, LightmapOptReport, LightmapQualityPreset, MAX_DISP_LUXELS_PER_FACE,
-    MAX_SOURCE_LUXELS_PER_FACE, MIN_CSG_SOLID_THICKNESS_HU, Map, PhyConvexHull, PhyModelHulls,
-    Plane, PlaytestCameraPose, PlaytestInput, PlaytestMode, PlaytestState, RESIZE_RANGE,
-    RushTargetTiming, RushTimingAnalysis, RushUnitClass, SCALE_GAUGES, SOURCE_LIGHTMAP_PAGE_BYTES,
-    ScaleGaugeKind, ScaleGaugeSpec, SculptBrushKind, SculptStrokeSpec, SightlineAnalysis,
-    SightlineSegment, SpatialHit, SpatialHitKind, SpawnStuckHit, SurfaceSample,
-    TERRAIN_FILL_PREFIX, TERRAIN_SEAL_NAME, TeamEconomySummary, TractionState, UvAlignMode, UvAxis,
-    ValleyBank, VisgroupDef, VmfPreservedBlocks, VoxelLeakResult, WalkabilityAnalysis,
-    align_face_uv, analyze_artillery_range, analyze_map_economy, analyze_rush_timing,
-    analyze_sightlines, analyze_walkability, apply_hotspot_uv, apply_sculpt_sample,
-    apply_sculpt_sample_ext, auto_smooth_blocks, block_has_displacement, block_min_thickness_hu,
+    Face, FgdClassSchema, GaugeClearanceStatus, HILL_CORE_PREFIX, HILL_HINT_NAME, HotspotLayout,
+    HotspotRegion, HotspotRole, InstanceFixupStyle, InteractableHit, IoConnection, JustifyMode,
+    LightmapBudgetEstimate, LightmapBudgetGrade, LightmapOptReport, LightmapQualityPreset,
+    MANUAL_CHOKE_HINT_PREFIX, MANUAL_HILL_CORE_PREFIX, MAX_DISP_LUXELS_PER_FACE,
+    MAX_SOURCE_LUXELS_PER_FACE, MIN_CSG_SOLID_THICKNESS_HU, Map, MapOptimizationAudit,
+    MaterialBatchReport, PhyConvexHull, PhyModelHulls, Plane, PlaytestCameraPose, PlaytestInput,
+    PlaytestMode, PlaytestState, RESIZE_RANGE, RushTargetTiming, RushTimingAnalysis, RushUnitClass,
+    SCALE_GAUGES, SOURCE_LIGHTMAP_PAGE_BYTES, ScaleGaugeKind, ScaleGaugeSpec, SculptBrushKind,
+    SculptStrokeSpec, SightlineAnalysis, SightlineSegment, SpatialHit, SpatialHitKind,
+    SpawnStuckHit, SurfaceSample, TERRAIN_FILL_PREFIX, TERRAIN_SEAL_NAME, TeamEconomySummary,
+    TractionState, UvAlignMode, UvAxis, ValleyBank, VisBuildMode, VisPassConfig, VisXraySnapshot,
+    VisgroupDef, VmfPreservedBlocks, VoxelLeakResult, WalkabilityAnalysis, align_face_uv,
+    analyze_artillery_range, analyze_map_economy, analyze_rush_timing, analyze_sightlines,
+    analyze_walkability, apply_hotspot_uv, apply_sculpt_sample, apply_sculpt_sample_ext,
+    audit_map_optimization, auto_smooth_blocks, block_has_displacement, block_min_thickness_hu,
     build_zone_entity_keyvalues, check_areaportal_seal_3d, classify_block_zone_kind,
-    classify_entity_zone_kind, classify_hotspot_role, decompose_polygon_2d,
-    default_trim_hotspot_layout, estimate_map_lightmap_budget, evaluate_face_uv,
-    evaluate_measure_clearance, extrude_face_with_locks, extrude_polygon_2d, face_luxel_dimensions,
-    find_brush_entity_preset, find_stuck_spawns_3d_bvh, fixup_instance_name, format_dispinfo_vmf,
-    generate_arch_shape, geometry_compile_hash, get_empires_vehicle, hull_rotation_matrix,
-    is_baked_compile_entity, is_block_on_structural_grid, is_skybox_ring_block, justify_faces,
-    map_zone_spec, measure_map_symmetry, min_safe_lightmap_scale, min_safe_lightmap_scale_capped,
-    next_empires_vehicle_id, next_numbered_name, nodraw_hidden_faces, optimize_lightmaps_64p,
-    optimize_lightmaps_with_preset, parse_dispinfo_vmf, raycast_map, rotate_face_uv,
-    rotation_matrix_to_source_angles, run_3d_voxel_leak_radar, sample_catmull_rom_frame,
-    sample_displacement_height_at, sample_map_surface, stitch_displacement_seams,
-    swap_empires_faction_classname, swap_empires_faction_model, swap_empires_faction_properties,
-    swap_targetname_faction_token, transform_angles_3d, transform_movedir_str,
-    transform_phy_hull_world_edges, transform_point_xy, transform_subtree, transform_yaw_deg,
-    translate_block_with_texture_lock, valley_bank_strokes, vehicle_rig_parts, wrap_face_uv_edge,
+    classify_entity_zone_kind, classify_hotspot_role, compute_live_vis_xray, decompose_polygon_2d,
+    default_trim_hotspot_layout, detect_poking_vis_cores, estimate_map_lightmap_budget,
+    evaluate_face_uv, evaluate_measure_clearance, evaluate_vis_plane_benefit,
+    extrude_face_with_locks, extrude_polygon_2d, face_luxel_dimensions, find_brush_entity_preset,
+    find_stuck_spawns_3d_bvh, fixup_instance_name, format_dispinfo_vmf, generate_arch_shape,
+    geometry_compile_hash, get_empires_vehicle, hull_rotation_matrix, is_baked_compile_entity,
+    is_block_on_structural_grid, is_choke_hint_block, is_skybox_ring_block, is_vis_core_block,
+    justify_faces, map_zone_spec, measure_map_symmetry, min_safe_lightmap_scale,
+    min_safe_lightmap_scale_capped, next_empires_vehicle_id, next_numbered_name,
+    nodraw_hidden_faces, optimize_lightmaps_64p, optimize_lightmaps_with_preset,
+    parse_dispinfo_vmf, raycast_map, rotate_face_uv, rotation_matrix_to_source_angles,
+    run_3d_voxel_leak_radar, sample_catmull_rom_frame, sample_displacement_height_at,
+    sample_map_surface, stitch_displacement_seams, swap_empires_faction_classname,
+    swap_empires_faction_model, swap_empires_faction_properties, swap_targetname_faction_token,
+    transform_angles_3d, transform_movedir_str, transform_phy_hull_world_edges, transform_point_xy,
+    transform_subtree, transform_yaw_deg, translate_block_with_texture_lock, valley_bank_strokes,
+    vehicle_rig_parts, wrap_face_uv_edge,
 };
 pub use omni_source::{
     AtmospherePreset, AtmosphereSpec, AutoPakReport, BlockoutGlbExportResult, BrushBumpMode,

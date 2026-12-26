@@ -8,6 +8,7 @@ mod command_types;
 mod command_types_71a;
 mod command_types_71b;
 mod command_types_73;
+mod command_types_opt;
 mod command_types_overlay;
 mod error;
 mod exec;
@@ -29,6 +30,7 @@ mod exec_entity_ops;
 mod exec_face_ops;
 mod exec_io_vis_cordon;
 mod exec_modify;
+mod exec_opt;
 mod exec_overlay_clip;
 mod exec_overlays;
 mod exec_polygon;
@@ -77,9 +79,9 @@ pub use anchor::VALID_ANCHORS;
 pub use command::{
     AlignAxis, AlignMode, ApplyScaledPropBakeCmd, ArchShapeParams, ArrayCloneMode,
     BakeBrushesToPropCmd, BlockSpec, BspRescueCmd, BuildRecipeKind, Command, EditOverlayCmd,
-    FaceRef, FaceSelector, HotReloadMprefabCmd, PlaceMprefabCmd, PlaceOverlayCmd, PositionSpec,
-    RebaseMapCmd, ReplaceBlockoutCmd, SurfaceImageKind, SurfaceOpKind, UnbakePropToBrushesCmd,
-    VisgroupOpKind, WorldFxSpec,
+    FaceRef, FaceSelector, HotReloadMprefabCmd, OptimizeMapCmd, OptimizeMapOp, PlaceMprefabCmd,
+    PlaceOverlayCmd, PositionSpec, RebaseMapCmd, ReplaceBlockoutCmd, SurfaceImageKind,
+    SurfaceOpKind, UnbakePropToBrushesCmd, VisgroupOpKind, WorldFxSpec,
 };
 pub use error::CommandError;
 pub use exec_entity_ops::{DynamicLightConversionPreview, preview_dynamic_light_conversion};
