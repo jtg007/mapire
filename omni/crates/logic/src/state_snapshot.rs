@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use crate::handlers_secret_weapons::snapshot_secret_weapon;
 use crate::model::EntitySimState;
 use crate::state::{ClassState, RuntimeEntity};
 
@@ -161,6 +162,17 @@ pub(crate) fn snapshot_entity(ent: &RuntimeEntity) -> EntitySimState {
         }
         ClassState::Auto { fired, .. } => {
             state.insert("fired".into(), json!(fired));
+        }
+        ClassState::WaterLodControl { .. }
+        | ClassState::TriggerPortal { .. }
+        | ClassState::VPhysicsMotion { .. }
+        | ClassState::WaterAnalog { .. }
+        | ClassState::MomentaryRotButton { .. }
+        | ClassState::ColorCorrection
+        | ClassState::MaterialModifyControl { .. }
+        | ClassState::MeasureMovement { .. }
+        | ClassState::EmpEngMapObject { .. } => {
+            snapshot_secret_weapon(ent, &mut state);
         }
         ClassState::Generic => {}
     }

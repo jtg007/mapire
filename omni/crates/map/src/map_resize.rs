@@ -174,7 +174,21 @@ pub fn lift_off_origin(map: &Map) -> Option<f64> {
         return None;
     }
     let mut top = crate::sample_displacement_height_at(&map.blocks, 0.0, 0.0, None);
-    for block in &map.blocks {
+    let solid_brush_blocks = map.blocks.iter().chain(
+        map.entities
+            .iter()
+            .filter(|e| {
+                let cls = e.classname.to_ascii_lowercase();
+                cls == "func_detail"
+                    || (cls == "func_brush"
+                        && e.properties
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case("solidity"))
+                            .is_none_or(|(_, v)| v.trim() != "1"))
+            })
+            .flat_map(|e| &e.blocks),
+    );
+    for block in solid_brush_blocks {
         if block_has_displacement(block)
             || block.faces.iter().all(|f| is_tool_material(&f.material))
         {
@@ -413,4 +427,40 @@ fn check_limits(map: &Map) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lift_off_origin_ignores_origin_buried_under_solid_func_detail() {
+        let mut map = Map::new();
+        map.entities
+            .push(Entity::point("nf", "emp_nf_commander").with_property("origin", "-2048 -2048 0"));
+        map.entities
+            .push(Entity::point("be", "emp_imp_commander").with_property("origin", "2048 2048 0"));
+        map.blocks.push(
+            Block::from_aabb(
+                "ground",
+                DVec3::new(-4096.0, -4096.0, -64.0),
+                DVec3::new(4096.0, 4096.0, 0.0),
+                "DEV/DEV_MEASUREGENERIC01",
+            )
+            .unwrap(),
+        );
+        assert_eq!(lift_off_origin(&map), Some(128.0));
+
+        let pedestal = Block::from_aabb(
+            "pedestal",
+            DVec3::new(-256.0, -256.0, 0.0),
+            DVec3::new(256.0, 256.0, 192.0),
+            "DEV/DEV_MEASUREGENERIC01",
+        )
+        .unwrap();
+        let mut detail = Entity::point("canon_pad", "func_detail");
+        detail.blocks.push(pedestal);
+        map.entities.push(detail);
+        assert_eq!(lift_off_origin(&map), None);
+    }
 }

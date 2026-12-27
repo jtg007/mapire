@@ -189,8 +189,9 @@ fn face_edit_transforms_justify_hotspot_and_entity_children() {
     let (h_fit, _) = cur.apply(&[fit_one]).unwrap();
     let fl = find_face(&h_fit.map().blocks[0], DVec3::Y);
     let fr = find_face(&h_fit.map().entities[0].blocks[0], DVec3::Y);
-    assert!((evaluate_face_uv(fl, DVec3::new(0.0, 32.0, 0.0), [256.0; 2])[0] - 0.0).abs() < 1e-6);
-    assert!((evaluate_face_uv(fr, DVec3::new(256.0, 32.0, 0.0), [256.0; 2])[0] - 1.0).abs() < 1e-6);
+    // Seen from the north, the picture starts at the largest x. Otherwise lettering is mirrored.
+    assert!((evaluate_face_uv(fl, DVec3::new(0.0, 32.0, 0.0), [256.0; 2])[0] - 1.0).abs() < 1e-6);
+    assert!((evaluate_face_uv(fr, DVec3::new(256.0, 32.0, 0.0), [256.0; 2])[0] - 0.0).abs() < 1e-6);
     assert!((fl.u_axis.scale - fr.u_axis.scale).abs() < 1e-9);
 
     let mut hot_cmd = default_face_edit(vec![face_ref(&left_id, "north")]);

@@ -178,6 +178,10 @@ impl AssetCatalog {
     pub fn build_check_context_for_map(&self, map: &Map) -> CheckContext {
         let mut ctx = self.check_context().clone();
         ctx.model_phy_hulls = self.collect_map_phy_hulls(map);
+        ctx.projected_ground = self.projected_ground_notes(map);
+        if let Ok(mut known) = self.ground_notes.lock() {
+            known.clone_from(&ctx.projected_ground);
+        }
         ctx
     }
 
@@ -187,6 +191,9 @@ impl AssetCatalog {
         let mut ctx = self.check_context().clone();
         let (hulls, missing) = self.collect_cached_map_phy_hulls(map);
         ctx.model_phy_hulls = hulls;
+        if let Ok(known) = self.ground_notes.lock() {
+            ctx.projected_ground.clone_from(&known);
+        }
         (ctx, missing)
     }
 

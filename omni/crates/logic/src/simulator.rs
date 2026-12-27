@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use omni_map::Map;
 
+use crate::graph::runtime_targetnames;
 use crate::model::IoSimResult;
 use crate::sim_queue::{EventKind, QueuedEvent, enqueue, resolve_target_indices};
 use crate::sim_scenario::{EmpiresRuntime, EmpiresSimScenario};
@@ -21,6 +22,8 @@ pub(crate) const DRAIN_TICK_US: u64 = 1_000_000;
 pub struct IoSimulator {
     pub(crate) entities: Vec<RuntimeEntity>,
     pub(crate) id_to_idx: BTreeMap<String, usize>,
+    /// Names given out by `AddOutput targetname ...` while the game runs.
+    pub(crate) runtime_names: BTreeSet<String>,
     pub(crate) max_events: usize,
     pub(crate) scenario: EmpiresSimScenario,
     pub(crate) runtime: EmpiresRuntime,
@@ -41,6 +44,7 @@ impl IoSimulator {
         Self {
             entities,
             id_to_idx,
+            runtime_names: runtime_targetnames(map),
             max_events: DEFAULT_MAX_EVENTS,
             scenario,
             runtime,

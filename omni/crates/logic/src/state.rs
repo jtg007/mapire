@@ -129,6 +129,38 @@ pub(crate) enum ClassState {
         remove_on_fire: bool,
         fired: bool,
     },
+    WaterLodControl {
+        start_dist: f64,
+        end_dist: f64,
+    },
+    TriggerPortal {
+        remote_portal: String,
+    },
+    VPhysicsMotion {
+        gravity_scale: f64,
+        additional_air_density: f64,
+        velocity_limit: f64,
+        velocity_limit_delta: f64,
+        linear_force: f64,
+    },
+    WaterAnalog {
+        position: f64,
+    },
+    MomentaryRotButton {
+        locked: bool,
+        position: f64,
+    },
+    ColorCorrection,
+    MaterialModifyControl {
+        last_value: String,
+    },
+    MeasureMovement {
+        target_scale: f64,
+    },
+    EmpEngMapObject {
+        is_brush: bool,
+        owner_team: i32,
+    },
     Generic,
 }
 
@@ -381,7 +413,8 @@ fn init_class_state(cl: &str, ent: &Entity, sf: i32, start_disabled: bool) -> (b
                 fired: false,
             },
         ),
-        _ => (start_disabled, ClassState::Generic),
+        _ => crate::handlers_secret_weapons::init_secret_weapon_state(cl, ent, sf, start_disabled)
+            .unwrap_or((start_disabled, ClassState::Generic)),
     }
 }
 

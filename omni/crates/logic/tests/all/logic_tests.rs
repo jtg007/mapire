@@ -354,3 +354,53 @@ fn audit_detects_broken_targets_orphan_triggers_and_zero_delay_cycles_with_cap()
         serde_json::to_string(&res2).unwrap()
     );
 }
+
+#[test]
+fn audit_accepts_names_given_at_runtime_and_loops_that_cannot_run() {
+    let mut map = Map::new();
+    map.entities.push(entity_with_io(
+        "e_seat",
+        "game_ui",
+        "seat",
+        &[],
+        vec![
+            conn(
+                "PlayerOn",
+                "!activator",
+                "AddOutput",
+                "targetname pilot",
+                0.0,
+                -1,
+            ),
+            conn("PlayerOn", "pilot", "SetHealth", "80", 0.0, -1),
+            conn("PlayerOn", "pil*", "SetHealth", "80", 0.0, -1),
+            conn("PlayerOff", "nobody", "SetHealth", "80", 0.0, -1),
+        ],
+    ));
+    // Switches itself and its partner off: nothing ever fires again, so this is no loop.
+    map.entities.push(entity_with_io(
+        "e_one",
+        "logic_relay",
+        "one",
+        &[],
+        vec![
+            conn("OnTrigger", "one", "Disable", "", 0.0, -1),
+            conn("OnTrigger", "two", "CancelPending", "", 0.0, -1),
+        ],
+    ));
+    map.entities.push(entity_with_io(
+        "e_two",
+        "logic_relay",
+        "two",
+        &[],
+        vec![conn("OnTrigger", "one", "Trigger", "", 0.0, -1)],
+    ));
+
+    let report = audit_io_logic(&map);
+    assert_eq!(report.broken_targets.len(), 1);
+    assert_eq!(report.broken_targets[0].target, "nobody");
+    assert!(report.zero_delay_cycles.is_empty());
+
+    let res = IoSimulator::new(&map).simulate_input("seat", "PlayerOn", "", 1.0);
+    assert!(res.warnings.iter().all(|w| !w.contains("`pilot`")));
+}

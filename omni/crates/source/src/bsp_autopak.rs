@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::bsp_autopak_entities::scan_entity_assets;
 use crate::bsp_autopak_scan::{
     CustomAssetSource, OfficialContent, atomic_write_bytes, discover_game_custom_sources,
     is_bsp_cubemap_vtf, normalize_material_name, resolve_existing_file,
@@ -17,6 +18,8 @@ use crate::bsp_pak::{
 use crate::bsp_telemetry::parse_bsp_entities_from_bytes;
 use crate::builtin_materials::builtin_material_file;
 use crate::mdl::parse_mdl_header;
+use crate::particle_pack::scan_map_particles;
+use crate::soundscape_pack::{scan_level_sounds, scan_soundscapes};
 use crate::vpk::{AssetError, is_safe_rel_asset_path, normalize_vpk_path};
 
 pub use crate::bsp_autopak_scan::extract_vmt_asset_refs;
@@ -25,7 +28,6 @@ const LUMP_GAME_LUMP: usize = 35;
 const LUMP_TEXDATA_STRING_DATA: usize = 43;
 const SPRP_ID: u32 = u32::from_be_bytes(*b"sprp");
 
-const SKY_SUFFIXES: &[&str] = &["bk", "dn", "ft", "lf", "rt", "up"];
 const MODEL_COMPANIONS: &[&str] = &[
     ".vvd",
     ".dx90.vtx",
@@ -34,10 +36,6 @@ const MODEL_COMPANIONS: &[&str] = &[
     ".vtx",
     ".phy",
     ".ani",
-];
-const MATERIAL_ENTITY_KEYS: &[&str] = &["material", "overlaymaterial", "detailmaterial"];
-const SOUND_PREFIX_CHARS: &[char] = &[
-    '*', '#', '@', '>', '<', '^', ')', '(', '}', '!', '$', '?', '&', '~', '`', '+', '%',
 ];
 
 /// Input parameters for [`auto_pack_bsp`].
@@ -122,6 +120,9 @@ pub fn auto_pack_bsp(req: &AutoPakRequest) -> Result<AutoPakReport, AssetError> 
         collector.material(&format!("maps/{map_stem}"), false);
         collector.material(&format!("vgui/maps/{map_stem}"), false);
         collector.file(&format!("resource/maps/{map_stem}.txt"), false);
+        scan_soundscapes(&map_stem, &entities, &mut collector);
+        scan_level_sounds(&map_stem, &mut collector);
+        scan_map_particles(&map_stem, &mut collector);
     }
 
     let mut pakfile_bytes = lumps[LUMP_PAKFILE].length as usize;
@@ -161,79 +162,7 @@ pub fn auto_pack_bsp(req: &AutoPakRequest) -> Result<AutoPakReport, AssetError> 
     })
 }
 
-fn scan_entity_assets(ent: &[(String, String)], collector: &mut AssetCollector) {
-    let cls = ent
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("classname"))
-        .map(|(_, v)| v.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-
-    if cls == "worldspawn" {
-        if let Some((_, sky)) = ent.iter().find(|(k, _)| k.eq_ignore_ascii_case("skyname")) {
-            let sky_clean = sky.trim();
-            if !sky_clean.is_empty() {
-                let trimmed_stem = sky_clean.strip_suffix('_');
-                for suf in SKY_SUFFIXES {
-                    collector.material(&format!("skybox/{sky_clean}{suf}"), true);
-                    collector.material(&format!("skybox/{sky_clean}_hdr{suf}"), false);
-                    collector.material(&format!("skybox/{sky_clean}hdr{suf}"), false);
-                    if let Some(stem) = trimmed_stem {
-                        collector.material(&format!("skybox/{stem}_hdr_{suf}"), false);
-                    }
-                }
-            }
-        }
-        if let Some((_, detail)) = ent
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("detailvbsp"))
-        {
-            let clean = detail.trim();
-            if !clean.is_empty() {
-                let required = !clean.eq_ignore_ascii_case("detail.vbsp");
-                collector.file(clean, required);
-            }
-        }
-    }
-
-    for (raw_k, raw_v) in ent {
-        let k = raw_k.to_ascii_lowercase();
-        let val = raw_v.trim();
-        if val.is_empty() {
-            continue;
-        }
-        let low = val.to_ascii_lowercase();
-        if MATERIAL_ENTITY_KEYS.contains(&k.as_str()) {
-            if k == "material"
-                && val
-                    .trim_start_matches('-')
-                    .bytes()
-                    .all(|b| b.is_ascii_digit())
-            {
-                continue;
-            }
-            collector.material(val, true);
-        } else if (k == "texture" && cls == "infodecal")
-            || (k == "model" && (low.ends_with(".vmt") || low.ends_with(".spr")))
-        {
-            collector.material(val, true);
-        } else if k == "model" && low.ends_with(".mdl") {
-            collector.model(val);
-        } else if k == "message" && cls == "ambient_generic" {
-            let snd = val.trim_start_matches(SOUND_PREFIX_CHARS).trim();
-            let snd_low = snd.to_ascii_lowercase();
-            if snd_low.ends_with(".wav") || snd_low.ends_with(".mp3") {
-                let rel = if snd_low.starts_with("sound/") {
-                    snd.to_owned()
-                } else {
-                    format!("sound/{snd}")
-                };
-                collector.file(&rel, false);
-            }
-        }
-    }
-}
-
-struct AssetCollector {
+pub(crate) struct AssetCollector {
     official: OfficialContent,
     search_roots: Vec<PathBuf>,
     custom_sources: Vec<CustomAssetSource>,
@@ -282,7 +211,7 @@ impl AssetCollector {
         !matches!(self.locate(rel), LocateHit::Missing)
     }
 
-    fn file(&mut self, raw_rel: &str, required: bool) -> Option<Vec<u8>> {
+    pub(crate) fn file(&mut self, raw_rel: &str, required: bool) -> Option<Vec<u8>> {
         let rel = normalize_vpk_path(raw_rel);
         if rel.is_empty() || !is_safe_rel_asset_path(&rel) {
             return None;
@@ -348,7 +277,18 @@ impl AssetCollector {
         }
     }
 
-    fn material(&mut self, raw_name: &str, required: bool) {
+    /// Packs generated content, unless the BSP already carries a file of that name.
+    pub(crate) fn put(&mut self, rel: &str, data: Vec<u8>) {
+        if self.existing_names.contains(rel) {
+            self.diagnostics
+                .push(format!("`{rel}` in the BSP was kept, additions skipped"));
+            return;
+        }
+        self.seen.insert(rel.to_owned());
+        self.packed.insert(rel.to_owned(), data);
+    }
+
+    pub(crate) fn material(&mut self, raw_name: &str, required: bool) {
         let norm = normalize_material_name(raw_name);
         if norm.is_empty() {
             return;
@@ -369,7 +309,7 @@ impl AssetCollector {
         }
     }
 
-    fn model(&mut self, raw_name: &str) {
+    pub(crate) fn model(&mut self, raw_name: &str) {
         let rel = normalize_vpk_path(raw_name);
         if !rel.ends_with(".mdl") {
             return;

@@ -13,6 +13,7 @@ use crate::gui::state::SearchHit;
 /// Sentinel `SearchHit.target_id` values routed through `studio_61a_state.rs`.
 pub const SEARCH_TOGGLE_EMPIRES_TOOLS_ID: &str = "__omni_61b:toggle_empires_tools";
 pub const SEARCH_RESTRICT_ROOFS_ID: &str = "__omni_61b:restrict_roofs";
+pub const SEARCH_COMMANDER_SWITCH_ID: &str = "__omni_61b:commander_switch";
 
 /// Active tab inside the non-modal Empires Build Grid & Templates sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,6 +21,7 @@ pub enum Empires61bTab {
     #[default]
     BuildGrid,
     Templates,
+    CommanderSwitch,
     Camo,
 }
 
@@ -38,6 +40,10 @@ pub enum UiAction61b {
     ToggleEmpiresSheet,
     OverlayChanged,
     PlaceTemplate(String),
+    /// Places a commander switch and connects the selected parts to it.
+    PlaceCommanderSwitch,
+    /// Opens the sheet on the commander switch tab.
+    OpenCommanderSwitch,
     RestrictBuildableRoofs,
     SyncBiomeCamoSkin(u8),
     SyncSkinFromBiome,
@@ -61,6 +67,14 @@ pub struct Empires61bState {
     pub template_filter: String,
     pub template_category: Option<EmpiresTemplateCategory>,
     pub vf_with_mine_restrict: bool,
+    /// `team` value of the next commander switch.
+    pub switch_owner: &'static str,
+    /// Text on the plate of the next commander switch, also turned into its name.
+    pub switch_label: String,
+    /// `building` value of the next commander switch.
+    pub switch_building: &'static str,
+    /// Seconds until the next press of the commander switch counts.
+    pub switch_cooldown_s: u32,
     pub selected_skin: EmpiresCamoSkin,
     pub cached_rev: Option<u64>,
     pub cached_heatmap_key: Option<HeatmapCacheKey>,
@@ -86,6 +100,10 @@ impl Default for Empires61bState {
             template_filter: String::new(),
             template_category: None,
             vf_with_mine_restrict: true,
+            switch_owner: "be",
+            switch_label: String::new(),
+            switch_building: "camera",
+            switch_cooldown_s: 10,
             selected_skin: EmpiresCamoSkin::Woodland,
             cached_rev: None,
             cached_heatmap_key: None,
@@ -107,6 +125,7 @@ impl Empires61bState {
         self.tab = Empires61bTab::BuildGrid;
         self.heatmap_mode = HeatmapMode::Off;
         self.template_filter.clear();
+        self.switch_label.clear();
         self.template_category = None;
         self.cached_rev = None;
         self.cached_heatmap_key = None;
@@ -159,6 +178,20 @@ pub fn push_61b_search_hits(q: &str, de: bool, hits: &mut Vec<SearchHit>) {
             "dach daecher roof exploit comm restrict sperren empires",
             SEARCH_RESTRICT_ROOFS_ID,
         ),
+        (
+            if de {
+                "Commander-Schalter"
+            } else {
+                "Commander Switch"
+            },
+            if de {
+                "Der Commander löst etwas in der Map aus"
+            } else {
+                "The commander triggers something in the map"
+            },
+            "commander schalter switch knopf button recycle ausloesen trigger tor gate empires",
+            SEARCH_COMMANDER_SWITCH_ID,
+        ),
     ];
     for (lbl, det, kw, sentinel_id) in entries {
         if q.is_empty() || lbl.to_lowercase().contains(q) || kw.contains(q) {
@@ -180,6 +213,7 @@ pub fn action61b_from_search_id(id: &str) -> Option<UiAction61b> {
     match id {
         SEARCH_TOGGLE_EMPIRES_TOOLS_ID => Some(UiAction61b::ToggleEmpiresSheet),
         SEARCH_RESTRICT_ROOFS_ID => Some(UiAction61b::RestrictBuildableRoofs),
+        SEARCH_COMMANDER_SWITCH_ID => Some(UiAction61b::OpenCommanderSwitch),
         _ => None,
     }
 }

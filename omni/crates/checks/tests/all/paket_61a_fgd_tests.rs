@@ -342,6 +342,21 @@ fn flag_push_integrity_and_2n_spawn_chain_deadlock_prover() {
         ["nf_bad_pn"]
     );
     assert_eq!(find(&rep, "cap_point_uncapturable").target_ids, ["cp_dup"]);
+    // Nobody can capture `cp_dup`, so only the others need a number of players.
+    let empty = find(&rep, "cap_point_without_players");
+    assert!(!empty.target_ids.is_empty() && !empty.target_ids.contains(&"cp_dup".to_owned()));
+    let mut staffed = map.clone();
+    for cap in &mut staffed.entities {
+        for key in ["playersRequiredNF", "playersRequiredImp"] {
+            cap.properties.insert(key.to_owned(), "1".to_owned());
+        }
+    }
+    let rep = run_all_checks(&staffed);
+    assert!(
+        rep.findings
+            .iter()
+            .all(|f| f.code != "cap_point_without_players")
+    );
     let dl = find(&rep, "spawn_chain_deadlock");
     assert_eq!(dl.severity, Severity::Error);
     assert!(dl.message_en.contains("BE") && dl.message_en.contains("initial"));
@@ -512,4 +527,48 @@ fn refinery_io_strict_and_barracks_exempt_from_deadlock_plus_wildcard_and_teamow
             .message_en
             .contains("P1=BE, P2=NF")
     );
+}
+
+#[test]
+fn eng_brush_enable_resolidifies_trap_flags_stfu_1_with_input_enable() {
+    let mut map = Map::sealed_test_room().unwrap();
+    let mut br = Entity::point("b_eng", "emp_eng_map_brush")
+        .with_property("targetname", "be_bridge")
+        .with_property("initialOwner", "1")
+        .with_property("STFU", "1")
+        .with_property("Health", "750")
+        .with_property("MaximumHealth", "750");
+    br.blocks.push(make_box(
+        "b1",
+        [0.0, 0.0, 0.0],
+        [64.0, 64.0, 16.0],
+        "CONCRETE/CONCRETEWALL001A",
+    ));
+    map.entities.push(br);
+
+    let mut relay = Entity::point("rl_hit", "logic_relay").with_property("targetname", "rl_hit");
+    relay
+        .connections
+        .push(io_conn("OnTrigger", "be_bridge", "InputDisable"));
+    relay
+        .connections
+        .push(io_conn("OnTrigger", "be_bridge", "InputNeutralEnable"));
+    map.entities.push(relay);
+
+    let rep = run_all_checks(&map);
+    assert_eq!(
+        find(&rep, "eng_brush_enable_resolidifies_trap").target_ids,
+        ["b_eng"]
+    );
+
+    let br_mut = map.entities.iter_mut().find(|e| e.id == "b_eng").unwrap();
+    br_mut.properties.insert("STFU".to_owned(), "0".to_owned());
+    br_mut
+        .properties
+        .insert("initialOwner".to_owned(), "0".to_owned());
+    br_mut
+        .properties
+        .insert("Health".to_owned(), "25".to_owned());
+    let clean = run_all_checks(&map);
+    assert!(!has_code(&clean, "eng_brush_enable_resolidifies_trap"));
 }

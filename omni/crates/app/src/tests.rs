@@ -4,10 +4,16 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use omni_session::{AutosaveConfig, BlockSpec, Command, PositionSpec, Session};
+use omni_session::{
+    AutosaveConfig, BlockSpec, CheckFocus, Command, NativeCompileProfile, PositionSpec, Session,
+    StarterOptions,
+};
 
 use crate::gui::GuiLaunchOptions;
-use crate::{CliAction, parse_args, run, usage_string, version_string};
+use crate::{
+    CliAction, CliCheckArgs, CliCompileArgs, CliLookArgs, SecretAssetKind, parse_args, run,
+    usage_string, version_string,
+};
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -78,6 +84,9 @@ fn parse_args_handles_version_flags() {
 fn parse_args_handles_help_flags() {
     assert_eq!(parse_args(["--help"]), CliAction::ShowUsage);
     assert_eq!(parse_args(["-h"]), CliAction::ShowUsage);
+    // Not a project called `--help`.
+    assert_eq!(parse_args(["compile", "--help"]), CliAction::ShowUsage);
+    assert_eq!(parse_args(["check", "-h"]), CliAction::ShowUsage);
 }
 
 #[test]
@@ -330,4 +339,244 @@ fn parse_args_handles_mcp_options_and_rejects_conflicts() {
         parse_args(["mcp", "--project", "demo.mapire", "--attach", "omni-win-1"]),
         CliAction::UnknownArgument(_)
     ));
+}
+
+#[test]
+fn parse_args_handles_secret_asset_check_compile_and_look() {
+    assert_eq!(
+        parse_args(["secret-asset", "demo.mapire", "lut", "lut.json"]),
+        CliAction::SecretAsset {
+            project_dir: PathBuf::from("demo.mapire"),
+            kind: SecretAssetKind::Lut,
+            spec_path: PathBuf::from("lut.json"),
+        }
+    );
+    assert_eq!(
+        parse_args(["secret-asset", "demo.mapire", "waterlod-minimap", "wl.json"]),
+        CliAction::SecretAsset {
+            project_dir: PathBuf::from("demo.mapire"),
+            kind: SecretAssetKind::WaterlodMinimap,
+            spec_path: PathBuf::from("wl.json"),
+        }
+    );
+    assert!(matches!(
+        parse_args(["secret-asset", "demo.mapire", "bogus", "x.json"]),
+        CliAction::UnknownArgument(_)
+    ));
+
+    assert_eq!(
+        parse_args([
+            "check",
+            "demo.mapire",
+            "--focus",
+            "io",
+            "--players",
+            "64",
+            "--sim-target",
+            "relay1",
+            "--sim-output",
+            "OnTrigger",
+            "--json"
+        ]),
+        CliAction::Check(CliCheckArgs {
+            project_dir: PathBuf::from("demo.mapire"),
+            focus: CheckFocus::Io,
+            players: 64,
+            sim_target: Some("relay1".to_owned()),
+            sim_output: Some("OnTrigger".to_owned()),
+            as_json: true,
+        })
+    );
+    assert!(matches!(
+        parse_args(["check", "demo.mapire", "--focus", "invalid"]),
+        CliAction::UnknownArgument(_)
+    ));
+
+    assert_eq!(
+        parse_args([
+            "compile",
+            "demo.mapire",
+            "--profile",
+            "final_ldr_hdr",
+            "--no-deploy",
+            "--json"
+        ]),
+        CliAction::Compile(CliCompileArgs {
+            project_dir: PathBuf::from("demo.mapire"),
+            profile: NativeCompileProfile::FinalLdrHdr,
+            no_deploy: true,
+            keep_ground: false,
+            as_json: true,
+        })
+    );
+    assert!(matches!(
+        parse_args(["compile", "demo.mapire", "--profile", "nope"]),
+        CliAction::UnknownArgument(_)
+    ));
+
+    assert_eq!(
+        parse_args([
+            "look",
+            "demo.mapire",
+            "--out",
+            "shot.png",
+            "--view",
+            "quad",
+            "--from",
+            "0,-512,256",
+            "--at",
+            "0,0,64",
+            "--width",
+            "640",
+            "--height",
+            "360",
+        ]),
+        CliAction::Look(CliLookArgs {
+            project_dir: PathBuf::from("demo.mapire"),
+            out_png: PathBuf::from("shot.png"),
+            view: "quad".to_owned(),
+            from: Some([0.0, -512.0, 256.0]),
+            at: Some([0.0, 0.0, 64.0]),
+            width: 640,
+            height: 360,
+        })
+    );
+    assert!(matches!(
+        parse_args(["look", "demo.mapire"]),
+        CliAction::UnknownArgument(_)
+    ));
+}
+
+#[test]
+fn cli_secret_asset_and_check_roundtrip() {
+    let tmp = TempDir::new("cli_secret_weapons");
+    let project_dir = tmp.path.join("emp_secret_cli.mapire");
+    let mut sess =
+        Session::new_from_starter(&StarterOptions::parse("canyon:small").unwrap()).unwrap();
+    sess.save_as(&project_dir).unwrap();
+    drop(sess);
+
+    // 1. secret-asset lut
+    let lut_spec = tmp.path.join("lut.json");
+    fs::write(
+        &lut_spec,
+        r#"{
+            "name": "sol_cli",
+            "params": {"preset": "sol_desert"},
+            "place_entity": {"origin": [0, 0, 128], "minfalloff": -1, "maxfalloff": -1, "targetname": "cc_sol_cli"}
+        }"#,
+    )
+    .unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(
+        [
+            "secret-asset",
+            project_dir.to_str().unwrap(),
+            "lut",
+            lut_spec.to_str().unwrap(),
+        ],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(
+        code,
+        ExitCode::SUCCESS,
+        "stderr: {}",
+        String::from_utf8_lossy(&err)
+    );
+    let lut_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(lut_json["byte_len"], 98_304);
+    assert!(lut_json["placed_entity_id"].is_string());
+
+    // 2. secret-asset shader
+    let sh_spec = tmp.path.join("shader.json");
+    fs::write(
+        &sh_spec,
+        r#"{
+            "namespace": "emp_cli",
+            "name": "conduit",
+            "kind": "energy_conduit_scroll",
+            "primary_rgb": [255, 190, 40],
+            "secondary_rgb": [40, 130, 255]
+        }"#,
+    )
+    .unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(
+        [
+            "secret-asset",
+            project_dir.to_str().unwrap(),
+            "shader",
+            sh_spec.to_str().unwrap(),
+        ],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(
+        code,
+        ExitCode::SUCCESS,
+        "stderr: {}",
+        String::from_utf8_lossy(&err)
+    );
+    let sh_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(sh_json["material_name"], "custom/emp_cli/conduit_v1");
+
+    // 3. secret-asset waterlod-minimap
+    let wl_spec = tmp.path.join("wl.json");
+    fs::write(
+        &wl_spec,
+        r#"{
+            "map_name": "emp_secret_cli",
+            "layer1_overlays": [[{"shape": "circle", "cx": 512, "cy": 512, "radius": 32, "color": [255, 80, 40, 220]}]],
+            "ensure_water_lod_control": true
+        }"#,
+    )
+    .unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(
+        [
+            "secret-asset",
+            project_dir.to_str().unwrap(),
+            "waterlod-minimap",
+            wl_spec.to_str().unwrap(),
+        ],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(
+        code,
+        ExitCode::SUCCESS,
+        "stderr: {}",
+        String::from_utf8_lossy(&err)
+    );
+    let wl_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(wl_json["layer1_frames"], 1);
+
+    // 4. check --focus all --players 64 --json (exits 0 cleanly)
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(
+        [
+            "check",
+            project_dir.to_str().unwrap(),
+            "--focus",
+            "all",
+            "--players",
+            "64",
+            "--json",
+        ],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(
+        code,
+        ExitCode::SUCCESS,
+        "stderr: {}",
+        String::from_utf8_lossy(&err)
+    );
+    let chk: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(chk["players"], 64);
+    assert!(chk["rules"].is_object());
+    assert!(chk["terrain"].is_object());
+    assert!(chk["io_audit"].is_object());
+    assert!(chk["optimization"].is_object());
 }

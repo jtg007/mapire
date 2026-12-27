@@ -5,7 +5,8 @@ use omni_map::{
     Entity, PropSpraySpec, RoadBenchSample, RoadBenchSpec, SprayKind, WaterVolumeSpec,
     bind_water_cubemaps_in_map, build_base_dressing_props, build_water_volume,
     clear_terrain_around_structures, collect_structure_footprints, ensure_face_side_ids,
-    grade_road_bench_on_displacements, smart_snap_and_fade_props, spray_props_on_displacements,
+    grade_road_bench_on_displacements, lift_vis_zones_above, smart_snap_and_fade_props,
+    spray_props_on_displacements,
 };
 
 use crate::command::Command;
@@ -381,6 +382,15 @@ fn exec_create_water_volume(
         build_water_volume(&mut ctx.map.blocks, &ctx.map.entities, &normalized)
             .map_err(|msg| invalid("create_water_volume", msg, EXP))?;
     water_block.validate()?;
+    if let Ok(bounds) = water_block.bounds() {
+        let (lifted, removed) = lift_vis_zones_above(ctx.map, &bounds);
+        for id in lifted {
+            push_unique_id(&mut ctx.outcome.modified_ids, id);
+        }
+        for id in removed {
+            push_unique_id(&mut ctx.outcome.deleted_ids, id);
+        }
+    }
     water_block.id = ctx.next_id('b', cmd_bytes, 0);
     ctx.outcome.created_ids.push(water_block.id.clone());
     ctx.map.blocks.push(water_block);

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use omni_map::{Entity, Map, detail_sprites_per_mhu2};
+use omni_map::{Entity, Map, detail_sprites_per_mhu2, is_water_material, vis_zone_holds_water};
 
 use crate::model::{CheckCategory, CheckFinding, Severity, SuggestedFix};
 
@@ -19,7 +19,38 @@ pub fn check_atmo_vis_63b(map: &Map) -> Vec<CheckFinding> {
     check_detail_sprite_budget_risk(map, &mut findings);
     check_fx_target_links(map, &mut findings);
     check_named_static_light_edict_waste(map, &mut findings);
+    check_water_in_vis_zone(map, &mut findings);
     findings
+}
+
+fn check_water_in_vis_zone(map: &Map, findings: &mut Vec<CheckFinding>) {
+    for water in &map.blocks {
+        if !water.faces.iter().any(|f| is_water_material(&f.material)) {
+            continue;
+        }
+        let Ok(bounds) = water.bounds() else { continue };
+        for zone in map
+            .entities
+            .iter()
+            .filter(|e| vis_zone_holds_water(e, &bounds))
+        {
+            findings.push(CheckFinding {
+                code: "water_in_vis_zone".to_owned(),
+                category: CheckCategory::VisAndPortals,
+                severity: Severity::Error,
+                message_en: format!(
+                    "Water '{}' lies inside func_viscluster '{}'. The game will not draw it; raise the zone above the water or delete it.",
+                    water.id, zone.id
+                ),
+                message_de: format!(
+                    "Wasser '{}' liegt im func_viscluster '{}'. Das Spiel zeichnet es nicht; Zone ueber das Wasser heben oder loeschen.",
+                    water.id, zone.id
+                ),
+                target_ids: vec![water.id.clone(), zone.id.clone()],
+                fix: None,
+            });
+        }
+    }
 }
 
 fn check_skybox_3d_fog_mismatch(map: &Map, findings: &mut Vec<CheckFinding>) {

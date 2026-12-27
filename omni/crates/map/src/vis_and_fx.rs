@@ -88,28 +88,55 @@ impl Default for TracktrainSpec {
     }
 }
 
-/// Source `func_precipitation` `preciptype` enumeration (`0..=5`).
+/// Weather for `func_precipitation`. Empires only draws `preciptype` `0..=3`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WeatherKind {
-    Rain = 0,
-    Snow = 1,
-    Ash = 2,
-    Snowfall = 3,
-    ParticleRain = 4,
-    ParticleSnow = 5,
+    Rain,
+    Snow,
+    Ash,
+    Snowfall,
+    ParticleRain,
+    ParticleSnow,
 }
 
 impl WeatherKind {
+    /// Type 2 follows the player, so its flakes stay visible while running. Type 1 draws snow as
+    /// thin streaks that look like rain, and type 3 thins out to nothing at running speed.
     pub fn preciptype(self) -> u8 {
-        self as u8
+        match self {
+            Self::Rain | Self::ParticleRain => 0,
+            Self::Snow | Self::Ash | Self::ParticleSnow => 2,
+            Self::Snowfall => 3,
+        }
+    }
+
+    fn color(self) -> &'static str {
+        match self {
+            Self::Ash => "104 98 92",
+            Self::Snow | Self::ParticleSnow | Self::Snowfall => "228 238 248",
+            Self::Rain | Self::ParticleRain => "200 215 230",
+        }
+    }
+
+    /// The game caps the flakes of one entity and ignores `renderamt` beyond that, so denser
+    /// weather needs more entities on top of each other.
+    fn layers(self, density: u8) -> usize {
+        if self.preciptype() == 2 {
+            1 + usize::from(density.min(100)) / 34
+        } else {
+            1
+        }
     }
 }
 
 /// Specification for [`build_roof_aware_weather`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WeatherSpec {
     pub name: String,
+    /// Called `weather` in commands, where `kind` already says which effect to place.
+    #[serde(rename = "weather")]
     pub kind: WeatherKind,
     pub density: u8,
     pub cell_size_hu: f64,
@@ -262,7 +289,7 @@ pub fn build_tracktrain_route(spec: &TracktrainSpec) -> Result<WorldFxOutput, St
     })
 }
 
-/// Emits 1 edict-saving `func_precipitation` brush entity whose `TOOLS/TOOLSTRIGGER` brushes cover
+/// Emits 1 to 3 `func_precipitation` brush entities (more with density) whose `TOOLS/TOOLSTRIGGER` brushes cover
 /// only open-sky columns via exact compressed 2D grid decomposition (excluding skybox & roofs).
 pub fn build_roof_aware_weather(map: &Map, spec: &WeatherSpec) -> Result<WorldFxOutput, String> {
     let playable: Vec<&Block> = map
@@ -337,17 +364,31 @@ pub fn build_roof_aware_weather(map: &Map, spec: &WeatherSpec) -> Result<WorldFx
         WeatherKind::Snow | WeatherKind::Snowfall | WeatherKind::ParticleSnow => ("60", "110"),
         WeatherKind::Ash => ("35", "70"),
     };
-    let ent = Entity::brush(&id, "func_precipitation", blocks)
-        .with_name(&id)
-        .with_property("preciptype", spec.kind.preciptype().to_string())
-        .with_property("renderamt", spec.density.min(100).to_string())
-        .with_property("rendercolor", "200 215 230")
-        .with_property("minFallSpeed", fall_min)
-        .with_property("maxFallSpeed", fall_max);
+    let layer = |id: &str, blocks: Vec<Block>| {
+        Entity::brush(id, "func_precipitation", blocks)
+            .with_name(id)
+            .with_property("preciptype", spec.kind.preciptype().to_string())
+            .with_property("renderamt", spec.density.min(100).to_string())
+            .with_property("rendercolor", spec.kind.color())
+            .with_property("minFallSpeed", fall_min)
+            .with_property("maxFallSpeed", fall_max)
+    };
+    let mut entities = Vec::new();
+    for n in 1..spec.kind.layers(spec.density) {
+        let id = format!("{id}_layer_{n}");
+        let copies = blocks.iter().map(|b| {
+            let mut copy = b.clone();
+            copy.id = format!("{}_layer_{n}", b.id);
+            copy.name = Some(copy.id.clone());
+            copy
+        });
+        entities.push(layer(&id, copies.collect()));
+    }
+    entities.insert(0, layer(&id, blocks));
     Ok(WorldFxOutput {
         kind: WorldFxKind::Weather,
-        entities: vec![ent],
-        brush_count,
+        brush_count: brush_count * entities.len(),
+        entities,
     })
 }
 

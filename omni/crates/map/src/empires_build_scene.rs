@@ -14,6 +14,7 @@ use crate::empires_build_geom::{
 use crate::empires_rules::CheckContext;
 use crate::geometry::{Aabb, ReconstructedBlock};
 use crate::model::{Block, Map};
+use crate::walk_through::is_walk_through_brush_entity;
 
 const IGNORED_BRUSH_ENTITIES: &[&str] = &[
     "emp_mine_restrict",
@@ -156,9 +157,7 @@ impl BuildScene {
                     }
                 } else if !is_ignored_brush_entity(&cls)
                     && SOLID_BRUSH_ENTITIES.contains(&cls.as_str())
-                    && !(cls == "func_brush"
-                        && get_prop_ci(&ent.properties, "Solidity")
-                            .is_some_and(|v| v.trim() == "1"))
+                    && !is_walk_through_brush_entity(ent)
                 {
                     for blk in &ent.blocks {
                         scene.push_block(blk);

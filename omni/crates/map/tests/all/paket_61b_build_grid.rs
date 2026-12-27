@@ -32,6 +32,30 @@ fn flat(h: f64) -> Map {
 }
 
 #[test]
+fn buildings_fit_where_a_wall_can_be_walked_through() {
+    let empty = CheckContext::default();
+    for (class, key, value, fits) in [
+        ("func_movelinear", "spawnflags", "8", true),
+        ("func_movelinear", "spawnflags", "0", false),
+        ("func_door", "spawnflags", "40", true),
+        ("func_brush", "Solidity", "1", true),
+        ("func_brush", "Solidity", "2", false),
+    ] {
+        let mut map = flat(2048.0);
+        let wall = bx(
+            "wall_b",
+            [-900.0, -20.0, 0.0],
+            [900.0, 20.0, 600.0],
+            "DEV/X",
+        );
+        map.entities
+            .push(Entity::brush("wall", class, vec![wall]).with_property(key, value));
+        let got = eval0(&map, &empty, F::Be, K::Barracks, 0.0, 200.0).fits;
+        assert_eq!(got, fits, "{class} {key}={value}");
+    }
+}
+
+#[test]
 fn trace_mask_and_building_specs_match_empires_239() {
     assert_eq!(EMPIRES_BUILD_TRACE_MASK, 0x4600_402B);
     assert_eq!(EMPIRES_BUILD_TRACE_MASK & 0x0001_0000, 0);

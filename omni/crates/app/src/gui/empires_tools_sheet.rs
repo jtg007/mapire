@@ -8,10 +8,11 @@ use egui::{
 use omni_session::{
     BiomeDressingKind, ClearanceGaugeResult, ClearanceVehicleProfile, EMPIRES_ENTITY_TEMPLATES,
     EmpBuildingKind, EmpFaction, EmpiresCamoSkin, EmpiresEntityTemplate, GaugeClearanceStatus,
-    Session, camo_skin_for_biome,
+    Session, camo_skin_for_biome, plan_commander_switch_links,
 };
 
 use crate::gui::chrome::UiAction;
+use crate::gui::commander_switch_tab::draw_commander_switch_tab;
 use crate::gui::i18n::Lang;
 use crate::gui::landscape_sheet::{caption, chip, mini_btn};
 use crate::gui::state::EditorUiState;
@@ -30,7 +31,7 @@ pub fn draw_empires_tools_sheet(
     ctx: &egui::Context,
     panel_rect: Rect,
     state: &mut EditorUiState,
-    _session: &Session,
+    session: &Session,
     actions: &mut Vec<UiAction>,
 ) {
     if !state.studio_42b.empires_61b.open {
@@ -57,13 +58,14 @@ pub fn draw_empires_tools_sheet(
             ui.set_max_width(max_w);
             ui.set_max_height(max_h);
             let st = &mut state.studio_42b.empires_61b;
-            draw_sheet_body(ui, st, biome, max_w - 24.0, de, actions);
+            draw_sheet_body(ui, st, session, biome, max_w - 24.0, de, actions);
         });
 }
 
 fn draw_sheet_body(
     ui: &mut Ui,
     st: &mut Empires61bState,
+    session: &Session,
     biome: BiomeDressingKind,
     cw: f32,
     de: bool,
@@ -99,6 +101,7 @@ fn draw_sheet_body(
             let tabs = [
                 (Empires61bTab::BuildGrid, t("Bauraster", "Build Grid")),
                 (Empires61bTab::Templates, t("55+ Vorlagen", "55+ Templates")),
+                (Empires61bTab::CommanderSwitch, t("Schalter", "Switch")),
                 (Empires61bTab::Camo, "Camo & Sync"),
             ];
             if chip_row(ui, cw, 26.0, &tabs, &mut st.tab, Some(theme::ACCENT)) {
@@ -108,6 +111,11 @@ fn draw_sheet_body(
             match st.tab {
                 Empires61bTab::BuildGrid => draw_build_grid_tab(ui, st, cw, de, actions),
                 Empires61bTab::Templates => draw_templates_tab(ui, st, cw, de, actions),
+                Empires61bTab::CommanderSwitch => {
+                    let picked = session.selection();
+                    let links = plan_commander_switch_links(session.map(), &picked, "switch");
+                    draw_commander_switch_tab(ui, st, &links, cw, de, actions);
+                }
                 Empires61bTab::Camo => draw_camo_tab(ui, st, biome, cw, de, actions),
             }
         });
@@ -424,7 +432,7 @@ fn draw_camo_tab(
     }
 }
 
-fn chip_row<T: Copy + PartialEq>(
+pub(crate) fn chip_row<T: Copy + PartialEq>(
     ui: &mut Ui,
     cw: f32,
     h: f32,
@@ -452,7 +460,14 @@ fn chip_row<T: Copy + PartialEq>(
     *active != prev
 }
 
-fn pill_box(ui: &mut Ui, cw: f32, bg: Color32, border: Color32, py: i8, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn pill_box(
+    ui: &mut Ui,
+    cw: f32,
+    bg: Color32,
+    border: Color32,
+    py: i8,
+    add: impl FnOnce(&mut Ui),
+) {
     Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0, border))
@@ -471,7 +486,7 @@ fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> bool {
     *checked != prev
 }
 
-fn cta_button(ui: &mut Ui, cw: f32, label: &str, primary: bool) -> egui::Response {
+pub(crate) fn cta_button(ui: &mut Ui, cw: f32, label: &str, primary: bool) -> egui::Response {
     let (bg, br, fg) = if primary {
         (theme::PLAY_BG, theme::PLAY_BORDER, theme::PLAY_TEXT)
     } else {

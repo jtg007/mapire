@@ -247,7 +247,7 @@ fn exec_weather(
     sub_idx: &mut u32,
     spec: &WeatherSpec,
 ) -> Result<(), CommandError> {
-    const EXP: &str = r#"{"cmd":"place_world_fx","spec":{"kind":"weather","name":"weather_main","density":65,"cell_size_hu":256.0,"sky_padding_hu":64.0}}"#;
+    const EXP: &str = r#"{"cmd":"place_world_fx","spec":{"kind":"weather","weather":"snow","name":"weather_main","density":65,"cell_size_hu":256.0,"sky_padding_hu":64.0}}"#;
     remove_entities_matching(ctx, |e| has_tag(e, WEATHER_63B_TAG));
     let out = build_roof_aware_weather(ctx.map, spec)
         .map_err(|msg| invalid("place_world_fx", msg, EXP))?;

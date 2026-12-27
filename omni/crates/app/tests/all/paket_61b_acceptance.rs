@@ -204,6 +204,18 @@ fn paket_61b_sheet_invariants_tabs_and_templates_de_en() {
         h.get_by_role_and_label(egui::accesskit::Role::CheckBox, mine_lbl);
         h.get_by_role_and_label(egui::accesskit::Role::Button, "emp_building_imp_airfactory");
 
+        // Tab: commander switch
+        let (tab, place) = if de {
+            ("Schalter", "Schalter setzen")
+        } else {
+            ("Switch", "Place Switch")
+        };
+        h.get_by_role_and_label(egui::accesskit::Role::Button, tab)
+            .click();
+        h.run_steps(3);
+        assert_invariants(&h, if de { "Switch DE" } else { "Switch EN" });
+        h.get_by_role_and_label(egui::accesskit::Role::Button, place);
+
         // Tab 3: Camo & Sync
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Camo & Sync")
             .click();
@@ -387,4 +399,126 @@ fn paket_61b_heatmaps_roof_restrict_vf_overlays_and_camo_sync() {
             Some(expected.as_str())
         );
     }
+}
+
+fn map_with_selected_gate() -> Session {
+    let mut sess = map_with_elevated_roof();
+    let cmds: Vec<Command> = serde_json::from_str(
+        r#"[{"cmd":"block","name":"leaf","min":[0,300,0],"max":[128,316,96]},
+            {"cmd":"tie_to_entity","targets":["leaf"],"classname":"func_door"}]"#,
+    )
+    .unwrap();
+    sess.apply(&cmds).unwrap();
+    let door = sess
+        .map()
+        .entities
+        .iter()
+        .find(|e| e.classname == "func_door");
+    let door = door.unwrap().id.clone();
+    sess.set_selection([door]);
+    sess
+}
+
+/// The gate from above plus a prop and a flag, all selected together.
+fn map_with_gate_prop_and_flag() -> Session {
+    let mut sess = map_with_selected_gate();
+    let cmds: Vec<Command> = serde_json::from_str(
+        r#"[{"cmd":"object","classname":"prop_static","name":"desk","origin":[64,500,0],"properties":{"model":"models/props_lab/generator.mdl"}},
+            {"cmd":"object","classname":"emp_cap_point","name":"mid","origin":[0,600,0],"properties":{"targetname":"mid","pointNumber":"1"}}]"#,
+    )
+    .unwrap();
+    sess.apply(&cmds).unwrap();
+    let wanted = ["func_door", "prop_static", "emp_cap_point"];
+    let all = sess.map().entities.iter();
+    let picked = all.filter(|e| wanted.contains(&e.classname.as_str()));
+    let picked: Vec<_> = picked.map(|e| e.id.clone()).collect();
+    sess.set_selection(picked);
+    sess
+}
+
+/// `OMNI_WRITE_QA_SHOTS=<dir>` writes a picture of the tab, for a look by eye.
+#[test]
+fn write_commander_switch_tab_pictures() {
+    let Some(dir) = std::env::var_os("OMNI_WRITE_QA_SHOTS").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let empty = Session::new_empires_starter().expect("starter");
+    for (name, sess, lang) in [
+        ("commander_switch_empty_de.png", empty, Lang::De),
+        (
+            "commander_switch_prop_de.png",
+            map_with_gate_prop_and_flag(),
+            Lang::De,
+        ),
+        (
+            "commander_switch_gate_en.png",
+            map_with_selected_gate(),
+            Lang::En,
+        ),
+    ] {
+        let mut host = StudioHost::new(Arc::new(LocalSessionBackend::new(sess)), lang);
+        host.execute_ui_action(UiAction::Action61b(UiAction61b::OpenCommanderSwitch));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 720.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, h: &mut StudioHost| {
+                    let _ = h.draw_ui(ui, None);
+                },
+                host,
+            );
+        h.run_steps(8);
+        let img = h.render().expect("wgpu render");
+        let png = omni_view::encode_rgba_png(img.width(), img.height(), img.as_raw());
+        std::fs::write(std::path::Path::new(&dir).join(name), png.unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn commander_switch_takes_the_selected_prop_flag_and_typed_name() {
+    let mut h = make_harness(map_with_gate_prop_and_flag(), Lang::En);
+    let host = &mut h.state_mut().0;
+    host.ui_state.studio_42b.empires_61b.switch_label = "DOOR BUTTON".to_owned();
+    host.execute_ui_action(UiAction::Action61b(UiAction61b::PlaceCommanderSwitch));
+    let arc = h.state_mut().0.backend().session();
+    let sess = arc.lock().unwrap();
+    let by = |name: &str| {
+        let mut all = sess.map().entities.iter();
+        all.find(|e| e.name.as_deref() == Some(name)).cloned()
+    };
+    let switch = by("door_button").expect("named after the plate");
+    assert_eq!(switch.properties["rendermode"], "10");
+    let near = switch.origin().unwrap() - glam::DVec3::new(64.0, 500.0, 0.0);
+    assert!(near.length() <= 128.0 + 1e-6, "{near}");
+    assert!(by("door_button_label").is_some());
+    let mut wires = by("mid").unwrap().connections.into_iter();
+    assert!(wires.any(|c| c.output == "OnImpCap" && c.target == "door_button_own_be"));
+    let mut wires = by("door_button_pressed").unwrap().connections.into_iter();
+    assert!(wires.any(|c| c.input == "Toggle"));
+}
+
+#[test]
+fn commander_switch_button_connects_the_selected_gate() {
+    let mut h = make_harness(map_with_selected_gate(), Lang::En);
+    let host = &mut h.state_mut().0;
+    for _ in 0..2 {
+        host.execute_ui_action(UiAction::Action61b(UiAction61b::PlaceCommanderSwitch));
+    }
+    let arc = h.state_mut().0.backend().session();
+    let sess = arc.lock().unwrap();
+    let by = |name: &str| {
+        let mut all = sess.map().entities.iter();
+        all.find(|e| e.name.as_deref() == Some(name)).cloned()
+    };
+    let relay = by("commander_switch_1_pressed").expect("first switch");
+    assert!(
+        relay
+            .connections
+            .iter()
+            .any(|c| c.target == "commander_switch_1_part1" && c.input == "Toggle")
+    );
+    assert!(
+        by("commander_switch_2").is_some(),
+        "second press, second switch"
+    );
 }

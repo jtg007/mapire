@@ -9,4 +9,5 @@ mod paket_4a_mcp;
 mod paket_4b_mcp;
 mod paket_4c_mcp;
 mod paket_81_mcp;
+mod secret_weapons_mcp;
 mod stufe2_mcp;

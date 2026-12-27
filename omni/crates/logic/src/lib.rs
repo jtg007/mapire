@@ -6,6 +6,7 @@ mod graph;
 mod handlers;
 mod handlers_empires;
 mod handlers_extra;
+mod handlers_secret_weapons;
 mod model;
 mod sim_queue;
 mod sim_runner;

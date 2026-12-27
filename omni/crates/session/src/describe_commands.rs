@@ -14,8 +14,10 @@ use crate::describe_commands_71a::{describe_command_71a, expected_command_shape_
 use crate::describe_commands_71b::{describe_command_71b, expected_command_shape_71b};
 use crate::describe_commands_73::{describe_command_73, expected_command_shape_73};
 use crate::describe_commands_81::{describe_command_81, expected_command_shape_81};
+use crate::describe_commands_motion::{describe_command_motion, expected_command_shape_motion};
 use crate::describe_commands_opt::{describe_command_opt, expected_command_shape_opt};
 use crate::describe_commands_overlay::{describe_command_overlay, expected_command_shape_overlay};
+use crate::describe_commands_secret::{describe_command_secret, expected_command_shape_secret};
 use crate::error::SessionError;
 
 const COMMAND_TOPICS: &[&str] = &[
@@ -92,6 +94,11 @@ const COMMAND_TOPICS: &[&str] = &[
     "rebase_map",
     "apply_bsp_rescue",
     "optimize_map",
+    "setup_skybox_sync",
+    "setup_portal_pair",
+    "setup_lift",
+    "setup_launch_pad",
+    "setup_commander_switch",
     "chalk",
     "undo",
     "redo",
@@ -150,7 +157,9 @@ pub fn expected_command_shape(cmd: &str) -> Option<&'static str> {
             .or_else(|| expected_command_shape_73(other))
             .or_else(|| expected_command_shape_81(other))
             .or_else(|| expected_command_shape_opt(other))
-            .or_else(|| expected_command_shape_overlay(other)),
+            .or_else(|| expected_command_shape_overlay(other))
+            .or_else(|| expected_command_shape_secret(other))
+            .or_else(|| expected_command_shape_motion(other)),
     }
 }
 
@@ -315,7 +324,7 @@ pub(crate) fn describe_command(name: &str) -> Result<DescribeResult, SessionErro
             json!({"cmd":"rename","target":"lamp1","new_name":"main_light"}),
         ),
         "delete" => (
-            "Delete a block, entity, or named group.",
+            "Delete a block, entity, or named group. Imported maps may use one number twice: then write block:532 or object:532.",
             vec![field("target", "string", true, "ID, name, or group prefix")],
             json!({"cmd":"delete","target":"lamp1"}),
         ),
@@ -491,6 +500,8 @@ pub(crate) fn describe_command(name: &str) -> Result<DescribeResult, SessionErro
             .or_else(|| describe_command_81(&lower))
             .or_else(|| describe_command_opt(&lower))
             .or_else(|| describe_command_overlay(&lower))
+            .or_else(|| describe_command_secret(&lower))
+            .or_else(|| describe_command_motion(&lower))
         {
             Some(entry) => entry,
             None => {

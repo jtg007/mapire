@@ -11,6 +11,7 @@ use crate::exec_array_clone::{exec_paste_special, exec_stamp_subtree};
 use crate::exec_assets_71a::exec_assets_71a;
 use crate::exec_bake_71b::exec_bake_71b;
 use crate::exec_brush_entity::{exec_move_to_world, exec_tie_to_entity};
+use crate::exec_commander_switch::exec_setup_commander_switch;
 use crate::exec_csg::{exec_convex_merge, exec_hollow, exec_snap_vertices, exec_stamp_opening};
 use crate::exec_disp::exec_displacement_cmd;
 use crate::exec_dispatch_ext::{exec_block, exec_object, exec_room};
@@ -21,11 +22,13 @@ use crate::exec_io_vis_cordon::{exec_set_connections, exec_set_cordon, exec_visg
 use crate::exec_modify::{
     exec_batch_set, exec_delete, exec_move, exec_rename, exec_set, exec_texture,
 };
+use crate::exec_motion::{exec_setup_launch_pad, exec_setup_lift};
 use crate::exec_opt::exec_optimize_map;
 use crate::exec_overlay_clip::exec_clip_block;
 use crate::exec_overlays::exec_overlays;
 use crate::exec_polygon::exec_polygon_block;
 use crate::exec_recipes::exec_build_recipe;
+use crate::exec_secret_weapons::{exec_setup_portal_pair, exec_setup_skybox_sync};
 use crate::exec_shape::{
     exec_deform_block, exec_duplicate, exec_extrude_face, exec_fit_texture, exec_flip, exec_rotate,
 };
@@ -400,6 +403,11 @@ pub(crate) fn execute_single(ctx: &mut ExecContext<'_>, cmd: &Command) -> Result
         Command::RebaseMap(_) | Command::ApplyBspRescue(_) => exec_73(ctx, cmd),
         Command::PlaceOverlay(_) | Command::EditOverlay(_) => exec_overlays(ctx, &cmd_bytes, cmd),
         Command::OptimizeMap(spec) => exec_optimize_map(ctx, &cmd_bytes, spec),
+        Command::SetupSkyboxSync(spec) => exec_setup_skybox_sync(ctx, &cmd_bytes, spec),
+        Command::SetupPortalPair(spec) => exec_setup_portal_pair(ctx, &cmd_bytes, spec),
+        Command::SetupLift(spec) => exec_setup_lift(ctx, &cmd_bytes, spec),
+        Command::SetupLaunchPad(spec) => exec_setup_launch_pad(ctx, &cmd_bytes, spec),
+        Command::SetupCommanderSwitch(spec) => exec_setup_commander_switch(ctx, &cmd_bytes, spec),
         Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled by History::apply"),
     }
 }

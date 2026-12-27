@@ -77,11 +77,25 @@ pub(crate) fn resolve_mutable_targets(
     map: &Map,
     target: &str,
 ) -> Result<TargetSelection, CommandError> {
-    if let Some(i) = map.blocks.iter().position(|b| b.id == target) {
+    // Imported maps number blocks and objects separately, so one id can mean both.
+    let block_id = |id: &str| map.blocks.iter().position(|b| b.id == id);
+    let entity_id = |id: &str| map.entities.iter().position(|e| e.id == id);
+    if let Some(i) = target.strip_prefix("block:").and_then(block_id) {
         return Ok(TargetSelection::world_block(i));
     }
-    if let Some(i) = map.entities.iter().position(|e| e.id == target) {
+    if let Some(i) = target.strip_prefix("object:").and_then(entity_id) {
         return Ok(TargetSelection::entity(i));
+    }
+    match (block_id(target), entity_id(target)) {
+        (Some(_), Some(_)) => {
+            return Err(CommandError::AmbiguousTarget {
+                target: target.to_string(),
+                matches: vec![format!("block:{target}"), format!("object:{target}")],
+            });
+        }
+        (Some(i), None) => return Ok(TargetSelection::world_block(i)),
+        (None, Some(i)) => return Ok(TargetSelection::entity(i)),
+        (None, None) => {}
     }
 
     let block_exact: Vec<usize> = map
@@ -156,14 +170,15 @@ pub(crate) fn resolve_mutable_targets(
 }
 
 pub(crate) fn find_single_block_index(map: &Map, target: &str) -> Result<usize, CommandError> {
-    if let Some(i) = map.blocks.iter().position(|b| b.id == target) {
+    let raw = target.strip_prefix("block:").unwrap_or(target);
+    if let Some(i) = map.blocks.iter().position(|b| b.id == raw) {
         return Ok(i);
     }
     let matches: Vec<usize> = map
         .blocks
         .iter()
         .enumerate()
-        .filter_map(|(i, b)| (b.name.as_deref() == Some(target)).then_some(i))
+        .filter_map(|(i, b)| (b.name.as_deref() == Some(raw)).then_some(i))
         .collect();
     match matches.as_slice() {
         [only] => Ok(*only),
@@ -178,14 +193,15 @@ pub(crate) fn find_single_block_index(map: &Map, target: &str) -> Result<usize, 
 }
 
 pub(crate) fn find_single_entity_index(map: &Map, target: &str) -> Result<usize, CommandError> {
-    if let Some(i) = map.entities.iter().position(|e| e.id == target) {
+    let raw = target.strip_prefix("object:").unwrap_or(target);
+    if let Some(i) = map.entities.iter().position(|e| e.id == raw) {
         return Ok(i);
     }
     let matches: Vec<usize> = map
         .entities
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| (e.name.as_deref() == Some(target)).then_some(i))
+        .filter_map(|(i, e)| (e.name.as_deref() == Some(raw)).then_some(i))
         .collect();
     match matches.as_slice() {
         [only] => Ok(*only),
@@ -345,5 +361,22 @@ fn fmt_num(v: f64) -> String {
         "0".to_string()
     } else {
         trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omni_map::Entity;
+
+    #[test]
+    fn single_target_lookup_accepts_block_and_object_prefixes() {
+        let mut map = Map::new();
+        map.blocks.push(
+            Block::from_aabb("10", DVec3::ZERO, DVec3::splat(64.0), DEFAULT_WALL_MATERIAL).unwrap(),
+        );
+        map.entities.push(Entity::point("10", "light"));
+        assert_eq!(find_single_block_index(&map, "block:10").unwrap(), 0);
+        assert_eq!(find_single_entity_index(&map, "object:10").unwrap(), 0);
     }
 }

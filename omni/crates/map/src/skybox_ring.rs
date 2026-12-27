@@ -479,12 +479,12 @@ fn build_sky_camera(id: &str, origin: DVec3, map: &Map, cfg_color: &str) -> Enti
         .find(|e| e.classname.eq_ignore_ascii_case("env_fog_controller"));
     let pick = |k, fb: &str| ctrl.and_then(|c| prop_ci(c, k)).unwrap_or(fb).to_owned();
     // Exact UNDIVIDED fogstart/fogend copied from env_fog_controller (Source divides internally).
-    Entity::point(id, "sky_camera")
+    let mut cam = Entity::point(id, "sky_camera")
         .with_property("origin", format_origin(origin))
         .with_property("scale", "16")
         .with_property("fogenable", "1")
-        .with_property("fogblend", "0")
-        .with_property("use_angles", "0")
+        .with_property("fogblend", pick("fogblend", "0"))
+        .with_property("use_angles", pick("use_angles", "0"))
         .with_property("fogcolor", pick("fogcolor", fallback_color))
         .with_property("fogstart", pick("fogstart", DEFAULT_FOG_START))
         .with_property("fogend", pick("fogend", DEFAULT_FOG_END))
@@ -492,7 +492,15 @@ fn build_sky_camera(id: &str, origin: DVec3, map: &Map, cfg_color: &str) -> Enti
             "fogmaxdensity",
             pick("fogmaxdensity", DEFAULT_FOG_MAX_DENSITY),
         )
-        .with_property(SKYBOX_RING_TAG_KEY, SKYBOX_RING_TAG_VAL)
+        .with_property(SKYBOX_RING_TAG_KEY, SKYBOX_RING_TAG_VAL);
+    if let Some(ctrl) = ctrl {
+        for key in ["fogcolor2", "fogdir"] {
+            if let Some(val) = prop_ci(ctrl, key) {
+                cam = cam.with_property(key, val);
+            }
+        }
+    }
+    cam
 }
 
 fn resolve_ring_materials(cfg: &SkyboxRingConfig, biome: SkyboxBiome) -> (String, Option<String>) {

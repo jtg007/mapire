@@ -16,6 +16,7 @@ mod atomic;
 mod autosave;
 mod bake_71b_ops;
 mod chalk_81;
+mod cheap_ground;
 mod compile_delta;
 mod describe;
 mod describe_commands;
@@ -32,8 +33,10 @@ mod describe_commands_71a;
 mod describe_commands_71b;
 mod describe_commands_73;
 mod describe_commands_81;
+mod describe_commands_motion;
 mod describe_commands_opt;
 mod describe_commands_overlay;
+mod describe_commands_secret;
 mod empires;
 mod empires_helpers;
 mod error;
@@ -51,6 +54,7 @@ mod playtest_runtime;
 mod playtest_runtime_support;
 mod release_ops;
 mod rescue_rebase_73_ops;
+mod secret_assets;
 mod session;
 mod session_io;
 mod session_ops;
@@ -129,6 +133,10 @@ pub use rescue_rebase_73_ops::{
     discover_dedicated_server_summary, prepare_bsp_rescue_offlock, preview_smart_rebase,
     run_isolated_bot_smoke_offlock, run_isolated_bot_smoke_offlock_cancellable,
     verify_nav_file_offlock,
+};
+pub use secret_assets::{
+    ColorCorrectionPlacement, ColorLutSessionResult, ColorLutSessionSpec,
+    WaterLodMinimapSessionSpec, WaterLodOverlayShape,
 };
 pub use session::Session;
 pub use session_ops::SessionHandoverBundle;
@@ -221,14 +229,17 @@ pub use omni_commands::{
 };
 pub use omni_commands::{
     BspRescueCmd, BspRescueFinding, BspRescueOptions, BspRescueReport, BspRescueResult,
-    BspRescueSeverity, RebaseMapCmd, RebasePlan, RebaseTargetMode, analyze_bsp_rescue,
-    apply_bsp_rescue_to_map, apply_bsp_rescue_with_spawn_origins, apply_smart_rebase_to_map,
-    compute_rebase_delta, map_full_bounds, preview_smart_rebase_readonly,
+    BspRescueSeverity, EMPIRES_VALID_CHASSIS_NAMES, PortalPairSpec, RebaseMapCmd, RebasePlan,
+    RebaseTargetMode, SkyboxSyncSpec, analyze_bsp_rescue, apply_bsp_rescue_to_map,
+    apply_bsp_rescue_with_spawn_origins, apply_smart_rebase_to_map, compute_rebase_delta,
+    is_valid_empires_chassis, map_full_bounds, preview_smart_rebase_readonly,
 };
+pub use omni_commands::{CommanderSwitchLinks, CommanderSwitchSpec, plan_commander_switch_links};
 pub use omni_logic::{
     BrokenTargetFinding, EmpiresSimScenario, EntitySimState, IoAuditReport, IoEdge, IoGraph,
     IoSimResult, IoSimulator, IoTraceEvent, PopulationPreset, ResearchSimEvent, ZeroDelayCycle,
 };
+pub use omni_map::label_cell;
 pub use omni_map::{
     ARTILLERY_WEAPONS, Aabb, ArchShapeSpec, ArtilleryAnalysis, ArtilleryRing, ArtilleryWeaponId,
     ArtilleryWeaponSpec, BRUSH_ENTITY_PRESETS, Block, BrushEntityPreset, CommanderCursorEval,
@@ -325,10 +336,15 @@ pub use omni_source::{
     run_isolated_bot_smoke_cancellable, stage_isolated_server_deploy, verify_nav_mesh_for_map,
 };
 pub use omni_source::{
+    COLOR_LUT_BYTES, COLOR_LUT_DIM, ColorLutParams, ColorLutPreset, ColorLutWriteResult,
+    PlayCompileResult, SecretShaderKind, SecretShaderSpec, SecretShaderWriteResult,
+    WaterLodMinimapResult, WaterLodMinimapSpec, is_compiler_dir, normalize_empires_game_dir,
+    write_color_lut, write_secret_shader, write_waterlod_minimap,
+};
+pub use omni_source::{
     PropperBakeRequest, PropperBakeResult, ScalePropBakeRequest, ScalePropBakeResult,
     bake_brushes_to_prop_static, bake_scaled_prop, default_scale_bake_cache_root,
 };
-pub use omni_source::{is_compiler_dir, normalize_empires_game_dir};
 pub use omni_terrain::{
     CustomHeightmapGrid, DisplacementConfig, ErosionConfig, GroundProp, GroundProps, HeightField,
     LandscapeArchetype, LandscapeBuildOutput, LandscapeConfig, PrefabPocketSpec, PropAmount,

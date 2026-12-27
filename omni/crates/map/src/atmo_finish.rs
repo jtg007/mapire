@@ -16,6 +16,8 @@ use crate::skybox_ring_geom::{finite_or, is_skybox_ring_block};
 const MIN_SAFE_FARZ_HU: u32 = 49_152;
 const MAX_TOTAL_SOUNDSCAPES: usize = 12;
 const MAX_OUTDOOR_SOUNDSCAPES: usize = 4;
+/// Outdoor soundscapes hang this high: the game only plays them with a clear line to the player.
+const OUTDOOR_SOUNDSCAPE_LIFT_HU: f64 = 2048.0;
 const MAX_ACCENT_LIGHTS: usize = 16;
 
 /// Configuration for [`plan_atmosphere_finish`].
@@ -254,11 +256,13 @@ fn build_soundscapes(
         .take(MAX_TOTAL_SOUNDSCAPES - MAX_OUTDOOR_SOUNDSCAPES)
         .enumerate()
     {
+        // Up to the corners of the room, and barely out of its door.
+        let radius = (room.xy_max - room.xy_min).length() * 0.5 + 64.0;
         out.push(
             Entity::point(format!("atmo_ss_indoor_{i}"), "env_soundscape")
                 .with_property("origin", format_origin(room.ss_pos))
                 .with_property("soundscape", indoor)
-                .with_property("radius", "512"),
+                .with_property("radius", radius.clamp(256.0, 4096.0).ceil().to_string()),
         );
     }
     let indoor_count = out.len();
@@ -269,6 +273,8 @@ fn build_soundscapes(
         .map(|b| b.id.clone())
         .collect();
     let fallback_z = (w_min.z + 64.0).min((w_min.z + w_max.z) * 0.5);
+    // Everywhere on the map, or a base in a corner would stay silent.
+    let reach = (w_max - w_min).truncate().length().max(2048.0).ceil();
     let mut outdoor_count = 0usize;
     for tx in [0.25, 0.75] {
         for ty in [0.25, 0.75] {
@@ -287,13 +293,15 @@ fn build_soundscapes(
                 fallback_z
             } else {
                 sample_displacement_height_at(&map.blocks, x, y, Some(&playable_disps))
-                    .map_or(fallback_z, |gz| (gz + 128.0).min(w_max.z - 64.0))
+                    .map_or(fallback_z, |gz| {
+                        (gz + OUTDOOR_SOUNDSCAPE_LIFT_HU).min((w_max.z - 192.0).max(gz + 64.0))
+                    })
             };
             out.push(
                 Entity::point(format!("atmo_ss_outdoor_{outdoor_count}"), "env_soundscape")
                     .with_property("origin", format_origin(DVec3::new(x, y, z_open)))
                     .with_property("soundscape", outdoor)
-                    .with_property("radius", "2048"),
+                    .with_property("radius", reach.to_string()),
             );
             outdoor_count += 1;
         }

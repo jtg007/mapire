@@ -87,7 +87,14 @@ pub fn swap_empires_faction_properties(
     match cls.as_str() {
         "emp_cap_point" => {
             swap_value_ci(&mut out, "teamOwner", "1", "2");
-            swap_key_pair_ci(&mut out, "canNFCap", "canImpCap");
+            for (nf, be) in [
+                ("canNFCap", "canImpCap"),
+                ("playersRequiredNF", "playersRequiredImp"),
+                ("resToGiveNF", "resToGiveImp"),
+                ("reinfToTakeNF", "reinfToTakeImp"),
+            ] {
+                swap_key_pair_ci(&mut out, nf, be);
+            }
         }
         "emp_eng_restrict" => swap_key_pair_ci(&mut out, "restrictImp", "restrictNF"),
         "emp_infantry_restrict" => swap_key_pair_ci(&mut out, "allowBE", "allowNF"),

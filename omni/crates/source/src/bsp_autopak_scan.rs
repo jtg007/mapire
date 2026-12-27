@@ -218,11 +218,17 @@ pub(crate) fn discover_game_custom_sources(game_dir: &Path) -> Vec<CustomAssetSo
     sources
 }
 
+enum VmtTok {
+    Word(String),
+    LBrace,
+    RBrace,
+}
+
 /// Extracts all referenced `(textures, materials)` from VMT KeyValues text (for Auto-Pakfile).
 pub fn extract_vmt_asset_refs(vmt_text: &str) -> (Vec<String>, Vec<String>) {
     let mut textures = Vec::new();
     let mut materials = Vec::new();
-    let mut tokens: Vec<Option<String>> = Vec::new();
+    let mut tokens: Vec<VmtTok> = Vec::new();
 
     for raw_line in vmt_text.lines() {
         let line = raw_line.split("//").next().unwrap_or("");
@@ -230,40 +236,59 @@ pub fn extract_vmt_asset_refs(vmt_text: &str) -> (Vec<String>, Vec<String>) {
     }
 
     let mut i = 0;
-    while i + 1 < tokens.len() {
-        let (Some(key), Some(val)) = (&tokens[i], &tokens[i + 1]) else {
-            i += 1;
-            continue;
-        };
-        let low_k = key.to_ascii_lowercase();
-        if VMT_MATERIAL_KEYS.contains(&low_k.as_str()) {
-            let m = normalize_material_name(val);
-            if !m.is_empty() {
-                materials.push(m);
+    while i < tokens.len() {
+        match (&tokens[i], tokens.get(i + 1)) {
+            (VmtTok::Word(key), Some(VmtTok::LBrace)) if key.eq_ignore_ascii_case("proxies") => {
+                i += 2;
+                let mut depth = 1usize;
+                while i < tokens.len() && depth > 0 {
+                    match tokens[i] {
+                        VmtTok::LBrace => depth += 1,
+                        VmtTok::RBrace => depth -= 1,
+                        VmtTok::Word(_) => {}
+                    }
+                    i += 1;
+                }
             }
-            i += 2;
-        } else if VMT_TEXTURE_KEYS.contains(&low_k.as_str()) {
-            let t = normalize_texture_name(val);
-            if !t.is_empty() && !t.starts_with("_rt_") && t != "env_cubemap" {
-                textures.push(t);
+            (VmtTok::Word(key), Some(VmtTok::Word(val))) => {
+                let low_k = key.to_ascii_lowercase();
+                if VMT_MATERIAL_KEYS.contains(&low_k.as_str()) {
+                    let m = normalize_material_name(val);
+                    if !m.is_empty() {
+                        materials.push(m);
+                    }
+                } else if VMT_TEXTURE_KEYS.contains(&low_k.as_str()) {
+                    let t = normalize_texture_name(val);
+                    if !t.is_empty()
+                        && !t.starts_with("_rt_")
+                        && !t.starts_with('$')
+                        && t != "env_cubemap"
+                    {
+                        textures.push(t);
+                    }
+                }
+                i += 2;
             }
-            i += 2;
-        } else {
-            i += 1;
+            _ => {
+                i += 1;
+            }
         }
     }
     (textures, materials)
 }
 
-fn tokenize_vmt_line(line: &str, out: &mut Vec<Option<String>>) {
+fn tokenize_vmt_line(line: &str, out: &mut Vec<VmtTok>) {
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         if c.is_whitespace() {
             i += 1;
-        } else if c == '{' || c == '}' {
-            out.push(None);
+        } else if c == '{' {
+            out.push(VmtTok::LBrace);
+            i += 1;
+        } else if c == '}' {
+            out.push(VmtTok::RBrace);
             i += 1;
         } else if c == '"' {
             i += 1;
@@ -275,7 +300,7 @@ fn tokenize_vmt_line(line: &str, out: &mut Vec<Option<String>>) {
             if i < chars.len() && chars[i] == '"' {
                 i += 1;
             }
-            out.push(Some(buf));
+            out.push(VmtTok::Word(buf));
         } else {
             let mut buf = String::new();
             while i < chars.len()
@@ -285,7 +310,7 @@ fn tokenize_vmt_line(line: &str, out: &mut Vec<Option<String>>) {
                 buf.push(chars[i]);
                 i += 1;
             }
-            out.push(Some(buf));
+            out.push(VmtTok::Word(buf));
         }
     }
 }

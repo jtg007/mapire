@@ -5,6 +5,7 @@ use std::path::Path;
 use omni_source::{DecodedBlendMaterial, DecodedTexture, MaterialLibrary};
 
 use crate::assets::{AssetCatalog, SessionTexture};
+use crate::cheap_ground::material_key;
 
 const BUILTIN_BLEND_MATERIALS: &[&str] = &[
     "common/nature/blend_grass_mud_003",
@@ -32,13 +33,17 @@ impl AssetCatalog {
     /// Decodes `$basetexture` plus optional `$basetexture2` and `$blendmodulatetexture` for
     /// `WorldVertexTransition` displacement materials (returns `None` if absent or unreadable).
     pub fn load_blend_material(&self, material: &str) -> Option<SessionBlendMaterial> {
-        let decoded = self
-            .materials
-            .read()
-            .ok()?
-            .as_ref()?
-            .load_blend_material(material)
-            .ok()?;
+        let library = self.materials.read().ok()?;
+        let library = library.as_ref()?;
+        let decoded = library.load_blend_material(material).ok()?;
+        // The live check may not read files, so the loader leaves it a note.
+        if let Ok(mut known) = self.ground_notes.lock() {
+            let key = material_key(material);
+            match library.projected_ground(&key) {
+                Some(ground) => known.insert(key, ground.obstacle().map(str::to_owned)),
+                None => known.remove(&key),
+            };
+        }
         Some(from_decoded_blend(decoded))
     }
 

@@ -16,6 +16,7 @@ pub mod overlay_checks;
 pub mod prop_bake_checks;
 pub mod spawn_stuck;
 pub mod symmetry_economy_checks;
+mod terrain_light;
 mod vehicle_passages;
 pub mod vehicles_and_balance;
 pub mod vis_and_leaks;
@@ -68,10 +69,11 @@ pub fn run_all_checks_with_context(
     symmetry_economy_checks::check_economy_and_tactics_62(map, ctx, &mut findings);
     vehicles_and_balance::check_vehicles_and_balance(map, &mut findings);
     water_and_roads::check_water_and_roads(map, &mut findings);
+    terrain_light::check_terrain_too_steep_for_light(map, &mut findings);
     overlay_checks::check_overlay_surfaces(map, &mut findings);
     findings.extend(atmo_vis_checks::check_atmo_vis_63b(map));
     battlefield_checks::check_battlefield(map, &mut findings);
-    opt_checks::check_map_optimization(map, &mut findings);
+    opt_checks::check_map_optimization(map, ctx, &mut findings);
     findings.extend(mprefab_checks::check_mprefab_rules(map));
     findings.extend(prop_bake_checks::check_prop_bake_rules(map));
 

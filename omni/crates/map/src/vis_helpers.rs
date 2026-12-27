@@ -4,6 +4,7 @@ use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::disp_stitch::{collect_disp_snaps, sample_displacement_height_at};
+use crate::geometry::Aabb;
 use crate::hill_blockers::{
     HILL_CORE_PREFIX as CORE_PREFIX, HILL_HINT_NAME as HINT_PLANE_ID, plan_map_hills,
 };
@@ -298,6 +299,51 @@ fn build_visclusters(
         }
     }
     out
+}
+
+/// Whether `zone` is a `func_viscluster` that holds a part of `water`.
+///
+/// `vvis` loses the distance to water that lies in such a zone, and the game then never draws it.
+pub fn vis_zone_holds_water(zone: &Entity, water: &Aabb) -> bool {
+    zone.classname.eq_ignore_ascii_case("func_viscluster")
+        && zone.blocks.iter().any(|b| {
+            b.bounds().is_ok_and(|a| {
+                a.min.cmplt(water.max - 1.0).all() && a.max.cmpgt(water.min + 1.0).all()
+            })
+        })
+}
+
+/// Lifts every open-air zone above `water`, or drops it when no room is left below the sky.
+///
+/// Returns the IDs of the changed and the removed zones.
+pub fn lift_vis_zones_above(map: &mut Map, water: &Aabb) -> (Vec<String>, Vec<String>) {
+    let bottom = snap_up_16(water.max.z + 16.0);
+    let (mut lifted, mut removed) = (Vec::new(), Vec::new());
+    map.entities.retain_mut(|zone| {
+        if !vis_zone_holds_water(zone, water) {
+            return true;
+        }
+        zone.blocks.retain_mut(|block| {
+            let Ok(a) = block.bounds() else { return true };
+            if a.min.z >= bottom {
+                return true;
+            }
+            let floor = DVec3::new(a.min.x, a.min.y, bottom);
+            let Ok(raised) = Block::from_aabb(&block.id, floor, a.max, TOOL_TRIGGER) else {
+                return false;
+            };
+            block.faces = raised.faces;
+            a.max.z - bottom >= 16.0
+        });
+        let ids = if zone.blocks.is_empty() {
+            &mut removed
+        } else {
+            &mut lifted
+        };
+        ids.push(zone.id.clone());
+        !zone.blocks.is_empty()
+    });
+    (lifted, removed)
 }
 
 fn compute_max_content_z(playable: &[&Block], map: &Map) -> f64 {

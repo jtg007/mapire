@@ -16,7 +16,7 @@ pub(crate) fn expected_command_shape_63b(cmd: &str) -> Option<&'static str> {
         ),
         "resize_map" => Some(r#"{"cmd":"resize_map","factor":0.8,"lift_hu":0}"#),
         "place_world_fx" => Some(
-            r#"{"cmd":"place_world_fx","spec":{"kind":"weather","name":"weather_main","density":65,"cell_size_hu":256.0,"sky_padding_hu":64.0}}"#,
+            r#"{"cmd":"place_world_fx","spec":{"kind":"weather","weather":"snow","name":"weather_main","density":65,"cell_size_hu":256.0,"sky_padding_hu":64.0}}"#,
         ),
         _ => None,
     }
@@ -55,7 +55,7 @@ pub(crate) fn describe_command_63b(
                 "config",
                 "AtmosphereFinishConfig",
                 true,
-                "Exposure/bloom/sun/shadow/soundscape/accent/detail.vbsp finish parameters",
+                "All fields required. outdoor_soundscape: mapire_snow|forest|night|desert|canyon|coast|swamp|industry|city|rain; indoor_soundscape: mapire_bunker|cave (all with mapire_ prefix), or own names from .omni_assets/game/scripts/soundscapes_<map>.txt",
             )],
             json!({
                 "cmd": "apply_atmosphere_finish",
@@ -124,7 +124,7 @@ pub(crate) fn describe_command_63b(
                 "spec",
                 "WorldFxSpec",
                 true,
-                "Tagged {kind: \"rope_chain\"|\"tracktrain\"|\"weather\", ...}",
+                "Tagged {kind: \"rope_chain\"|\"tracktrain\"|\"weather\", ...}. weather: rain|snow|ash|snowfall; prefer snow (flakes keep up with runners), density 0-100",
             )],
             json!({
                 "cmd": "place_world_fx",

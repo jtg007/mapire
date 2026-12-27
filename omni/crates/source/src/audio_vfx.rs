@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::audio_vfx_parse::{parse_pcf_system_names, parse_soundscape_str};
 use crate::pcf_def::{PcfSystemBundle, PcfSystemDef, builtin_particle_bundle, parse_pcf_systems};
+use crate::soundscape_pack::builtin_soundscapes;
 use crate::vpk::{VpkDirectory, is_safe_rel_asset_path, normalize_vpk_path};
 
 const MAX_BUNDLE_DEPTH: usize = 3;
@@ -140,6 +141,9 @@ impl AudioVfxLibrary {
         if sound_set.is_empty() && soundscape_map.is_empty() && particle_map.is_empty() {
             return Self::builtin_fallback();
         }
+        for own in builtin_soundscapes() {
+            soundscape_map.insert(own.name.to_ascii_lowercase(), own);
+        }
         let sounds = sound_set
             .into_iter()
             .map(|path| SoundEntry {
@@ -246,6 +250,7 @@ impl AudioVfxLibrary {
                     dsp: *dsp,
                     sample_wave: w.map(str::to_owned),
                 })
+                .chain(builtin_soundscapes())
                 .collect(),
             particles: PARTICLES
                 .iter()

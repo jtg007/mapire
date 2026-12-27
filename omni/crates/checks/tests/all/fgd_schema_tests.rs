@@ -297,3 +297,32 @@ fn flags_unknown_input_on_emp_cap_point_and_unknown_output() {
     assert!(out_f.message_en.contains("logic_relay.OnFakeEvent"));
     assert!(out_f.message_de.contains("logic_relay.OnFakeEvent"));
 }
+
+#[test]
+fn fog_inputs_the_fgd_forgot_are_known() {
+    let mut ctx = sample_ctx();
+    let mut fog = ctx.fgd_schemas["emp_cap_point"].clone();
+    fog.inputs = ["setenddist".to_owned()].into_iter().collect();
+    ctx.fgd_schemas.insert("env_fog_controller".to_owned(), fog);
+
+    let mut map = Map::sealed_test_room().unwrap();
+    map.entities
+        .push(Entity::point("fog", "env_fog_controller").with_property("targetname", "fog"));
+    let mut relay = Entity::point("relay", "logic_relay");
+    relay
+        .connections
+        .push(conn("OnTrigger", "fog", "SetMaxDensity"));
+    relay
+        .connections
+        .push(conn("OnTrigger", "fog", "SetNonsense"));
+    map.entities.push(relay);
+
+    let report = run_all_checks_with_context(&map, &CheckConfig::default(), &ctx);
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.code == "fgd_unknown_input")
+        .expect("the invented input is still reported");
+    assert!(finding.message_en.contains("SetNonsense"));
+    assert!(!finding.message_en.contains("SetMaxDensity"));
+}

@@ -395,3 +395,35 @@ fn mean_wrap_diffs(buf: &[u8], dim: usize) -> (f64, f64) {
     }
     (sum_x / (dim as f64), sum_y / (dim as f64))
 }
+
+/// Steeper walls get black patches from the light compiler.
+#[test]
+fn full_size_starters_have_no_walls_that_are_too_steep_for_the_light() {
+    let (lo, hi) = (DVec2::splat(-10240.0), DVec2::splat(10240.0));
+    for (archetype, _) in EXPECTED_ARCHETYPE_HASHES {
+        let network = default_network(archetype, lo, hi, 0.0, 1100.0, 11);
+        let cfg = LandscapeConfig {
+            archetype,
+            seed: 11,
+            width: 257,
+            height: 257,
+            world_min: lo,
+            world_max: hi,
+            base_z: 0.0,
+            amplitude_hu: 1100.0,
+            corridors: network.corridors(),
+            ..LandscapeConfig::default()
+        };
+        let (hf, _) = generate_landscape_heightfield(&cfg).expect("landscape");
+        let steepest = (0..257 * 256)
+            .flat_map(|i| {
+                let (x, y) = (i % 257, i / 257);
+                let here = hf.get(x, y);
+                let right = if x < 256 { hf.get(x + 1, y) } else { here };
+                [(right - here).abs(), (hf.get(x, y + 1) - here).abs()]
+            })
+            .fold(0.0, f64::max);
+        let slope = (steepest / 80.0).atan().to_degrees();
+        assert!(slope < 70.0, "{archetype:?} has a wall of {slope:.1}°");
+    }
+}

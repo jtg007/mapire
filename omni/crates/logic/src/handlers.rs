@@ -3,6 +3,7 @@ use crate::handlers_empires::{
     apply_emp_resource_listener, apply_emp_ticket_listener,
 };
 use crate::handlers_extra::{apply_add_output, apply_logic_case, apply_logic_compare};
+use crate::handlers_secret_weapons::apply_secret_weapon_input;
 use crate::sim_scenario::EmpiresRuntime;
 use crate::sim_util::{
     EPS, format_num, parse_bool, parse_empires_cap_owner, parse_f64, secs_to_us,
@@ -357,6 +358,17 @@ pub(crate) fn apply_input(
                     ent.killed = true;
                 }
             }
+        }
+        ClassState::WaterLodControl { .. }
+        | ClassState::TriggerPortal { .. }
+        | ClassState::VPhysicsMotion { .. }
+        | ClassState::WaterAnalog { .. }
+        | ClassState::MomentaryRotButton { .. }
+        | ClassState::ColorCorrection
+        | ClassState::MaterialModifyControl { .. }
+        | ClassState::MeasureMovement { .. }
+        | ClassState::EmpEngMapObject { .. } => {
+            apply_secret_weapon_input(ent, &inp, param, &mut fx);
         }
         ClassState::Generic => match inp.as_str() {
             "enable" | "inputenable" => ent.disabled = false,

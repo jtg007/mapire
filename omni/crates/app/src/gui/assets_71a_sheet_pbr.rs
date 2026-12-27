@@ -2,7 +2,7 @@
 //! [`crate::gui::assets_71a_sheet`]. Zero modal popups, zero banned glyphs, 100% AccessKit labels.
 
 use egui::{RichText, Role, Stroke, Ui, WidgetInfo, vec2};
-use omni_session::{BrushBumpMode, GlbInspectionReport, Session};
+use omni_session::{BrushBumpMode, ColorLutPreset, GlbInspectionReport, SecretShaderKind, Session};
 
 use crate::gui::assets_71a_sheet::{sanitize_slug_preview, short_path_label};
 use crate::gui::chrome::UiAction;
@@ -134,6 +134,80 @@ pub(crate) fn draw_pbr_brush_tab(
             actions.push(UiAction::Action71a(
                 UiAction71a::ApplyPbrMaterialToSelection,
             ));
+        }
+    });
+
+    ui.add_space(6.0);
+    caption(
+        ui,
+        t(
+            "SPEZIAL-ASSETS (LUT & SHADER)",
+            "SPECIAL ASSETS (LUT & SHADER)",
+        ),
+    );
+    let lut_row1 = [
+        (ColorLutPreset::SolDesert, "Sol"),
+        (ColorLutPreset::UmbraIndigo, "Umbra"),
+        (ColorLutPreset::HydroStorm, "Hydro"),
+    ];
+    let lut_row2 = [
+        (ColorLutPreset::GoldVault, "Gold"),
+        (ColorLutPreset::OverdriveCrimson, "Crimson"),
+        (ColorLutPreset::AlpineSteel, "Alpine"),
+    ];
+    let _ = chip_row(
+        ui,
+        cw,
+        22.0,
+        &lut_row1,
+        &mut st.secret_lut_preset,
+        Some(theme::ACCENT),
+    );
+    let _ = chip_row(
+        ui,
+        cw,
+        22.0,
+        &lut_row2,
+        &mut st.secret_lut_preset,
+        Some(theme::ACCENT),
+    );
+    let shader_row = [
+        (SecretShaderKind::EnergyConduitScroll, "Conduit"),
+        (SecretShaderKind::PortalRefractVeil, "Portal"),
+        (SecretShaderKind::CheapFloodWater, "Flood"),
+        (SecretShaderKind::StatusStripToggle, "LED Strip"),
+    ];
+    let _ = chip_row(
+        ui,
+        cw,
+        22.0,
+        &shader_row,
+        &mut st.secret_shader_kind,
+        Some(theme::ACCENT),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if action_btn(
+            ui,
+            bw,
+            t("LUT + Entität erzeugen", "Generate LUT + Entity"),
+            !busy,
+            false,
+        )
+        .clicked()
+        {
+            actions.push(UiAction::Action71a(UiAction71a::GenerateSecretLutPreset));
+        }
+        if action_btn(
+            ui,
+            rw,
+            t("Shader erzeugen", "Generate Shader"),
+            !busy,
+            false,
+        )
+        .clicked()
+        {
+            actions.push(UiAction::Action71a(UiAction71a::GenerateSecretShaderPreset));
         }
     });
 }

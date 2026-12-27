@@ -11,6 +11,7 @@ use crate::disp_water::is_water_material;
 use crate::empires_rules::{PhyModelHulls, normalize_model_path};
 use crate::model::{Block, Entity, Map};
 use crate::playtest_bvh_geom::{BvhTri, SolidHull, WaterVolume};
+use crate::walk_through::is_walk_through_brush_entity;
 
 pub(crate) const MASK_INFANTRY: u8 = 1;
 pub(crate) const MASK_VEHICLE: u8 = 2;
@@ -89,8 +90,7 @@ impl WorldBuilder {
                     continue;
                 }
                 if !SOLID_BRUSH_ENTITIES.contains(&cls.as_str())
-                    || (cls == "func_brush"
-                        && prop_ci(&ent.properties, "Solidity").is_some_and(|v| v.trim() == "1"))
+                    || is_walk_through_brush_entity(ent)
                 {
                     continue;
                 }

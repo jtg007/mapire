@@ -10,6 +10,19 @@ use crate::overlay_frame::transform_overlay_basis;
 
 const MIN_FIT_SPAN: f64 = 1e-6;
 
+/// Untouched world-aligned axes show pictures and lettering mirrored on west, north and bottom
+/// faces. A fitted picture has to read correctly, so turn `u` around there. Axes the mapper
+/// changed on purpose stay as they are.
+pub(crate) fn readable_u_dir(normal: DVec3, u_dir: DVec3, v_dir: DVec3) -> DVec3 {
+    let (base_u, base_v) = UvAxis::world_aligned(normal);
+    let untouched = u_dir.dot(base_u.axis) > 0.999_999 && v_dir.dot(base_v.axis) > 0.999_999;
+    if untouched && u_dir.cross(v_dir).dot(normal) > 0.0 {
+        -u_dir
+    } else {
+        u_dir
+    }
+}
+
 impl Face {
     /// Fits the texture cleanly once (`[0..1]` UV range) across the projected face vertices.
     pub fn fit_texture(&mut self, vertices: &[DVec3], tex_w: f64, tex_h: f64) {
@@ -23,8 +36,8 @@ impl Face {
             self.v_axis.axis = v.axis;
         }
 
-        let u_dir = self.u_axis.axis.normalize();
         let v_dir = self.v_axis.axis.normalize();
+        let u_dir = readable_u_dir(self.plane.normal, self.u_axis.axis.normalize(), v_dir);
         self.u_axis.axis = u_dir;
         self.v_axis.axis = v_dir;
 

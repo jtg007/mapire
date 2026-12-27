@@ -6,6 +6,7 @@ pub mod atmosphere;
 pub mod audio_vfx;
 mod audio_vfx_parse;
 pub mod bsp_autopak;
+mod bsp_autopak_entities;
 mod bsp_autopak_scan;
 pub mod bsp_decompile;
 mod bsp_decompile_disp;
@@ -19,6 +20,7 @@ pub mod bsp_pak;
 pub mod bsp_telemetry;
 pub mod builtin_materials;
 pub mod bzip2_write;
+pub mod color_lut;
 pub mod compiler;
 pub mod compiler_exec;
 mod compiler_gameinfo;
@@ -38,8 +40,10 @@ pub mod fgd;
 mod fgd_builtin;
 mod fgd_builtin_emp55;
 mod fgd_builtin_extra;
+mod fgd_builtin_secret_weapons;
 mod fgd_lexer;
 pub mod fgd_parser;
+mod flat_ground;
 pub mod foliage_rad;
 pub mod game_launch;
 mod glb_accessors;
@@ -52,6 +56,7 @@ mod glb_vmt;
 mod hash_util;
 pub mod heightmap_io;
 mod image_decode;
+mod label_font;
 pub mod lin;
 pub mod map_config;
 pub mod mdl;
@@ -71,6 +76,7 @@ pub mod navmesh;
 mod navmesh_verify;
 pub mod panorama_decode;
 pub mod panorama_skybox;
+mod particle_pack;
 pub mod pbr_brush_ssbump;
 mod pcf_builtin;
 pub mod pcf_def;
@@ -86,7 +92,9 @@ mod propper_vmt;
 pub mod prt;
 pub mod release;
 mod release_skybox;
+pub mod secret_shaders;
 pub mod skybox;
+mod soundscape_pack;
 mod starter_layout;
 pub mod studiomdl;
 pub mod user_paths;
@@ -98,8 +106,12 @@ mod vmt_decal;
 mod vmt_parse;
 pub mod vpk;
 pub mod vtf;
+pub mod vtf_frames;
 pub mod vtf_hdr_write;
 pub mod vtf_write;
+mod waterlod_draw;
+pub mod waterlod_minimap;
+mod weather_flakes;
 pub mod zip_io;
 
 pub use atmosphere::{
@@ -132,6 +144,10 @@ pub use bsp_telemetry::{
     parse_entity_lump_text, parse_vvis_telemetry,
 };
 pub use bzip2_write::{compress_file_to_bz2, encode_bzip2, encode_bzip2_level};
+pub use color_lut::{
+    COLOR_LUT_BYTES, COLOR_LUT_DIM, ColorLutParams, ColorLutPreset, ColorLutWriteResult,
+    generate_color_lut_bytes, write_color_lut,
+};
 pub use compiler::{
     CompileCancelToken, CompileLightingOptions, CompileProgressEvent, CompileStep, CompilerRuntime,
     CompilerToolchain, CustomCompileFlags, LightingQualityPreset, NativeCompileOptions,
@@ -174,6 +190,7 @@ pub use empires_starter::{
 };
 pub use fgd::{FgdCatalog, FgdClass, MAX_ESSENTIAL_FIELDS};
 pub use fgd_parser::{FgdChoice, FgdClassKind, FgdHelper, FgdIoPort, FgdProperty, FgdSpawnflag};
+pub use flat_ground::{FLAT_GROUND_FOLDER, FlatGround, ProjectedGround};
 pub use foliage_rad::{
     FOLIAGE_RAD_FILENAME, build_foliage_rad_text, collect_foliage_rad_models, write_foliage_rad,
 };
@@ -261,7 +278,11 @@ pub use release::{
     sanitize_map_name, sector_code_at_world, sector_grid_dims, skybox_exclusion_aabbs,
     write_atomic_release_bundle,
 };
+pub use secret_shaders::{
+    SecretShaderKind, SecretShaderSpec, SecretShaderWriteResult, write_secret_shader,
+};
 pub use skybox::{DecodedSkybox, SKYBOX_CUBE_SUFFIXES};
+pub use soundscape_pack::builtin_soundscapes;
 pub use starter_layout::{
     BASE_PAD_RADIUS_HU, NODE_PAD_RADIUS_HU, StarterLayout, StarterNode, StarterTeam,
 };
@@ -291,10 +312,20 @@ pub use vpk::{AssetError, VPK_SIGNATURE, VpkDirectory};
 pub use vtf::{
     VtfHeader, VtfImage, VtfSpriteSheet, decode_vtf_rgba8, parse_vtf_header, parse_vtf_sprite_sheet,
 };
+pub use vtf_frames::{
+    VTF_FLAG_ANISOTROPIC, VTF_FLAG_CLAMP_S, VTF_FLAG_CLAMP_T, VTF_FLAG_EIGHTBITALPHA,
+    VTF_FLAG_NOLOD, VTF_FLAG_NOMIP, VTF_FLAG_TRILINEAR, decode_vtf_frame_rgba8,
+    encode_vtf_72_rgba8_frames,
+};
 pub use vtf_hdr_write::{
     FORMAT_BGRA8888, FORMAT_RGBA16161616F, VTF_DETAIL_FLAGS, VTF_SKYBOX_FLAGS,
     encode_vtf_72_bgr888_skybox, encode_vtf_72_bgra8888_mipmapped, encode_vtf_72_rgba16f,
     f16_to_f32, f32_to_f16,
 };
 pub use vtf_write::{encode_vtf_72_rgba8, write_synthesized_material_files};
+pub use waterlod_minimap::{
+    WaterLodMinimapResult, WaterLodMinimapSpec, blank_overlay_rgba8, composite_rgba8_over_rgb8,
+    draw_overlay_arrow, draw_overlay_bar, draw_overlay_circle, draw_overlay_ring,
+    draw_overlay_sector, waterlod_overview_vmt_text, write_waterlod_minimap,
+};
 pub use zip_io::{read_zip_archive, write_zip_archive};

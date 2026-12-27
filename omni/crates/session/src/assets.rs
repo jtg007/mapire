@@ -120,6 +120,8 @@ pub struct AssetCatalog {
     pub(crate) phy_cache: Mutex<BTreeMap<String, Option<omni_map::PhyModelHulls>>>,
     pub(crate) thumb_cache: Mutex<BTreeMap<String, Option<SessionTexture>>>,
     pub(crate) skybox_cache: Mutex<BTreeMap<String, Option<DecodedSkybox>>>,
+    /// Last known answer of `projected_ground_notes`, for checks that must not read files.
+    pub(crate) ground_notes: Mutex<BTreeMap<String, Option<String>>>,
 }
 
 impl AssetCatalog {
@@ -223,6 +225,7 @@ impl AssetCatalog {
             phy_cache: Mutex::new(BTreeMap::new()),
             thumb_cache: Mutex::new(BTreeMap::new()),
             skybox_cache: Mutex::new(BTreeMap::new()),
+            ground_notes: Mutex::new(BTreeMap::new()),
         }
     }
 

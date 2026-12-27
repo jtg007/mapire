@@ -108,6 +108,7 @@ impl EditorUiState {
             cordon_bounds: None,
             custom_flags: self.compile_custom_flags.clone(),
             auto_pak: self.compile_auto_pak,
+            keep_projected_ground: false,
             launch,
             launch_options: self.launch_options.clone(),
             game_dir: None,

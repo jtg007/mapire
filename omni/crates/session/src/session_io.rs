@@ -53,6 +53,10 @@ impl Session {
         autosave_config: AutosaveConfig,
     ) -> Result<Self, SessionError> {
         let dir = project_dir.as_ref().to_path_buf();
+        // The lock creates its folder, so a mistyped path would leave an empty project behind.
+        if !dir.is_dir() {
+            read_project_files(&dir)?;
+        }
         let lock = OwnerLock::acquire(&dir)?;
         let loaded = read_project_files(&dir)?;
 

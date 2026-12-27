@@ -190,6 +190,9 @@ impl AssetCatalog {
         if let Ok(mut c) = self.thumb_cache.lock() {
             c.clear();
         }
+        if let Ok(mut c) = self.ground_notes.lock() {
+            c.clear();
+        }
         if let Ok(mut c) = self.skybox_cache.lock() {
             c.clear();
         }

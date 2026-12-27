@@ -4,7 +4,11 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use omni_session::{Command, FaceSelector, Map, Session, sample_displacement_height_and_normal_at};
+use omni_session::{
+    ColorCorrectionPlacement, ColorLutParams, ColorLutPreset, ColorLutSessionSpec, Command,
+    FaceSelector, Map, SecretShaderKind, SecretShaderSpec, Session,
+    sample_displacement_height_and_normal_at,
+};
 
 use crate::gui::assets_71a_sheet::sanitize_slug_preview;
 use crate::gui::chrome::UiAction;
@@ -91,6 +95,8 @@ impl StudioHost {
             UiAction71a::BakeSelectedPropTrueScale => self.spawn_bake_selected_prop_scale_71b(),
             UiAction71a::ResetSelectedPropScale => self.exec_reset_selected_prop_scale_71b(),
             UiAction71a::BakeAllScaledProps => self.spawn_bake_all_scaled_props_71b(),
+            UiAction71a::GenerateSecretLutPreset => self.exec_generate_secret_lut_preset(),
+            UiAction71a::GenerateSecretShaderPreset => self.exec_generate_secret_shader_preset(),
         }
         true
     }
@@ -295,6 +301,79 @@ impl StudioHost {
             msg_en
         };
         self.ui_state.compile_log.push(msg);
+    }
+
+    fn exec_generate_secret_lut_preset(&mut self) {
+        let preset = self.ui_state.studio_42b.assets_71a.secret_lut_preset;
+        let slug = match preset {
+            ColorLutPreset::Neutral => "neutral",
+            ColorLutPreset::SolDesert => "sol_desert",
+            ColorLutPreset::UmbraIndigo => "umbra_indigo",
+            ColorLutPreset::HydroStorm => "hydro_storm",
+            ColorLutPreset::GoldVault => "gold_vault",
+            ColorLutPreset::OverdriveCrimson => "overdrive_crimson",
+            ColorLutPreset::AlpineSteel => "alpine_steel",
+        };
+        let spec = ColorLutSessionSpec {
+            name: slug.to_owned(),
+            params: ColorLutParams::from_preset(preset),
+            place_entity: Some(ColorCorrectionPlacement {
+                targetname: Some(format!("cc_{slug}")),
+                ..ColorCorrectionPlacement::default()
+            }),
+        };
+        let res = {
+            let arc = self.backend().session();
+            let mut sess = arc.lock().unwrap_or_else(|e| e.into_inner());
+            sess.generate_color_lut(&spec)
+        };
+        match res {
+            Ok(out) => {
+                self.invalidate_live_asset_caches_71a();
+                self.finish_71a_ok(
+                    format!("LUT erzeugt: {}", out.game_rel_path),
+                    format!("Generated LUT: {}", out.game_rel_path),
+                );
+            }
+            Err(err) => self.finish_71a_err("LUT", err),
+        }
+    }
+
+    fn exec_generate_secret_shader_preset(&mut self) {
+        let kind = self.ui_state.studio_42b.assets_71a.secret_shader_kind;
+        let (name, primary, secondary) = match kind {
+            SecretShaderKind::EnergyConduitScroll => ("conduit", [255, 190, 40], [30, 120, 255]),
+            SecretShaderKind::PortalRefractVeil => ("portal_veil", [80, 200, 255], [140, 60, 255]),
+            SecretShaderKind::CheapFloodWater => ("flood_water", [40, 125, 165], [190, 230, 245]),
+            SecretShaderKind::StatusStripToggle => ("status_strip", [60, 235, 110], [235, 65, 50]),
+        };
+        let spec = SecretShaderSpec {
+            namespace: "secret_preset".to_owned(),
+            name: name.to_owned(),
+            kind,
+            primary_rgb: primary,
+            secondary_rgb: secondary,
+            scroll_rate: 0.35,
+            scroll_angle: 0.0,
+            frame_count: 8,
+        };
+        let res = {
+            let arc = self.backend().session();
+            let mut sess = arc.lock().unwrap_or_else(|e| e.into_inner());
+            sess.generate_secret_shader(&spec)
+        };
+        match res {
+            Ok(out) => {
+                self.ui_state.studio_42b.assets_71a.last_built_pbr_material =
+                    Some(out.material_name.clone());
+                self.invalidate_live_asset_caches_71a();
+                self.finish_71a_ok(
+                    format!("Shader erzeugt: {}", out.material_name),
+                    format!("Generated shader: {}", out.material_name),
+                );
+            }
+            Err(err) => self.finish_71a_err("Shader", err),
+        }
     }
 }
 

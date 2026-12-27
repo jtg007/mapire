@@ -27,6 +27,8 @@ use crate::storage::ProjectMetadata;
 
 /// Trees, bushes and rocks of one landscape at most.
 const MAX_PLANTS: usize = 2600;
+/// Spots closer to the point between both bases than this share of their distance are the middle.
+const MIDDLE_SHARE: f64 = 0.06;
 
 /// Terrain plan shared by the finished map and its preview picture.
 pub(crate) struct LandscapePlan {
@@ -98,10 +100,14 @@ pub(crate) fn plan_landscape(
             None
         }
     };
+    // The clearing in the middle stays an open battleground: a resource point there would go to
+    // whoever wins the first clash. `StarterLayout::default_nodes` leaves it empty as well.
+    let middle = (bases[0] + bases[1]) * 0.5;
+    let middle_radius = bases[0].distance(bases[1]) * MIDDLE_SHARE;
     let nodes = network
         .spots
         .iter()
-        .filter(|s| s.kind == SpotKind::Resource)
+        .filter(|s| s.kind == SpotKind::Resource && s.center.distance(middle) > middle_radius)
         .map(|s| StarterNode {
             origin: s.center.extend(s.z),
             owner: owner(s.center),

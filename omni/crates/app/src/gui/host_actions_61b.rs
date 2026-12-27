@@ -2,10 +2,10 @@
 
 use glam::DVec2;
 use omni_session::{
-    Command, EmpiresCamoSkin, Map, PositionSpec, Session, camo_skin_for_biome,
-    compute_commander_build_heatmap, compute_vehicle_slope_heatmap, evaluate_clearance_at,
-    find_empires_template, find_unrestricted_buildable_roofs, global_asset_catalog,
-    sample_displacement_height_and_normal_at,
+    Command, CommanderSwitchSpec, EmpiresCamoSkin, Entity, Map, PositionSpec, Session,
+    camo_skin_for_biome, compute_commander_build_heatmap, compute_vehicle_slope_heatmap,
+    evaluate_clearance_at, find_empires_template, find_unrestricted_buildable_roofs,
+    global_asset_catalog, plan_commander_switch_links, sample_displacement_height_and_normal_at,
 };
 use omni_view::{EmpTacticalOverlay, HeatmapCellOverlay, OverlayState};
 
@@ -17,6 +17,7 @@ use crate::gui::workspace_host::StudioHost;
 const CAMERA_TARGET_DIST_HU: f64 = 640.0;
 const VF_EXIT_LANE_LENGTH_HU: f64 = 512.0;
 const ROOF_RESTRICT_HEIGHT_HU: f64 = 192.0;
+const BIG_PROP_HU: f32 = 200.0;
 
 impl StudioHost {
     /// Dispatches `UiAction::Action61b(...)` cleanly outside `host_actions.rs`.
@@ -28,6 +29,13 @@ impl StudioHost {
             UiAction61b::ToggleEmpiresSheet => self.exec_toggle_empires_sheet(),
             UiAction61b::OverlayChanged => self.bump_overlay(),
             UiAction61b::PlaceTemplate(classname) => self.exec_place_template(classname),
+            UiAction61b::PlaceCommanderSwitch => self.exec_place_commander_switch(),
+            UiAction61b::OpenCommanderSwitch => {
+                self.ui_state.studio_42b.empires_61b.tab = Empires61bTab::CommanderSwitch;
+                if !self.ui_state.studio_42b.empires_61b.open {
+                    self.exec_toggle_empires_sheet();
+                }
+            }
             UiAction61b::RestrictBuildableRoofs => self.exec_restrict_buildable_roofs(),
             UiAction61b::SyncBiomeCamoSkin(skin) => self.exec_sync_biome_camo_skin(skin),
             UiAction61b::SyncSkinFromBiome => self.exec_sync_skin_from_biome(),
@@ -109,6 +117,71 @@ impl StudioHost {
                 self.bump_scene();
             }
             Err(err) => self.fail_61b("PlaceTemplate", err),
+        }
+    }
+
+    /// Places a commander switch in view; the selected gate, light or relay is what it moves.
+    fn exec_place_commander_switch(&mut self) {
+        let (target, _) = self.camera_target_and_forward_xy();
+        let st = &self.ui_state.studio_42b.empires_61b;
+        let (owner, label) = (st.switch_owner, st.switch_label.trim().to_owned());
+        let mut building = st.switch_building;
+        let cooldown = f64::from(st.switch_cooldown_s);
+        let res = {
+            let arc = self.backend().session();
+            let mut sess = arc.lock().unwrap_or_else(|e| e.into_inner());
+            let z = ground_z_at(sess.map(), target[0], target[1], target[2]).unwrap_or(target[2]);
+            let name = free_switch_name(sess.map(), &label);
+            let links = plan_commander_switch_links(sess.map(), &sess.selection(), &name);
+            let linked = links.actions.len();
+            let mut yaw = None;
+            if let Some(id) = &links.prop {
+                building = "camera";
+                let mut all = sess.map().entities.iter();
+                if let Some(turned) = all.find(|e| e.id == *id).and_then(big_prop_yaw) {
+                    (building, yaw) = ("wall", Some(turned));
+                }
+            }
+            let mut cmds = links.naming;
+            cmds.push(Command::SetupCommanderSwitch(Box::new(
+                CommanderSwitchSpec {
+                    name: name.clone(),
+                    origin: links.prop.is_none().then_some([target[0], target[1], z]),
+                    team: match links.flag {
+                        Some(_) => String::new(),
+                        None => owner.to_owned(),
+                    },
+                    flag: links.flag,
+                    yaw,
+                    building: Some(building.to_owned()),
+                    model: None,
+                    prop: links.prop,
+                    label: (!label.is_empty()).then_some(label),
+                    label_yaw: None,
+                    size: None,
+                    cooldown: Some(cooldown),
+                    message: None,
+                    destructible: None,
+                    actions: links.actions,
+                },
+            )));
+            sess.apply(&cmds).map(|_| {
+                let switch = sess.map().entities.iter();
+                let mut switch = switch.filter(|e| e.name.as_deref() == Some(name.as_str()));
+                let id = switch.next().map(|e| e.id.clone());
+                sess.set_selection(id);
+                (name, linked)
+            })
+        };
+        match res {
+            Ok((name, linked)) => {
+                self.log_61b(
+                    format!("Commander-Schalter `{name}` gesetzt, verbunden mit {linked} Teilen"),
+                    format!("Placed commander switch `{name}`, connected to {linked} parts"),
+                );
+                self.bump_scene();
+            }
+            Err(err) => self.fail_61b("PlaceCommanderSwitch", err),
         }
     }
 
@@ -287,6 +360,50 @@ impl StudioHost {
             self.ui_state.studio_43b.streaming_pending = self.asset_streamer.pending_count();
         }
     }
+}
+
+/// Direction of a clickable wall (256 HU along its own Y axis) inside a prop too big for the small
+/// camera, or `None` for smaller props.
+fn big_prop_yaw(prop: &Entity) -> Option<f64> {
+    let model = prop.properties.get("model")?;
+    let size = global_asset_catalog().inspect_model(model)?;
+    let [x, y] = [0, 1].map(|i| size.hull_max[i] - size.hull_min[i]);
+    let angles = prop.properties.get("angles").map_or("", String::as_str);
+    let yaw = angles
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse().ok());
+    let turn = if x > y { 90.0 } else { 0.0 };
+    (x.max(y) >= BIG_PROP_HU).then(|| (yaw.unwrap_or(0.0) + turn) % 360.0)
+}
+
+/// Name made from the label (`DOOR BUTTON` becomes `door_button`), or `commander_switch_1`,
+/// followed by a number when some part of the map already uses it.
+fn free_switch_name(map: &Map, label: &str) -> String {
+    let words = label.to_ascii_lowercase();
+    let words = words.split(|c: char| !c.is_ascii_alphanumeric());
+    let own = words
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+    let taken = |name: &str| {
+        let hit = |other: Option<&str>| other.is_some_and(|o| o.starts_with(name));
+        map.entities.iter().any(|e| {
+            hit(e.name.as_deref()) || hit(e.properties.get("targetname").map(String::as_str))
+        })
+    };
+    if !own.is_empty() && !taken(&own) {
+        return own;
+    }
+    let stem = if own.is_empty() {
+        "commander_switch"
+    } else {
+        &own
+    };
+    (1..)
+        .map(|n| format!("{stem}_{n}"))
+        .find(|name| !taken(name))
+        .unwrap_or_default()
 }
 
 fn collect_emp_tactical_overlays(map: &Map) -> Vec<EmpTacticalOverlay> {

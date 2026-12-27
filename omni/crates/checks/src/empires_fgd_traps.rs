@@ -9,6 +9,8 @@ use omni_map::{Entity, Map};
 use crate::empires::prop_ci;
 use crate::model::{CheckCategory, CheckFinding, Severity, SuggestedFix};
 
+mod motion_field_overlap;
+mod secret_weapon_traps;
 mod spawn_chain_prover;
 
 const REFINERY_PROP_RADIUS_HU: f64 = 128.0;
@@ -19,6 +21,8 @@ pub(crate) fn check_empires_fgd_traps(map: &Map, findings: &mut Vec<CheckFinding
     check_eng_map_brush_traps(map, findings);
     check_vehicle_brush_traps(map, findings);
     check_refinery_prop_io(map, findings);
+    secret_weapon_traps::check_secret_weapon_traps(map, findings);
+    motion_field_overlap::check_overlapping_motion_fields(map, findings);
     spawn_chain_prover::check_cap_point_integrity_and_deadlocks(map, findings);
 }
 
@@ -111,7 +115,22 @@ fn check_team_id_traps(map: &Map, findings: &mut Vec<CheckFinding>) {
 }
 
 fn check_eng_map_brush_traps(map: &Map, findings: &mut Vec<CheckFinding>) {
-    let (mut solid_ids, mut health_ids) = (Vec::new(), Vec::new());
+    let (mut solid_ids, mut health_ids, mut resolid_ids) = (Vec::new(), Vec::new(), Vec::new());
+    let mut enable_targets: Vec<String> = Vec::new();
+    for ent in &map.entities {
+        for conn in &ent.connections {
+            let inp = conn.input.trim();
+            if inp.eq_ignore_ascii_case("InputNeutralEnable")
+                || inp.eq_ignore_ascii_case("InputNFEnable")
+                || inp.eq_ignore_ascii_case("InputImpEnable")
+            {
+                let tgt = conn.target.trim().to_ascii_lowercase();
+                if !tgt.is_empty() {
+                    enable_targets.push(tgt);
+                }
+            }
+        }
+    }
     for ent in &map.entities {
         if !ent.classname.eq_ignore_ascii_case("emp_eng_map_brush") {
             continue;
@@ -124,6 +143,25 @@ fn check_eng_map_brush_traps(map: &Map, findings: &mut Vec<CheckFinding>) {
         let max_health = parse_float(ent, "MaximumHealth").unwrap_or(100.0);
         if has_hp && health > max_health {
             health_ids.push(ent.id.clone());
+        }
+        let stfu_on = prop_ci(ent, "STFU").is_some_and(|v| v.trim() == "1")
+            || prop_ci(ent, "spawnSolid").is_some_and(|v| v.trim() == "1");
+        if stfu_on {
+            let tn = prop_ci(ent, "targetname")
+                .or(ent.name.as_deref())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let targeted = !tn.is_empty()
+                && enable_targets.iter().any(|t| {
+                    if let Some(prefix) = t.strip_suffix('*') {
+                        tn.starts_with(prefix)
+                    } else {
+                        tn == *t
+                    }
+                });
+            if targeted {
+                resolid_ids.push(ent.id.clone());
+            }
         }
     }
     if !solid_ids.is_empty() {
@@ -155,6 +193,22 @@ fn check_eng_map_brush_traps(map: &Map, findings: &mut Vec<CheckFinding>) {
             format!("{n} `emp_eng_map_brush` entity/entities set `Health` above `MaximumHealth`."),
             format!("{n} `emp_eng_map_brush`-Entität(en) setzen `Health` über `MaximumHealth`."),
             health_ids,
+            None,
+        );
+    }
+    if !resolid_ids.is_empty() {
+        let n = resolid_ids.len();
+        push_empires_finding(
+            findings,
+            "eng_brush_enable_resolidifies_trap",
+            Severity::Warning,
+            format!(
+                "{n} `emp_eng_map_brush` entity/entities set `STFU=1` while targeted by `Input*Enable` — Empires respawns `STFU=1` brushes immediately SOLID instead of as an unbuilt Engineer blueprint (use an initial `func_brush` plus an `initialOwner=0, STFU=0` `emp_eng_map_brush`)."
+            ),
+            format!(
+                "{n} `emp_eng_map_brush`-Entität(en) setzen `STFU=1` und werden per `Input*Enable` aktiviert — Empires macht `STFU=1`-Brushes dabei sofort wieder MASSIV statt als ungebauten Engineer-Bauplan (für zerstörbare Start-Brushes ein Start-`func_brush` plus ein `emp_eng_map_brush` mit `initialOwner=0, STFU=0` nutzen)."
+            ),
+            resolid_ids,
             None,
         );
     }

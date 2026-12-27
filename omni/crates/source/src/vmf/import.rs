@@ -1,6 +1,6 @@
 //! Source 2013 VMF importer converting parsed KeyValues into [`omni_map::Map`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -78,6 +78,7 @@ pub fn import_vmf(text: &str) -> Result<Map, VmfError> {
         ));
     }
 
+    separate_ids(&mut blocks, &mut entities);
     Ok(Map {
         world_properties,
         blocks,
@@ -85,6 +86,35 @@ pub fn import_vmf(text: &str) -> Result<Map, VmfError> {
         visgroups,
         vmf_extra,
     })
+}
+
+/// Gives every block and object its own editor ID.
+///
+/// A VMF may number blocks and objects apart, so one number can name a hill and a lamp. The first
+/// owner keeps it; the numbers written back to the VMF stay as they were.
+fn separate_ids(blocks: &mut [Block], entities: &mut [Entity]) {
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut claim = |id: &mut String, kind: char| {
+        let mut n = 1;
+        let mut free = id.clone();
+        while !taken.insert(free.clone()) {
+            free = match n {
+                1 => format!("{kind}-{id}"),
+                _ => format!("{kind}-{id}-{n}"),
+            };
+            n += 1;
+        }
+        *id = free;
+    };
+    for block in blocks {
+        claim(&mut block.id, 'b');
+    }
+    for entity in entities {
+        for block in &mut entity.blocks {
+            claim(&mut block.id, 'b');
+        }
+        claim(&mut entity.id, 'e');
+    }
 }
 
 /// Read a UTF-8 VMF file from disk and import it into an [`omni_map::Map`].
@@ -181,6 +211,21 @@ fn parse_entity_block(
             tree.blocks[block_idx].name_line
         ))
     })?;
+
+    // Empires 2.39 multiplies `emp_info_params` `ImpRes`/`NFRes` by 5 by default
+    // (`emp_sv_resource_multiplier_be`/`_nf = 5`). Convert imported VMF values to
+    // actual in-game starting resources so Mapire values match in-game 1:1.
+    if classname.eq_ignore_ascii_case("emp_info_params") {
+        for (key, val) in &mut properties {
+            if (key.eq_ignore_ascii_case("ImpRes") || key.eq_ignore_ascii_case("NFRes"))
+                && let Ok(raw) = val.trim().parse::<f64>()
+                && raw.is_finite()
+                && raw >= 0.0
+            {
+                *val = ((raw * 5.0).round() as i64).to_string();
+            }
+        }
+    }
 
     let vmf_entity_id = id.as_deref().and_then(parse_positive_u64);
     Ok(Entity {

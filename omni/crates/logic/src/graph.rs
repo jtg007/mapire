@@ -29,6 +29,23 @@ const TRIGGER_DRIVER_CLASSES: &[&str] = &[
     "logic_relay",
 ];
 
+/// Inputs that never make the target fire an output right away, so they cannot keep a loop going.
+const SILENT_INPUTS: &[&str] = &[
+    "addoutput",
+    "cancelpending",
+    "clearparent",
+    "disable",
+    "enable",
+    "kill",
+    "killhierarchy",
+    "lock",
+    "setparent",
+    "setparentattachment",
+    "setparentattachmentmaintainoffset",
+    "setvaluenofire",
+    "unlock",
+];
+
 /// Resolved Entity I/O adjacency graph built deterministically from an `omni_map::Map`.
 #[derive(Debug, Clone, Default)]
 pub struct IoGraph {
@@ -62,6 +79,7 @@ impl IoGraph {
             }
         }
 
+        let runtime_names = runtime_targetnames(map);
         let mut edges = Vec::new();
         let mut outgoing_by_entity: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut incoming_by_entity: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -69,8 +87,11 @@ impl IoGraph {
         for ent in &map.entities {
             let from_name = entity_display_name(ent);
             for conn in &ent.connections {
-                let (resolved_targets, is_special_target, is_broken) =
+                let (resolved_targets, mut is_special_target, mut is_broken) =
                     resolve_static_target(&conn.target, &ent.id, &by_tname, &by_cname, &by_id);
+                if is_broken && is_runtime_targetname(&conn.target, &runtime_names) {
+                    (is_special_target, is_broken) = (true, false);
+                }
                 let edge_idx = edges.len();
                 outgoing_by_entity
                     .entry(ent.id.clone())
@@ -161,8 +182,9 @@ impl IoGraph {
     fn detect_zero_delay_cycles(&self) -> Vec<ZeroDelayCycle> {
         let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for edge in &self.edges {
-            // Only repeating zero-delay edges (`refire_count != 1`, `delay <= 1e-6`) can loop.
-            if edge.delay > 1e-6 || edge.refire_count == 1 {
+            // Only repeating zero-delay edges (`refire_count != 1`, `delay <= 1e-6`) can loop, and
+            // only through inputs that may fire an output.
+            if edge.delay > 1e-6 || edge.refire_count == 1 || is_silent_input(&edge.input) {
                 continue;
             }
             for tgt in &edge.resolved_targets {
@@ -241,6 +263,32 @@ fn canonical_cycle(mut cycle: Vec<String>) -> Vec<String> {
         cycle.rotate_left(min_idx);
     }
     cycle
+}
+
+fn is_silent_input(input: &str) -> bool {
+    let input = input.trim().to_ascii_lowercase();
+    SILENT_INPUTS.contains(&input.as_str())
+}
+
+/// Names that only exist while the game runs: `AddOutput` with `targetname <name>`, usually given
+/// to a player (`!activator`) so later connections can find them.
+pub(crate) fn runtime_targetnames(map: &Map) -> BTreeSet<String> {
+    map.entities
+        .iter()
+        .flat_map(|ent| &ent.connections)
+        .filter(|conn| conn.input.trim().eq_ignore_ascii_case("AddOutput"))
+        .filter_map(|conn| {
+            let (key, name) = conn.parameter.trim().split_once(char::is_whitespace)?;
+            let name = name.trim().to_ascii_lowercase();
+            (key.eq_ignore_ascii_case("targetname") && !name.is_empty()).then_some(name)
+        })
+        .collect()
+}
+
+pub(crate) fn is_runtime_targetname(target: &str, names: &BTreeSet<String>) -> bool {
+    let target = target.trim().to_ascii_lowercase();
+    names.contains(&target)
+        || (target.contains('*') && names.iter().any(|name| wildcard_match(&target, name)))
 }
 
 fn is_trigger_driver(ent: &Entity) -> bool {

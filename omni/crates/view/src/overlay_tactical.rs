@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use glam::{DVec2, DVec3};
-use omni_map::{Block, Entity, Map, is_water_material};
+use omni_map::{Block, Entity, Map, is_walk_through_brush_entity, is_water_material};
 
 use crate::displacement::block_has_displacement;
 use crate::overlay_compile::append_colored_edges;
@@ -226,12 +226,7 @@ fn is_collision_ghost_brush_entity(entity: &Entity) -> bool {
     ) {
         return false;
     }
-    !(low == "func_brush"
-        && entity
-            .properties
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("Solidity"))
-            .is_some_and(|(_, v)| v.trim() == "1"))
+    !is_walk_through_brush_entity(entity)
 }
 
 fn is_ghost_non_solid_tool(mat_key: &str) -> bool {

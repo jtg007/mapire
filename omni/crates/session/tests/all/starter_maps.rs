@@ -56,6 +56,23 @@ fn assert_playable(opts: &StarterOptions, map: &Map, report: &CheckReport) {
     );
     assert!(economy.total_nodes >= 4, "{label}");
 
+    // No resource point between both teams, and the preview shows exactly the free ones.
+    let free: Vec<_> = map
+        .entities
+        .iter()
+        .filter(|e| e.classname == "emp_resource_point")
+        .filter_map(|e| e.origin())
+        .collect();
+    let middle = (imp.truncate() + nf.truncate()) * 0.5;
+    let clear = imp.truncate().distance(nf.truncate()) * 0.05;
+    assert!(
+        free.iter().all(|p| p.truncate().distance(middle) > clear),
+        "{label}: resource point in the middle"
+    );
+    // Both bases bring one more point below their finished refinery.
+    let shown = starter_preview(opts, 48).expect("preview").nodes.len();
+    assert_eq!(shown + 2, free.len(), "{label}");
+
     let fog = map
         .entities
         .iter()

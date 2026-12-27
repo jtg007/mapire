@@ -23,8 +23,12 @@ pub use crate::command_types_71b::{
     ApplyScaledPropBakeCmd, BakeBrushesToPropCmd, UnbakePropToBrushesCmd,
 };
 pub use crate::command_types_73::{BspRescueCmd, RebaseMapCmd};
+pub use crate::command_types_motion::{
+    CommanderSwitchAction, CommanderSwitchSpec, LaunchPadSpec, LiftSpec,
+};
 pub use crate::command_types_opt::{OptimizeMapCmd, OptimizeMapOp};
 pub use crate::command_types_overlay::{EditOverlayCmd, PlaceOverlayCmd, SurfaceImageKind};
+pub use crate::command_types_secret::{PortalPairSpec, SkyboxSyncSpec};
 
 /// Single authoritative map command shared by scripts, UI, MCP, and undo/redo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -566,6 +570,16 @@ pub enum Command {
     EditOverlay(Box<EditOverlayCmd>),
     /// Runs atomic VIS, culling, water, displacement LOD, or physics map optimization.
     OptimizeMap(Box<OptimizeMapCmd>),
+    /// Wires a 3D-skybox `logic_measure_movement` sync rig + undivided 1:1 `sky_camera` fog.
+    SetupSkyboxSync(Box<SkyboxSyncSpec>),
+    /// Places a 64p-safe paired 1-way `trigger_portal` transit rig with filters/aprons/cushion.
+    SetupPortalPair(Box<PortalPairSpec>),
+    /// Places a lift for soldiers and vehicles.
+    SetupLift(Box<LiftSpec>),
+    /// Places a pad that throws soldiers in a calculated arc onto a target.
+    SetupLaunchPad(Box<LaunchPadSpec>),
+    /// Places a switch the commander presses from above with his Recycle button.
+    SetupCommanderSwitch(Box<CommanderSwitchSpec>),
     Undo {
         #[serde(default = "default_one")]
         steps: usize,

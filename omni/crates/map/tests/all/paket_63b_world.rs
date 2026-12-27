@@ -280,6 +280,16 @@ fn atmosphere_finish_sets_tonemap_sun_fog_soundscapes_and_unnamed_lights() {
         plan.soundscapes.len(),
         plan.indoor_soundscapes + plan.outdoor_soundscapes
     );
+    // One outdoor soundscape reaches every corner, or a base there would stay silent.
+    let reach = |e: &Entity| {
+        let at = e.origin().unwrap().truncate();
+        e.properties["radius"].parse::<f64>().unwrap() - at.length()
+    };
+    let outdoor = plan
+        .soundscapes
+        .iter()
+        .filter(|e| e.id.starts_with("atmo_ss_outdoor"));
+    assert!(outdoor.clone().all(|e| reach(e) >= 2048.0 * 0.5));
     assert!(plan.accent_light_count >= 1 && plan.accent_light_count <= 16);
     for l in &plan.accent_lights {
         assert!(
@@ -467,7 +477,8 @@ fn fx_builders_emit_rope_chain_looping_tracktrain_and_roof_aware_weather() {
     .unwrap();
     assert_eq!(
         (weather.kind, weather.entities.len()),
-        (WorldFxKind::Weather, 1)
+        (WorldFxKind::Weather, 3),
+        "dense snow is stacked, the game caps a single entity"
     );
     let p = &weather.entities[0];
     assert_eq!(
@@ -476,7 +487,7 @@ fn fx_builders_emit_rope_chain_looping_tracktrain_and_roof_aware_weather() {
             p.properties["preciptype"].as_str(),
             p.properties["renderamt"].as_str()
         ),
-        ("func_precipitation", "1", "80")
+        ("func_precipitation", "2", "80")
     );
     for blk in &p.blocks {
         assert!(blk.faces.iter().all(|f| f.material == "TOOLS/TOOLSTRIGGER"));
@@ -485,4 +496,37 @@ fn fx_builders_emit_rope_chain_looping_tracktrain_and_roof_aware_weather() {
             !(b.min.x < -1280.0 && b.max.x > -1280.0 && b.min.y < -1280.0 && b.max.y > -1280.0)
         );
     }
+}
+
+#[test]
+fn skybox_ring_copies_directional_fog_blend_from_controller() {
+    let mut map = arena_with_hill_and_bunker();
+    let fog = map
+        .entities
+        .iter_mut()
+        .find(|e| e.classname == "env_fog_controller")
+        .unwrap();
+    fog.properties.insert("fogblend".to_owned(), "1".to_owned());
+    fog.properties
+        .insert("fogcolor2".to_owned(), "14 33 51".to_owned());
+    fog.properties
+        .insert("fogdir".to_owned(), "0.309 0.9511 0".to_owned());
+    let out = build_3d_skybox_ring(&map, &SkyboxRingConfig::default()).unwrap();
+    let cam = out
+        .entities
+        .iter()
+        .find(|e| e.classname == "sky_camera")
+        .unwrap();
+    assert_eq!(
+        cam.properties.get("fogblend").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        cam.properties.get("fogcolor2").map(String::as_str),
+        Some("14 33 51")
+    );
+    assert_eq!(
+        cam.properties.get("fogdir").map(String::as_str),
+        Some("0.309 0.9511 0")
+    );
 }

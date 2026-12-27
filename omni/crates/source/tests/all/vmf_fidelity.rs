@@ -491,3 +491,81 @@ fn official_empires_vmfs_preserve_all_side_ids_groups_editors_cameras_and_cordon
         );
     }
 }
+
+#[test]
+fn a_block_and_an_object_with_one_number_get_their_own_ids() {
+    let mut map = Map::default();
+    for (i, id) in ["7", "8"].iter().enumerate() {
+        let x = i as f64 * 128.0;
+        let mut block = Block::from_aabb(
+            *id,
+            DVec3::new(x, 0.0, 0.0),
+            DVec3::new(x + 64.0, 64.0, 64.0),
+            "dev/dev_measuregeneric01",
+        )
+        .unwrap();
+        block.vmf_solid_id = id.parse().ok();
+        map.blocks.push(block);
+    }
+    let text = export_vmf(&map).unwrap()
+        + "entity\n{\n\t\"id\" \"7\"\n\t\"classname\" \"info_target\"\n}\n"
+        + "entity\n{\n\t\"id\" \"9\"\n\t\"classname\" \"info_target\"\n}\n";
+    let read = import_vmf(&text).unwrap();
+    let ids: Vec<_> = read.entities.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["e-7", "9"]);
+    assert_eq!(read.entities[0].vmf_entity_id, Some(7));
+    assert_eq!(read.blocks[0].id, "7");
+}
+
+#[test]
+fn emp_info_params_resources_scale_for_empires_default_5x_multiplier() {
+    let mut map = Map::default();
+    let params = omni_map::Entity::point("params", "emp_info_params")
+        .with_property("origin", "0 0 128")
+        .with_property("ImpRes", "400")
+        .with_property("NFRes", "2000")
+        .with_property("ImpReinf", "300")
+        .with_property("NFReinf", "300");
+    map.entities.push(params);
+
+    let vmf = export_vmf(&map).expect("export vmf");
+    assert!(
+        vmf.contains("\"ImpRes\" \"80\""),
+        "expected 400/5=80 in VMF:\n{vmf}"
+    );
+    assert!(
+        vmf.contains("\"NFRes\" \"400\""),
+        "expected 2000/5=400 in VMF:\n{vmf}"
+    );
+    assert!(
+        vmf.contains("\"ImpReinf\" \"300\""),
+        "tickets must remain 1x:\n{vmf}"
+    );
+    assert!(
+        vmf.contains("\"NFReinf\" \"300\""),
+        "tickets must remain 1x:\n{vmf}"
+    );
+
+    let reloaded = import_vmf(&vmf).expect("re-import vmf");
+    let ent = reloaded
+        .entities
+        .iter()
+        .find(|e| e.classname == "emp_info_params")
+        .expect("emp_info_params");
+    assert_eq!(
+        ent.properties.get("ImpRes").map(String::as_str),
+        Some("400")
+    );
+    assert_eq!(
+        ent.properties.get("NFRes").map(String::as_str),
+        Some("2000")
+    );
+    assert_eq!(
+        ent.properties.get("ImpReinf").map(String::as_str),
+        Some("300")
+    );
+    assert_eq!(
+        ent.properties.get("NFReinf").map(String::as_str),
+        Some("300")
+    );
+}

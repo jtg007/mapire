@@ -4,9 +4,9 @@
 use std::path::PathBuf;
 
 use omni_session::{
-    BlockoutSealerMode, BrushBumpMode, CompiledAndStagedGlb, DEFAULT_VIS_SEALER_INSET_HU,
-    GlbCollisionMode, GlbInspectionReport, GlbScalePreset, MprefabLibraryEntry,
-    PropperCollisionMode, StaleMprefabHit,
+    BlockoutSealerMode, BrushBumpMode, ColorLutPreset, CompiledAndStagedGlb,
+    DEFAULT_VIS_SEALER_INSET_HU, GlbCollisionMode, GlbInspectionReport, GlbScalePreset,
+    MprefabLibraryEntry, PropperCollisionMode, SecretShaderKind, StaleMprefabHit,
 };
 
 use crate::gui::chrome::UiAction;
@@ -109,6 +109,8 @@ pub enum UiAction71a {
     BakeSelectedPropTrueScale,
     ResetSelectedPropScale,
     BakeAllScaledProps,
+    GenerateSecretLutPreset,
+    GenerateSecretShaderPreset,
 }
 
 /// Non-persistent UI state nested inside [`crate::gui::studio_42b_state::Studio42bState`].
@@ -156,6 +158,8 @@ pub struct Assets71aState {
     pub last_propper_model: Option<String>,
     pub scale_target: f64,
     pub last_scaled_model: Option<String>,
+    pub secret_lut_preset: ColorLutPreset,
+    pub secret_shader_kind: SecretShaderKind,
 }
 
 impl Default for Assets71aState {
@@ -203,6 +207,8 @@ impl Default for Assets71aState {
             last_propper_model: None,
             scale_target: DEFAULT_SCALE_TARGET,
             last_scaled_model: None,
+            secret_lut_preset: ColorLutPreset::SolDesert,
+            secret_shader_kind: SecretShaderKind::EnergyConduitScroll,
         }
     }
 }

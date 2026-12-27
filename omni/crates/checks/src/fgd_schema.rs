@@ -96,6 +96,10 @@ const WORLDSPAWN_ENGINE_KEYS: &[&str] = &[
     "comment",
 ];
 
+/// Inputs that the game answers although its FGD does not list them (class, inputs).
+const INPUTS_MISSING_IN_FGD: &[(&str, &[&str])] =
+    &[("env_fog_controller", &["setmaxdensity", "setradial"])];
+
 const UNIVERSAL_ENTITY_INPUTS: &[&str] = &[
     "kill",
     "killhierarchy",
@@ -318,6 +322,9 @@ fn check_unknown_inputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckF
             let input_lc = input_trimmed.to_ascii_lowercase();
             if UNIVERSAL_ENTITY_INPUTS.contains(&input_lc.as_str())
                 || schemas.iter().any(|s| s.inputs.contains(&input_lc))
+                || INPUTS_MISSING_IN_FGD.iter().any(|(class, inputs)| {
+                    classes.contains(*class) && inputs.contains(&input_lc.as_str())
+                })
             {
                 continue;
             }

@@ -8,8 +8,10 @@ mod command_types;
 mod command_types_71a;
 mod command_types_71b;
 mod command_types_73;
+mod command_types_motion;
 mod command_types_opt;
 mod command_types_overlay;
+mod command_types_secret;
 mod error;
 mod exec;
 mod exec_73;
@@ -20,6 +22,7 @@ mod exec_array_names;
 mod exec_assets_71a;
 mod exec_bake_71b;
 mod exec_brush_entity;
+mod exec_commander_switch;
 mod exec_csg;
 mod exec_disp;
 mod exec_disp_cave;
@@ -29,13 +32,17 @@ mod exec_empires_61b;
 mod exec_entity_ops;
 mod exec_face_ops;
 mod exec_io_vis_cordon;
+mod exec_label;
 mod exec_modify;
+mod exec_motion;
 mod exec_opt;
 mod exec_overlay_clip;
 mod exec_overlays;
 mod exec_polygon;
 mod exec_recipes;
 mod exec_recipes_gate;
+mod exec_secret_portal;
+mod exec_secret_weapons;
 mod exec_shape;
 mod exec_symmetry_62;
 mod exec_symmetry_62_part;
@@ -71,6 +78,10 @@ mod tests_face_edit;
 #[cfg(test)]
 mod tests_io_vis_cordon;
 #[cfg(test)]
+mod tests_motion;
+#[cfg(test)]
+mod tests_secret_weapons;
+#[cfg(test)]
 mod tests_world_dressing;
 #[cfg(test)]
 mod tests_zones_sym_62;
@@ -78,12 +89,17 @@ mod tests_zones_sym_62;
 pub use anchor::VALID_ANCHORS;
 pub use command::{
     AlignAxis, AlignMode, ApplyScaledPropBakeCmd, ArchShapeParams, ArrayCloneMode,
-    BakeBrushesToPropCmd, BlockSpec, BspRescueCmd, BuildRecipeKind, Command, EditOverlayCmd,
-    FaceRef, FaceSelector, HotReloadMprefabCmd, OptimizeMapCmd, OptimizeMapOp, PlaceMprefabCmd,
-    PlaceOverlayCmd, PositionSpec, RebaseMapCmd, ReplaceBlockoutCmd, SurfaceImageKind,
+    BakeBrushesToPropCmd, BlockSpec, BspRescueCmd, BuildRecipeKind, Command, CommanderSwitchAction,
+    CommanderSwitchSpec, EditOverlayCmd, FaceRef, FaceSelector, HotReloadMprefabCmd, LaunchPadSpec,
+    LiftSpec, OptimizeMapCmd, OptimizeMapOp, PlaceMprefabCmd, PlaceOverlayCmd, PortalPairSpec,
+    PositionSpec, RebaseMapCmd, ReplaceBlockoutCmd, SkyboxSyncSpec, SurfaceImageKind,
     SurfaceOpKind, UnbakePropToBrushesCmd, VisgroupOpKind, WorldFxSpec,
 };
+pub use command_types_secret::{EMPIRES_VALID_CHASSIS_NAMES, is_valid_empires_chassis};
 pub use error::CommandError;
+pub use exec_commander_switch::{
+    CommanderSwitchLinks, default_press_input, plan_commander_switch_links,
+};
 pub use exec_entity_ops::{DynamicLightConversionPreview, preview_dynamic_light_conversion};
 pub use history::{ApplyOutcome, History};
 pub use ids::{canonical_map_hash, canonical_map_json};

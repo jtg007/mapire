@@ -1,3 +1,5 @@
+mod cli_secret;
+mod cli_secret_exec;
 mod commands;
 pub mod gui;
 mod startup;
@@ -9,9 +11,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+pub use crate::cli_secret::{CliCheckArgs, CliCompileArgs, CliLookArgs, SecretAssetKind};
 pub use crate::commands::connect_or_host_mcp_project;
 use omni_session::StarterOptions;
 
+use crate::cli_secret::{
+    parse_check_args, parse_compile_args, parse_look_args, parse_secret_asset_args,
+};
+use crate::cli_secret_exec::{exec_check, exec_compile, exec_look, exec_secret_asset};
 use crate::commands::{exec_edit, exec_export, exec_import, exec_mcp, exec_run, exec_status};
 use crate::gui::{GuiLaunchOptions, Lang};
 
@@ -19,7 +26,7 @@ pub const APP_NAME: &str = "mapire";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Action derived from parsing CLI arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CliAction {
     ShowVersion,
     ShowUsage,
@@ -40,6 +47,14 @@ pub enum CliAction {
         vmf: PathBuf,
         project_dir: PathBuf,
     },
+    SecretAsset {
+        project_dir: PathBuf,
+        kind: SecretAssetKind,
+        spec_path: PathBuf,
+    },
+    Check(CliCheckArgs),
+    Compile(CliCompileArgs),
+    Look(CliLookArgs),
     Mcp {
         project: Option<PathBuf>,
         attach: Option<String>,
@@ -62,6 +77,10 @@ pub fn usage_string() -> &'static str {
      mapire-cli status <project.mapire> [--json]\n  \
      mapire-cli export <project.mapire> <out.vmf>\n  \
      mapire-cli import <map.vmf> <project.mapire>\n  \
+     mapire-cli secret-asset <project.mapire> <lut|shader|waterlod-minimap> <spec.json>\n  \
+     mapire-cli check <project.mapire> [--focus all|rules|terrain|tactics|economy|io|rescue|optimization] [--players 64] [--sim-target <name>] [--sim-output <out>] [--json]\n  \
+     mapire-cli compile <project.mapire> [--profile vbsp_only|fast|final_ldr_hdr|cordon_only] [--no-deploy] [--keep-ground] [--json]\n  \
+     mapire-cli look <project.mapire> --out <out.png> [--view perspective|top|front|side|quad|contact_sheet] [--from x,y,z] [--at x,y,z] [--width 1280] [--height 720]\n  \
      mapire-cli mcp [--project <project.mapire> | --attach <endpoint>]\n  \
      mapire-cli edit [project.mapire | map.vmf] [--new-empires[=<ground>[:<size>][:<sky>][:<seed>][:props=none|few|many]]] [--ipc <endpoint>] [--headless-screenshot <out.png>] [--lang en|de] [--renderer auto|vulkan|dx12|gl]"
 }
@@ -81,6 +100,11 @@ where
         return CliAction::Edit(GuiLaunchOptions::default());
     };
 
+    let asks_for_help = |arg: &OsString| arg == "--help" || arg == "-h";
+    if items.get(1).is_some_and(asks_for_help) && !first.to_string_lossy().starts_with('-') {
+        return CliAction::ShowUsage;
+    }
+
     match first.to_str() {
         Some("--version" | "-V") if items.len() == 1 => CliAction::ShowVersion,
         Some("--help" | "-h") if items.len() == 1 => CliAction::ShowUsage,
@@ -91,6 +115,10 @@ where
         Some("status") => parse_status_args(&items[1..]),
         Some("export") => parse_export_args(&items[1..]),
         Some("import") => parse_import_args(&items[1..]),
+        Some("secret-asset") => parse_secret_asset_args(&items[1..]),
+        Some("check") => parse_check_args(&items[1..]),
+        Some("compile") => parse_compile_args(&items[1..]),
+        Some("look") => parse_look_args(&items[1..]),
         Some("mcp") => parse_mcp_args(&items[1..]),
         Some("edit") => parse_edit_args(&items[1..]),
         _ if is_map_path(first) => parse_edit_args(&items),
@@ -396,6 +424,38 @@ where
             }
         },
         CliAction::Import { vmf, project_dir } => match exec_import(&vmf, &project_dir, stdout) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        CliAction::SecretAsset {
+            project_dir,
+            kind,
+            spec_path,
+        } => match exec_secret_asset(&project_dir, kind, &spec_path, stdout) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        CliAction::Check(check_args) => match exec_check(&check_args, stdout) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        CliAction::Compile(compile_args) => match exec_compile(&compile_args, stdout) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        CliAction::Look(look_args) => match exec_look(&look_args, stdout) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 let _ = writeln!(stderr, "Error: {err}");

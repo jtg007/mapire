@@ -1,5 +1,6 @@
 //! Deterministic Source 2013 VMF exporter.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,27 @@ use super::extra::{
 };
 
 const PLANE_SPAN_HU: f64 = 128.0;
+/// Empires 2.39 `server.dll` ships with `emp_sv_resource_multiplier_be = 5` and
+/// `emp_sv_resource_multiplier_nf = 5` by default. Mapire stores actual in-game
+/// starting resources on `emp_info_params` (`ImpRes` / `NFRes`) and divides by
+/// this factor on VMF export (and multiplies on VMF import) so what the mapper
+/// enters in Mapire matches what players start with in-game.
+const EMPIRES_DEFAULT_RESOURCE_MULTIPLIER: f64 = 5.0;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn format_vmf_entity_prop<'a>(classname: &str, key: &str, value: &'a str) -> Cow<'a, str> {
+    if classname.eq_ignore_ascii_case("emp_info_params")
+        && (key.eq_ignore_ascii_case("ImpRes") || key.eq_ignore_ascii_case("NFRes"))
+        && let Ok(in_game) = value.trim().parse::<f64>()
+        && in_game.is_finite()
+        && in_game >= 0.0
+    {
+        return Cow::Owned(
+            ((in_game / EMPIRES_DEFAULT_RESOURCE_MULTIPLIER).round() as i64).to_string(),
+        );
+    }
+    Cow::Borrowed(value)
+}
 
 struct IdPool {
     next: u64,
@@ -294,7 +315,11 @@ fn write_entity(out: &mut String, entity: &Entity, ids: &mut IdAllocator) -> Res
         if key.eq_ignore_ascii_case("id") || key.eq_ignore_ascii_case("classname") {
             continue;
         }
-        write_prop(out, 1, key, value)?;
+        let emitted = format_vmf_entity_prop(&entity.classname, key, value);
+        write_prop(out, 1, key, &emitted)?;
+    }
+    if let Some(p) = omni_map::missing_pivot(entity) {
+        write_prop(out, 1, "origin", &format!("{} {} {}", p.x, p.y, p.z))?;
     }
 
     for block in &entity.blocks {

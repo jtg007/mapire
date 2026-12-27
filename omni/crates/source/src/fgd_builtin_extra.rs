@@ -298,8 +298,8 @@ pub(crate) const BUILTIN_FGD_EXTRA: &str = r#"
     AllowedTeams(choices) : "Allowed Teams" : 0 = [ 0 : "Both Teams" 2 : "Northern Faction Only" 3 : "Brenodi Empire Only" ]
     Skin(choices) : "Map Theme" : 0 = [ 0 : "Default" 1 : "Woodland" 2 : "Snow" 3 : "Desert" 4 : "Urban" 5 : "Custom" 6 : "Custom 2" ]
     AutoResearch(choices) : "Research Starts Complete" : 0 = [ 0 : "No" 1 : "Yes" ]
-    NFRes(integer) : "Northern Faction Resources" : 100
-    ImpRes(integer) : "Brenodi Empire Resources" : 100
+    NFRes(integer) : "Northern Faction Starting Resources (in-game; exported /5 for Empires default 5x multiplier)" : 400
+    ImpRes(integer) : "Brenodi Empire Starting Resources (in-game; exported /5 for Empires default 5x multiplier)" : 400
     NFReinf(integer) : "Northern Faction Reinforcements" : 100
     ImpReinf(integer) : "Brenodi Empire Reinforcements" : 100
     eng_restrict_NF(choices) : "Prevent NF Engineer Building" : 0 = [ 0 : "No Restriction" 1 : "Walls" 2 : "Everything" ]
@@ -391,6 +391,9 @@ pub(crate) const BUILTIN_FGD_EXTRA: &str = r#"
     locationName(string) : "Location Name" : "Capture Point 1"
     teamOwner(choices) : "Owned By" : 0 = [ 0 : "Neutral" 1 : "Northern Faction" 2 : "Brenodi Empire" ]
     timeToCap(integer) : "Time To Capture" : 5
+    timeToNeutral(integer) : "Time To Neutral" : 5
+    playersRequiredNF(integer) : "Players Required (NF)" : 1
+    playersRequiredImp(integer) : "Players Required (Imp)" : 1
     canNFCap(choices) : "NF Cappable" : 0 = [ 0 : "No" 1 : "Yes" ]
     canImpCap(choices) : "Imp Cappable" : 0 = [ 0 : "No" 1 : "Yes" ]
     linearMap(choices) : "Linear Capture" : 0 = [ 0 : "No" 1 : "Yes" ]

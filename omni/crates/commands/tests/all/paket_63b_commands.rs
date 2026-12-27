@@ -7,7 +7,7 @@ use std::sync::Arc;
 use omni_commands::{
     AtmosphereFinishConfig, BlockSpec, Command, History, PositionSpec, RopeChainSpec,
     SKYBOX_RING_TAG_KEY, SKYBOX_RING_TAG_VAL, SkyboxRingConfig, TracktrainSpec, VisHelperConfig,
-    WeatherKind, WeatherSpec, WorldFxSpec, canonical_map_hash,
+    WaterVolumeSpec, WeatherKind, WeatherSpec, WorldFxSpec, canonical_map_hash,
 };
 use omni_map::{DisplacementGrid, Map};
 
@@ -313,7 +313,8 @@ fn vis_helpers_and_world_fx_replace_or_coexist_with_exact_undo_redo() {
             cnt("move_rope"),
             cnt("func_tracktrain")
         ),
-        (1, 2, 2)
+        // The default density draws two layers of flakes.
+        (2, 2, 2)
     );
     let named: Vec<_> = hw1
         .map()
@@ -329,4 +330,43 @@ fn vis_helpers_and_world_fx_replace_or_coexist_with_exact_undo_redo() {
     let undone = hw1.undo().expect("undo fx");
     assert_eq!(canonical_map_hash(undone.map()), hash0);
     assert_eq!(canonical_map_hash(undone.redo().unwrap().map()), hash_fx);
+}
+
+#[test]
+fn new_water_pushes_the_open_air_zone_up_in_the_same_undo_step() {
+    let (start, _) = build_arena_history()
+        .apply(&[Command::PlaceVisHelpers {
+            config: VisHelperConfig::default(),
+        }])
+        .expect("vis helpers");
+    let zones = |h: &History| -> Vec<(f64, f64)> {
+        h.map()
+            .entities
+            .iter()
+            .filter(|e| e.classname == "func_viscluster")
+            .map(|e| e.blocks[0].bounds().unwrap())
+            .map(|a| (a.min.z, a.max.z))
+            .collect()
+    };
+    let before = zones(&start);
+    let (bottom, top) = before[0];
+    let water_z = bottom + 64.0;
+    assert!(top - water_z > 64.0, "the arena has room above the lake");
+    let lake = WaterVolumeSpec {
+        name: Some("high_lake".to_owned()),
+        min_xy: [-256.0, -256.0],
+        max_xy: [256.0, 256.0],
+        water_z,
+        bottom_z: bottom - 64.0,
+        water_material: "NATURE/WATER_CANALS03".to_owned(),
+        blend_shoreline_alpha: false,
+        emit_shoreline_overlays: false,
+        bind_cubemaps: false,
+    };
+    let (wet, _) = start
+        .apply(&[Command::CreateWaterVolume { spec: lake }])
+        .expect("water");
+    let raised = zones(&wet).iter().filter(|z| z.0 >= water_z).count();
+    assert!(raised > 0, "{:?}", zones(&wet));
+    assert_eq!(zones(&wet.undo().expect("undo")), before);
 }

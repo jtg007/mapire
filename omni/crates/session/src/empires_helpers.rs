@@ -6,8 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omni_map::Map;
-use omni_source::{GameLaunchOptions, build_launch_plan_with_options, launch_empires_with_options};
+use omni_source::{
+    FOLIAGE_RAD_FILENAME, GameLaunchOptions, NativeCompileProfile, PlayCompileOptions,
+    PlayCompileResult, VbspDiagnostic, build_launch_plan_with_options, compile_for_play,
+    discover_empires_game_dir, launch_empires_with_options,
+};
 
+use crate::empires::PreparedPlayJob;
 use crate::error::SessionError;
 use crate::storage::LOCAL_DIR;
 
@@ -112,5 +117,69 @@ fn sanitize_play_map_name(raw: &str) -> String {
         "omni_map".to_owned()
     } else {
         trimmed.to_owned()
+    }
+}
+
+impl PreparedPlayJob {
+    /// Stages any pending 6.3b & fallback minimap assets and runs native Rust [`compile_for_play`]
+    /// with explicit `copy_to_game`, returning the full [`PlayCompileResult`] for CLI automation.
+    pub fn run_compile_raw(
+        mut self,
+        copy_to_game: bool,
+    ) -> Result<PlayCompileResult, SessionError> {
+        let resolved_game_dir = self.req.game_dir.clone().or_else(discover_empires_game_dir);
+        let _ = self.stage_pending_63b_assets(resolved_game_dir.as_deref());
+        self.stage_minimap()?;
+
+        let profile = self.req.effective_profile();
+        let resolved_lighting = self.req.lighting.resolve(profile);
+        let mut lights_rad = self
+            .search_roots
+            .iter()
+            .map(|r| r.join(FOLIAGE_RAD_FILENAME))
+            .find(|p| p.is_file());
+        if lights_rad.is_none()
+            && resolved_lighting.static_prop_lighting
+            && let Some(rad_text) = self.pending_foliage_rad.take()
+            && !rad_text.is_empty()
+        {
+            let target = self.compile_dir.join(FOLIAGE_RAD_FILENAME);
+            if crate::atomic::atomic_write_bytes(&target, rad_text.as_bytes()).is_ok() {
+                lights_rad = Some(target);
+            }
+        }
+        let options = PlayCompileOptions {
+            game_dir: resolved_game_dir,
+            compiler_dir: self.req.compiler_dir.clone(),
+            profile,
+            lighting: self.req.lighting.clone(),
+            vbsp_only: profile == NativeCompileProfile::VbspOnly,
+            custom_flags: self.req.custom_flags.clone(),
+            lights_rad,
+            auto_pak: self.req.auto_pak,
+            search_roots: self.search_roots.clone(),
+            copy_to_game,
+            map_name: Some(self.map_name.clone()),
+            ..PlayCompileOptions::default()
+        };
+        let mut compiled = compile_for_play(&self.vmf_path, &options)
+            .map_err(|e| SessionError::Compile(format!("compile failed: {e}")))?;
+        if let Some(message) = self.build_note.take() {
+            compiled.diagnostics.push(VbspDiagnostic {
+                code: "flat_ground_simplified".to_owned(),
+                message,
+                severity: "info".to_owned(),
+            });
+        }
+
+        let keep_temp = self.cleanup_temp_dir
+            && compiled.success
+            && !compiled.leaked
+            && !compiled.cancelled
+            && compiled.bsp_path.is_some();
+        if self.cleanup_temp_dir && !keep_temp {
+            let _ = fs::remove_dir_all(&self.compile_dir);
+        }
+        Ok(compiled)
     }
 }

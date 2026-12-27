@@ -324,6 +324,12 @@ fn build_brush_entity(entity: &Entity, old: &[(String, String)]) -> Vec<(String,
     if let Some(portal) = get_key_ci(old, "portalnumber") {
         kvs.push(("portalnumber".to_owned(), portal.to_owned()));
     }
+    // The compiled model is built around the pivot it got at build time, so that one has to stay.
+    if entity.origin().is_none()
+        && let Some(pivot) = get_key_ci(old, "origin")
+    {
+        kvs.push(("origin".to_owned(), pivot.to_owned()));
+    }
 
     for (k, v) in &entity.properties {
         if k.eq_ignore_ascii_case("id")

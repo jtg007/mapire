@@ -337,6 +337,7 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
                     vrad: parsed.vrad_flags,
                 },
                 auto_pak: parsed.auto_pak,
+                keep_projected_ground: false,
                 launch: parsed.launch,
                 launch_options: GameLaunchOptions {
                     display_mode: parsed.display_mode,

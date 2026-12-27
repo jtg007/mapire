@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::graph::is_special_source_target;
+use crate::graph::{is_runtime_targetname, is_special_source_target};
 use crate::handlers::apply_input;
 use crate::handlers_empires::{
     match_research_listener, poll_listener_out_value, process_drain_tick,
@@ -165,7 +165,9 @@ impl IoSimulator {
                         activator_id.as_deref(),
                     );
                     if targets.is_empty() {
-                        if !is_special_source_target(&target.trim().to_ascii_lowercase()) {
+                        if !is_special_source_target(&target.trim().to_ascii_lowercase())
+                            && !is_runtime_targetname(&target, &self.runtime_names)
+                        {
                             warnings.push(format!(
                                 "Runtime broken target: `{source_name}`.{output} -> `{target}`.{input}"
                             ));

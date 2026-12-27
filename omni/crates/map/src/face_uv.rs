@@ -152,7 +152,7 @@ pub fn justify_faces(
 
     if treat_as_one {
         let first = &faces_and_verts[0].0;
-        let (u_dir, v_dir) = normalized_face_axes(first);
+        let (u_dir, v_dir) = justify_axes(first, mode);
         let (s_u, s_v) = (
             sanitize_scale(first.u_axis.scale),
             sanitize_scale(first.v_axis.scale),
@@ -169,7 +169,7 @@ pub fn justify_faces(
     }
 
     for (face, verts) in faces_and_verts.iter_mut() {
-        let (u_dir, v_dir) = normalized_face_axes(face);
+        let (u_dir, v_dir) = justify_axes(face, mode);
         let (s_u, s_v) = (
             sanitize_scale(face.u_axis.scale),
             sanitize_scale(face.v_axis.scale),
@@ -424,6 +424,19 @@ fn fit_axis(dir: DVec3, min_p: f64, max_p: f64, tex_dim: f64) -> Option<UvAxis> 
     }
     let scale = span / tex_dim;
     Some(UvAxis::new(dir, -min_p / scale, scale))
+}
+
+/// "Fit" shows a picture once, so it must not come out mirrored. The other modes only shift.
+fn justify_axes(face: &Face, mode: JustifyMode) -> (DVec3, DVec3) {
+    let (u_dir, v_dir) = normalized_face_axes(face);
+    if matches!(mode, JustifyMode::Fit) {
+        (
+            crate::ops::readable_u_dir(face.plane.normal, u_dir, v_dir),
+            v_dir,
+        )
+    } else {
+        (u_dir, v_dir)
+    }
 }
 
 pub(crate) fn normalized_face_axes(face: &Face) -> (DVec3, DVec3) {

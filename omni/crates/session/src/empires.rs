@@ -13,6 +13,7 @@ use omni_source::{
 use serde::{Deserialize, Serialize};
 
 pub use crate::chalk_81::{LookCapture, LookProvider, LookRequest};
+use crate::cheap_ground::{CheapGround, has_projected_ground, simplify_flat_ground};
 use crate::compile_delta::{CompileDeltaKind, detect_prt_path, hotpatch_bsp_files};
 use crate::empires_helpers::{
     map_references_paket_63b_assets, maybe_launch_empires, resolve_play_staging,
@@ -44,6 +45,9 @@ pub struct PlayRequest {
     pub custom_flags: CustomCompileFlags,
     #[serde(default = "default_true")]
     pub auto_pak: bool,
+    /// Keeps materials that are projected from three sides on flat ground, too.
+    #[serde(default)]
+    pub keep_projected_ground: bool,
     #[serde(default)]
     pub launch: bool,
     #[serde(default)]
@@ -65,6 +69,7 @@ impl Default for PlayRequest {
             cordon_bounds: None,
             custom_flags: CustomCompileFlags::default(),
             auto_pak: true,
+            keep_projected_ground: false,
             launch: false,
             launch_options: GameLaunchOptions::default(),
             game_dir: None,
@@ -150,16 +155,18 @@ struct HotpatchJobSpec {
 /// worker thread **without** holding the `Session` mutex (`Paket 3.2d` / `3.3`).
 #[derive(Debug, Clone)]
 pub struct PreparedPlayJob {
-    vmf_path: PathBuf,
+    pub(crate) vmf_path: PathBuf,
     pub(crate) compile_dir: PathBuf,
     pub(crate) search_roots: Vec<PathBuf>,
-    cleanup_temp_dir: bool,
+    pub(crate) cleanup_temp_dir: bool,
     pub(crate) map_name: String,
-    req: PlayRequest,
+    pub(crate) req: PlayRequest,
     hotpatch: Option<HotpatchJobSpec>,
     pending_stage_63b: Option<(PathBuf, Map)>,
-    pending_foliage_rad: Option<String>,
+    pub(crate) pending_foliage_rad: Option<String>,
     pub(crate) pending_minimap: Option<PendingMinimap>,
+    /// What the build did to the map on its own, for the report.
+    pub(crate) build_note: Option<String>,
 }
 
 impl PreparedPlayJob {
@@ -244,6 +251,9 @@ impl PreparedPlayJob {
         }
 
         let mut pre_diagnostics = Vec::new();
+        if let Some(note) = self.build_note.take() {
+            pre_diagnostics.push(format!("[info] flat_ground: {note}"));
+        }
         if let Err(err) = self.stage_pending_63b_assets(resolved_game_dir.as_deref()) {
             pre_diagnostics.push(format!("[warning] stage_63b_assets: {err}"));
         }
@@ -432,6 +442,7 @@ pub fn prepare_play_job(
             pending_stage_63b: None,
             pending_foliage_rad: None,
             pending_minimap: None,
+            build_note: None,
         });
     }
 
@@ -439,6 +450,10 @@ pub fn prepare_play_job(
     let (compile_dir, map_name) = resolve_play_staging(session.project_dir())?;
     let vmf_path = compile_dir.join(format!("{map_name}.vmf"));
 
+    let catalog = crate::asset_global::global_asset_catalog();
+    let keep_lightmaps = req.lighting.lightmap_preset == LightmapQualityPreset::KeepManual;
+    let simplify = !req.keep_projected_ground;
+    let mut cheap_ground = CheapGround::default();
     if req.effective_profile() == NativeCompileProfile::CordonOnly {
         let explicit = req.cordon_bounds.map(|[mn, mx]| Aabb {
             min: DVec3::from_array(mn),
@@ -446,19 +461,28 @@ pub fn prepare_play_job(
         });
         let mut sliced =
             slice_map_to_cordon(session.map(), explicit).map_err(SessionError::Compile)?;
-        if req.lighting.lightmap_preset != LightmapQualityPreset::KeepManual {
+        if !keep_lightmaps {
             let _ = optimize_lightmaps_with_preset(&mut sliced.map, req.lighting.lightmap_preset);
         }
+        if simplify {
+            cheap_ground = simplify_flat_ground(&mut sliced.map, catalog);
+        }
         write_vmf(&sliced.map, &vmf_path)?;
-    } else if req.lighting.lightmap_preset != LightmapQualityPreset::KeepManual {
+    } else if !keep_lightmaps || (simplify && has_projected_ground(session.map(), catalog)) {
         let mut staged = session.map().clone();
-        let _ = optimize_lightmaps_with_preset(&mut staged, req.lighting.lightmap_preset);
+        if !keep_lightmaps {
+            let _ = optimize_lightmaps_with_preset(&mut staged, req.lighting.lightmap_preset);
+        }
+        if simplify {
+            cheap_ground = simplify_flat_ground(&mut staged, catalog);
+        }
         session.export_vmf_map(&staged, &vmf_path)?;
     } else {
         session.export_vmf(&vmf_path)?;
     }
 
-    let search_roots = crate::assets_71a_ops::collect_play_search_roots(session);
+    let mut search_roots = crate::assets_71a_ops::collect_play_search_roots(session);
+    search_roots.extend(cheap_ground.write(&compile_dir)?);
     // Defer VTF encoding & disk writes to `PreparedPlayJob::run_streaming` on the worker thread
     // so `prepare_play_job` never blocks the GUI thread under the `Session` mutex.
     let pending_stage_63b = map_references_paket_63b_assets(session.map()).then(|| {
@@ -490,6 +514,7 @@ pub fn prepare_play_job(
         pending_stage_63b,
         pending_foliage_rad,
         pending_minimap,
+        build_note: cheap_ground.report(),
     })
 }
 

@@ -244,6 +244,10 @@ pub struct CheckContext {
     pub model_bounds: BTreeMap<String, ModelHullBounds>,
     #[serde(default)]
     pub model_phy_hulls: BTreeMap<String, PhyModelHulls>,
+    /// Ground materials projected from three sides (`$seamless_scale`), in lower case. The value
+    /// names the setting that keeps the build from simplifying them on flat ground, if any.
+    #[serde(default)]
+    pub projected_ground: BTreeMap<String, Option<String>>,
 }
 
 /// Curated 1-click Source & Empires brush-entity preset for `Tie to Entity` (`Ctrl+T`).
@@ -326,6 +330,9 @@ pub const BRUSH_ENTITY_PRESETS: &[BrushEntityPreset] = &[
             ("locationName", "Capture Point 1"),
             ("teamOwner", "0"),
             ("timeToCap", "5"),
+            ("timeToNeutral", "5"),
+            ("playersRequiredNF", "1"),
+            ("playersRequiredImp", "1"),
             ("canNFCap", "1"),
             ("canImpCap", "1"),
         ],

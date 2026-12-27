@@ -503,3 +503,22 @@ fn map_new_optional_fields_skip_when_empty_and_roundtrip_when_set() {
     let decoded: Map = serde_json::from_str(&rich_json).unwrap();
     assert_eq!(decoded, map);
 }
+
+#[test]
+fn fitted_picture_reads_correctly_on_every_side() {
+    let mut block =
+        Block::from_aabb("sign", DVec3::ZERO, DVec3::new(80.0, 80.0, 80.0), "SIGN").unwrap();
+    let rec = block.reconstruct().unwrap();
+    for rf in &rec.faces {
+        let face = &mut block.faces[rf.face_index];
+        face.fit_texture(&rf.vertices, 512.0, 512.0);
+        let seen = face.u_axis.axis.cross(face.v_axis.axis).dot(rf.normal_out);
+        assert!(seen < -0.99, "mirrored on side {:?}", rf.normal_out);
+        // Turned around on purpose stays turned around.
+        face.u_axis.axis = -face.u_axis.axis;
+        let wanted = face.u_axis.axis;
+        let default_u = UvAxis::world_aligned(face.plane.normal).0.axis;
+        face.fit_texture(&rf.vertices, 512.0, 512.0);
+        assert!(face.u_axis.axis == wanted || wanted == default_u);
+    }
+}

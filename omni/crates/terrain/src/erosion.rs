@@ -219,6 +219,45 @@ pub fn apply_thermal_erosion(hf: &mut HeightField, iterations: usize, talus_angl
     }
 }
 
+/// Steepest wall that the light compiler shades cleanly. Above it, black patches appear on the rock
+/// (measured on a built canyon: clean at 69°, thin lines at 72°, every tenth sample from 76°).
+pub const MAX_CLEANLY_LIT_SLOPE_DEG: f64 = 69.0;
+
+/// Flattens only what is steeper than `max_deg` between neighboring points, half on each side, so
+/// that the height in the middle of a wall and everything flatter stays where it is.
+pub fn limit_slope(hf: &mut HeightField, max_deg: f64) {
+    const DONE_HU: f64 = 0.25;
+    let slope = DVec2::from_angle(max_deg.clamp(1.0, 89.0) * DEG_TO_RAD);
+    let cell = hf.cell_size() * (slope.y / slope.x);
+    let (w, h) = (hf.width, hf.height);
+    for _ in 0..400 {
+        let mut worst = 0.0f64;
+        // Every other edge at a time, so that neighboring edges do not disturb each other.
+        for (step_x, step_y, limit) in [(1, 0, cell.x), (0, 1, cell.y)] {
+            for start in 0..2 {
+                for y in 0..h - step_y {
+                    for x in 0..w - step_x {
+                        if (x * step_x + y * step_y) % 2 != start {
+                            continue;
+                        }
+                        let (low, high) = (hf.get(x, y), hf.get(x + step_x, y + step_y));
+                        let excess = ((high - low).abs() - limit).max(0.0) * 0.5;
+                        if excess > 0.0 {
+                            let shift = excess * (high - low).signum();
+                            hf.set(x, y, low + shift);
+                            hf.set(x + step_x, y + step_y, high - shift);
+                            worst = worst.max(excess);
+                        }
+                    }
+                }
+            }
+        }
+        if worst < DONE_HU {
+            break;
+        }
+    }
+}
+
 /// Subtle alpine ridge-sharpening unsharp mask emphasizing convex crests and valley floors.
 pub fn apply_alpine_sharpen(hf: &mut HeightField, strength: f64) {
     let w = hf.width;

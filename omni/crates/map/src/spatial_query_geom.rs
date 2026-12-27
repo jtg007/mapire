@@ -11,6 +11,7 @@ use crate::disp_water::{
 use crate::empires_rules::{PhyModelHulls, normalize_model_path};
 use crate::model::{Block, Entity, Map};
 use crate::playtest_bvh_build::{NON_SOLID_TOOLS, SOLID_BRUSH_ENTITIES, parse_angles_deg, prop_ci};
+use crate::walk_through::is_walk_through_brush_entity;
 
 pub(crate) const PROP_CLS: &[&str] = &["prop_static", "prop_dynamic", "prop_dynamic_override"];
 
@@ -57,9 +58,7 @@ pub(crate) fn resolve_prop_xform<'a>(
 }
 
 pub(crate) fn is_solid_brush_ent(cls: &str, ent: &Entity) -> bool {
-    let ns = cls == "func_brush"
-        && prop_ci(&ent.properties, "Solidity").is_some_and(|v| v.trim() == "1");
-    SOLID_BRUSH_ENTITIES.contains(&cls) && !ns
+    SOLID_BRUSH_ENTITIES.contains(&cls) && !is_walk_through_brush_entity(ent)
 }
 
 pub(crate) fn is_skipped_shell(blk: &Block) -> bool {

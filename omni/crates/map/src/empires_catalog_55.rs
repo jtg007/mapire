@@ -123,7 +123,7 @@ pub const EMPIRES_ENTITY_TEMPLATES: &[EmpiresEntityTemplate] = emp_entries! {
     (pt "emp_commander_auto_target", CommandersSpawns, 0.0, &[("targetEntityName", "")], COL_LOGIC, None, false);
     // Resources & Flags (4; 1 Solid)
     (pt "emp_cap_model", ResourcesFlags, 0.0, &[("pointNumber", "0"), ("model", "models/Common/props_system/flagpole01_neutral.mdl"), ("VisibleOnMap", "1"), ("fademindist", "-1"), ("fademaxdist", "0")], COL_RES, None, false);
-    (sol "emp_cap_point", ResourcesFlags, [256.0, 256.0, 128.0], NODRAW, &[("pointNumber", "1"), ("locationName", "Capture Point 1"), ("teamOwner", "0"), ("timeToCap", "5"), ("canNFCap", "1"), ("canImpCap", "1")], COL_RES);
+    (sol "emp_cap_point", ResourcesFlags, [256.0, 256.0, 128.0], NODRAW, &[("pointNumber", "1"), ("locationName", "Capture Point 1"), ("teamOwner", "0"), ("timeToCap", "5"), ("timeToNeutral", "5"), ("playersRequiredNF", "1"), ("playersRequiredImp", "1"), ("canNFCap", "1"), ("canImpCap", "1")], COL_RES);
     (pt "emp_resource_point", ResourcesFlags, 0.0, &[("Enabled", "1"), ("ResourcesSecond", "1")], COL_RES, Some(280.0), false);
     (pt "emp_resource_point_prop", ResourcesFlags, 0.0, &[("Enabled", "1"), ("skin", "0"), ("model", ""), ("fademindist", "-1"), ("fademaxdist", "0")], COL_RES, None, false);
     // Zones & Restrictions (7; all Solid)
@@ -139,7 +139,7 @@ pub const EMPIRES_ENTITY_TEMPLATES: &[EmpiresEntityTemplate] = emp_entries! {
     (pt "emp_eng_map_model", LogicCratesUtil, 0.0, &[("model", "models/Imperial/Buildings/Walls/imp_wall1.mdl"), ("initialOwner", "1"), ("solidOnSpawn", "0"), ("Health", "25"), ("MaximumHealth", "100")], COL_LOGIC, None, false);
     (pt "emp_imp_ammo_crate", LogicCratesUtil, 0.0, &[("model", "models/Imperial/Props/imp_crateammo.mdl"), ("pointNumber", "0"), ("startDisabled", "0"), ("fademindist", "-1"), ("fademaxdist", "0")], COL_CRATE, Some(192.0), false);
     (pt "emp_imp_health_crate", LogicCratesUtil, 0.0, &[("model", "models/Imperial/Props/imp_cratehealth.mdl"), ("pointNumber", "0"), ("startDisabled", "0"), ("fademindist", "-1"), ("fademaxdist", "0")], COL_CRATE, Some(192.0), false);
-    (pt "emp_info_params", LogicCratesUtil, 0.0, &[("AllowedTeams", "0"), ("Skin", "0"), ("AutoResearch", "0"), ("NFRes", "100"), ("ImpRes", "100"), ("NFReinf", "100"), ("ImpReinf", "100")], COL_LOGIC, None, false);
+    (pt "emp_info_params", LogicCratesUtil, 0.0, &[("AllowedTeams", "0"), ("Skin", "0"), ("AutoResearch", "0"), ("NFRes", "400"), ("ImpRes", "400"), ("NFReinf", "100"), ("ImpReinf", "100")], COL_LOGIC, None, false);
     (pt "emp_logic_playercount_listener", LogicCratesUtil, 0.0, &[("TeamNum", "0"), ("AliveOnly", "0")], COL_LOGIC, None, false);
     (pt "emp_logic_research_listener", LogicCratesUtil, 0.0, &[("TeamNum", "0"), ("ResearchName", "All"), ("ListenForCompleted", "1")], COL_LOGIC, None, false);
     (pt "emp_logic_resource_drain", LogicCratesUtil, 0.0, &[("TeamNum", "2"), ("DrainAmount", "1"), ("DrainPriority", "1"), ("ResourceLimit", "-1")], COL_LOGIC, None, false);

@@ -233,9 +233,9 @@ pub(crate) const BUILTIN_FGD: &str = r#"
     GrenadierOnly(choices) : "Only Grenadier Can Harm" : 0 = [ 0 : "No" 1 : "Yes" ]
     SolidOnRespawn(choices) : "Solid On Respawn" : 0 = [ 0 : "No" 1 : "Yes" ]
     input InputDisable(void) : "Disable and destroy the structure until enabled again."
-    input InputNeutralEnable(void) : "Enable unbuilt with neutral ownership."
-    input InputNFEnable(void) : "Enable unbuilt with NF ownership."
-    input InputImpEnable(void) : "Enable unbuilt with Brenodi Empire ownership."
+    input InputNeutralEnable(void) : "Enable with neutral ownership (unbuilt blueprint only when STFU=0; if STFU=1 it spawns solid)."
+    input InputNFEnable(void) : "Enable with NF ownership (unbuilt blueprint only when STFU=0; if STFU=1 it spawns solid)."
+    input InputImpEnable(void) : "Enable with Brenodi Empire ownership (unbuilt blueprint only when STFU=0; if STFU=1 it spawns solid)."
     input InputNFOwnership(void) : "Switch ownership to Northern Faction."
     input InputImpOwnership(void) : "Switch ownership to Brenodi Empire."
     output OnNFBuilt(void) : "Output for Northern Faction fully building the object."

@@ -215,3 +215,32 @@ fn non_solid_tool_brushes_never_block_commander_clearance() {
         report.findings
     );
 }
+
+#[test]
+fn water_inside_an_open_air_zone_is_an_error() {
+    let box_of = |id: &str, z0: f64, z1: f64, material: &str| {
+        Block::from_aabb(
+            id,
+            DVec3::new(-512.0, -512.0, z0),
+            DVec3::new(512.0, 512.0, z1),
+            material,
+        )
+        .unwrap()
+    };
+    let codes = |zone_bottom: f64| {
+        let mut map = clean_map_63b();
+        map.blocks
+            .push(box_of("lake", 0.0, 256.0, "nature/water_canals03"));
+        let zone = box_of("zone", zone_bottom, 2048.0, "TOOLS/TOOLSTRIGGER");
+        map.entities
+            .push(Entity::brush("sky", "func_viscluster", vec![zone]));
+        let mut codes: Vec<_> = check_atmo_vis_63b(&map)
+            .into_iter()
+            .map(|f| f.code)
+            .collect();
+        codes.retain(|c| c == "water_in_vis_zone");
+        codes
+    };
+    assert_eq!(codes(128.0).len(), 1);
+    assert!(codes(256.0).is_empty(), "touching is fine");
+}

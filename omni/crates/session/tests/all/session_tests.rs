@@ -372,3 +372,10 @@ fn fog_farz_rule_and_corrupt_autosave_fallback() {
             .any(|e| e.name.as_deref() == Some("lamp1"))
     );
 }
+
+#[test]
+fn opening_a_missing_project_leaves_no_folder_behind() {
+    let dir = std::env::temp_dir().join(format!("omni_missing_{}.mapire", std::process::id()));
+    assert!(Session::open(&dir).is_err());
+    assert!(!dir.exists());
+}

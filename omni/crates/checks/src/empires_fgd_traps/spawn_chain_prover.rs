@@ -47,7 +47,7 @@ pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut 
     }
 
     let mut by_number: BTreeMap<i32, Vec<&str>> = BTreeMap::new();
-    let mut uncapturable = Vec::new();
+    let (mut uncapturable, mut without_players) = (Vec::new(), Vec::new());
     for cap in &caps {
         by_number
             .entry(cap.point_number)
@@ -55,6 +55,12 @@ pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut 
             .push(&cap.ent.id);
         if !cap.can_nf_cap && !cap.can_imp_cap {
             uncapturable.push(cap.ent.id.clone());
+        }
+        let nobody = |key| parse_int(cap.ent, key).unwrap_or(0) < 1;
+        if (cap.can_nf_cap && nobody("playersRequiredNF"))
+            || (cap.can_imp_cap && nobody("playersRequiredImp"))
+        {
+            without_players.push(cap.ent.id.clone());
         }
     }
 
@@ -128,6 +134,22 @@ pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut 
                 "{n} `emp_cap_point`-Entität(en) haben sowohl `canNFCap=0` als auch `canImpCap=0`."
             ),
             uncapturable,
+            None,
+        );
+    }
+    if !without_players.is_empty() {
+        let n = without_players.len();
+        push_empires_finding(
+            findings,
+            "cap_point_without_players",
+            Severity::Error,
+            format!(
+                "{n} `emp_cap_point` entity/entities miss `playersRequiredNF` or `playersRequiredImp` (at least 1). The game then counts a team as present all the time: the flag stays contested and fires `OnNeutral` twice a second."
+            ),
+            format!(
+                "{n} `emp_cap_point`-Entität(en) fehlt `playersRequiredNF` oder `playersRequiredImp` (mindestens 1). Das Spiel hält dann immer ein Team für anwesend: Die Flagge bleibt umkämpft und feuert zweimal je Sekunde `OnNeutral`."
+            ),
+            without_players,
             None,
         );
     }

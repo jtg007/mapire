@@ -10,6 +10,7 @@ mod battlefield_area;
 mod blend_layers;
 mod blockout_vis_sealer;
 mod boundary_wall;
+mod brush_pivot;
 mod bsp_rescue;
 mod bsp_rescue_checks;
 mod collision_bvh;
@@ -43,6 +44,7 @@ pub mod empires_rules;
 mod error;
 mod face_uv;
 mod flat_floor;
+mod flat_ground_faces;
 mod geometry;
 mod glb_collision;
 mod glb_collision_hull;
@@ -50,6 +52,7 @@ mod ground_layers;
 mod hill_blockers;
 mod hill_limits;
 mod hotspot_uv;
+mod label_letters;
 mod lightmap_budget;
 mod lightmap_smooth;
 mod map_opt_audit;
@@ -106,6 +109,7 @@ mod voxel_seal_grid;
 
 #[cfg(test)]
 mod tests;
+mod walk_through;
 
 pub use arch_shapes::{ArchShapeSpec, generate_arch_shape};
 pub use array_clone::{
@@ -127,6 +131,7 @@ pub use boundary_wall::{
     BOUNDARY_CLIMB_HU, BOUNDARY_WALL_MATERIAL, BOUNDARY_WALL_PREFIX, BoundaryWallSpec,
     build_boundary_wall, has_boundary_wall, is_tall_clip_wall,
 };
+pub use brush_pivot::missing_pivot;
 pub use bsp_rescue::{
     BspRescueFinding, BspRescueOptions, BspRescueReport, BspRescueResult, BspRescueSeverity,
     analyze_bsp_rescue, apply_bsp_rescue_to_map, apply_bsp_rescue_with_spawn_origins,
@@ -212,6 +217,7 @@ pub use face_uv::{
     wrap_face_uv_edge,
 };
 pub use flat_floor::{STARTER_FLOOR_NAME, is_starter_floor_block};
+pub use flat_ground_faces::{FLAT_GROUND_MAX_SLOPE_DEG, GroundFaces, ground_faces_by_slope};
 pub use geometry::{Aabb, BlockMetrics, Plane, ReconstructedBlock, ReconstructedFace, UvAxis};
 pub use glb_collision::{
     AUTO_CONVEX_RATIO_WARN, CONVEXITY_TOL_HU, ConcavityHeuristic, ERR_CONCAVE_HULL,
@@ -233,6 +239,7 @@ pub use hotspot_uv::{
     HotspotLayout, HotspotRegion, HotspotRole, apply_hotspot_uv, classify_hotspot_role,
     default_trim_hotspot_layout,
 };
+pub use label_letters::{LABEL_CAPS, LABEL_CELL, LABEL_MATERIAL, LABEL_SHEET, label_cell};
 pub use lightmap_budget::{
     LightmapBudgetEstimate, LightmapBudgetGrade, LightmapQualityPreset, MAX_DISP_LUXELS_PER_FACE,
     SOURCE_LIGHTMAP_PAGE_BYTES, estimate_map_lightmap_budget, min_safe_lightmap_scale_capped,
@@ -374,5 +381,7 @@ pub use vis_and_fx::{
     WorldFxKind, WorldFxOutput, build_roof_aware_weather, build_rope_chain, build_tracktrain_route,
     plan_vis_helpers,
 };
+pub use vis_helpers::{lift_vis_zones_above, vis_zone_holds_water};
 pub use vmf_meta::{EditorMeta, VmfPreservedBlocks};
 pub use voxel_seal::{VoxelLeakResult, check_areaportal_seal_3d, run_3d_voxel_leak_radar};
+pub use walk_through::is_walk_through_brush_entity;

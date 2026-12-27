@@ -2,3 +2,4 @@
 
 mod logic_tests;
 mod paket_42b_logic;
+mod secret_weapon_logic_tests;

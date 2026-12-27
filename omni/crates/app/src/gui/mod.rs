@@ -17,6 +17,7 @@ mod cheat_sheet_43a;
 pub mod chrome;
 pub mod chrome_sheets;
 mod clipboard;
+mod commander_switch_tab;
 mod compile_popover;
 mod compile_popover_42b;
 mod compile_popover_lighting;

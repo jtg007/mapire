@@ -22,6 +22,7 @@ mod paket_71b_bake;
 mod paket_73_bsp_edges;
 mod paket_73_bsp_nav_smoke;
 mod raum2_7_8_source_pipeline;
+mod soundscape_packing;
 mod vbsp_seal;
 mod vmf_fidelity;
 mod vmf_real_maps_roundtrip;

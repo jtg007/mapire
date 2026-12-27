@@ -19,6 +19,7 @@ use crate::disp_water::is_water_material;
 use crate::empires_rules::{CheckContext, PhyModelHulls, normalize_model_path};
 use crate::geometry::Aabb;
 use crate::model::{Block, Entity, Map};
+use crate::walk_through::is_walk_through_brush_entity;
 
 /// Half-width / half-depth of the standing Empires player collision hull in Hammer Units.
 pub const EMPIRES_PLAYER_HULL_HALF_XY: f64 = 16.0;
@@ -248,9 +249,7 @@ fn collect_primitives(map: &Map, ctx: &CheckContext) -> Vec<BvhPrimitive> {
     for ent in &map.entities {
         let cls_low = ent.classname.trim().to_ascii_lowercase();
         if ent.is_brush_entity() && SOLID_BRUSH_ENTITIES.contains(&cls_low.as_str()) {
-            let never_solid = cls_low == "func_brush"
-                && get_prop_ci(&ent.properties, "Solidity").is_some_and(|v| v.trim() == "1");
-            if never_solid {
+            if is_walk_through_brush_entity(ent) {
                 continue;
             }
             for blk in &ent.blocks {

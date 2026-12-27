@@ -37,6 +37,32 @@ fn disp_blk(id: &str, lo: [f64; 3], hi: [f64; 3], p: u8, h: &[f64], a: &[f32]) -
     blk
 }
 
+/// Imported maps number blocks and objects separately. Deleting snow must not remove terrain.
+#[test]
+fn one_id_for_a_block_and_an_object_is_never_guessed() {
+    let mut map = Map::default();
+    map.blocks
+        .push(bx("532", [0.0; 3], [64.0; 3], "nature/blendgrassdirt"));
+    map.entities.push(pt("532", "func_precipitation", &[]));
+    let start = History::new(map);
+    let delete = |target: &str| {
+        [Command::Delete {
+            target: target.to_owned(),
+        }]
+    };
+
+    let error = start.apply(&delete("532")).unwrap_err().to_string();
+    assert!(error.contains("block:532, object:532"), "{error}");
+
+    let (no_snow, _) = start.apply(&delete("object:532")).unwrap();
+    assert!(no_snow.map().entities.is_empty());
+    assert_eq!(no_snow.map().blocks.len(), 1);
+    let (no_ground, _) = start.apply(&delete("block:532")).unwrap();
+    assert!(no_ground.map().blocks.is_empty());
+    assert_eq!(no_ground.map().entities.len(), 1);
+    assert!(no_snow.apply(&delete("532")).is_ok());
+}
+
 fn box_phy_hull(h: f32, z: f32) -> PhyModelHulls {
     let v = vec![
         [-h, -h, 0.0],

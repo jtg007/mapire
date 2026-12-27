@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::archetypes::LandscapeArchetype;
 use crate::battlefield::{Around, Gardener, Painter, map_scale, shape_battlefield};
 use crate::displacements::{DISP_SIDE_VERTS, DisplacementConfig, build_displacement_patches};
-use crate::erosion::{ErosionConfig, erode_heightfield};
+use crate::erosion::{ErosionConfig, MAX_CLEANLY_LIT_SLOPE_DEG, erode_heightfield, limit_slope};
 use crate::heightfield::HeightField;
 pub use crate::overhangs::apply_cliff_overhangs;
 use crate::overhangs::collect_protected_zones;
@@ -242,6 +242,7 @@ fn shape_landscape(
                 &cfg.erosion,
                 cfg.rim_z.is_some(),
             );
+            limit_slope(&mut hf, MAX_CLEANLY_LIT_SLOPE_DEG);
             (hf, around)
         }
     };

@@ -258,8 +258,8 @@ fn push_atmosphere_and_params(map: &mut Map, atmo: &AtmosphereConfig, sky_top_z:
             .with_property("AutoResearch", "0")
             .with_property("ImpReinf", "250")
             .with_property("NFReinf", "250")
-            .with_property("ImpRes", "500")
-            .with_property("NFRes", "500"),
+            .with_property("ImpRes", "400")
+            .with_property("NFRes", "400"),
     );
     // `emp_info_map_overview` is the player join/spectator overview camera (origin + angles; no `scale`).
     map.entities.push(
@@ -326,7 +326,7 @@ mod tests {
         );
         assert_eq!(
             params.properties.get("NFRes").map(String::as_str),
-            Some("500")
+            Some("400")
         );
         assert!(!params.properties.contains_key("num_tickets_imp"));
         assert!(!params.properties.contains_key("map_type"));

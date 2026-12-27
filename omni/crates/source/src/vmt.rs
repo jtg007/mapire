@@ -216,7 +216,9 @@ impl MaterialLibrary {
         if self.loose_roots.iter().any(|r| r.join(&norm).is_file()) {
             return true;
         }
-        self.vpks.iter().any(|v| v.contains(&norm)) || builtin_material(&norm).is_some()
+        self.vpks.iter().any(|v| v.contains(&norm))
+            || builtin_material(&norm).is_some()
+            || norm.starts_with(&format!("materials/{}.", omni_map::LABEL_MATERIAL))
     }
 
     /// Read raw file bytes (`materials/...`) checking loose roots first (case-insensitive), then VPKs.
@@ -245,6 +247,9 @@ impl MaterialLibrary {
         }
         if let Some(m) = builtin_material(&norm) {
             return Ok(m.vmt_text().into_bytes());
+        }
+        if let Some(label) = crate::label_font::label_file(&norm) {
+            return Ok(label);
         }
         Err(AssetError::NotFound(norm))
     }

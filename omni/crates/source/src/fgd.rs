@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::fgd_builtin::BUILTIN_FGD;
 use crate::fgd_builtin_emp55::BUILTIN_FGD_EMP55;
 use crate::fgd_builtin_extra::BUILTIN_FGD_EXTRA;
+use crate::fgd_builtin_secret_weapons::BUILTIN_FGD_SECRET_WEAPONS;
 use crate::fgd_parser::{
     FgdClassKind, FgdHelper, FgdIoPort, FgdProperty, FgdSpawnflag, RawFgdClass, parse_fgd_source,
     push_unique_helper,
@@ -149,6 +150,7 @@ impl FgdCatalog {
         let mut raw = parse_fgd_source(BUILTIN_FGD).classes;
         raw.extend(parse_fgd_source(BUILTIN_FGD_EXTRA).classes);
         raw.extend(parse_fgd_source(BUILTIN_FGD_EMP55).classes);
+        raw.extend(parse_fgd_source(BUILTIN_FGD_SECRET_WEAPONS).classes);
         Self::from_raw_classes(raw)
     }
 
