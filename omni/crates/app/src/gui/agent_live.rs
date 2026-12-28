@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Button, Color32, CornerRadius, Frame, Margin, Rect, RichText, Stroke, pos2};
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use omni_mcp::{AgentStep, Spot};
 use omni_session::Aabb;
 use omni_view::{Camera, ChalkOverlay, ChalkOverlayKind};
@@ -18,7 +18,13 @@ const GLOW: Duration = Duration::from_millis(3200);
 const CAPTION: Duration = Duration::from_secs(7);
 const FLIGHT: Duration = Duration::from_millis(1100);
 /// The camera belongs to the user for this long after they moved it.
-const HANDS_OFF: Duration = Duration::from_secs(8);
+const HANDS_OFF: Duration = Duration::from_secs(20);
+/// After a close look at new work the camera goes back to the view of the whole map.
+const CLOSE_LOOK: Duration = Duration::from_secs(5);
+/// Steep, so that high houses do not hide the streets.
+const OVERVIEW_PITCH_DEG: f64 = -80.0;
+/// Narrower than most windows, so that the whole map surely fits.
+const OVERVIEW_ASPECT: f64 = 1.35;
 /// Work spread wider than this gets no flight; the whole map would shrink to a dot.
 const MAX_FLIGHT_SPAN_HU: f64 = 7000.0;
 /// Small things are shown with this much room around them.
@@ -40,6 +46,7 @@ pub(crate) struct AgentLive {
     flight: Option<Flight>,
     caption_until: Option<Instant>,
     last_own_move: Option<Instant>,
+    back_to_overview: Option<Instant>,
     /// Camera version after the last movement made here.
     seen_camera: u64,
 }
@@ -107,6 +114,105 @@ fn view_of(cam: &Camera, spot: &Spot) -> Option<Camera> {
     (!in_view).then_some(to)
 }
 
+/// The whole map from above, its long side across the window.
+fn overview_of(cam: &Camera, map: &Aabb) -> Camera {
+    let (center, size) = (map.center(), map.size());
+    let turned = size.y > size.x;
+    let (across, deep) = if turned {
+        (size.y, size.x)
+    } else {
+        (size.x, size.y)
+    };
+    let mut to = *cam;
+    to.yaw_rad = if turned { 0.0 } else { 90.0_f64.to_radians() };
+    to.pitch_rad = OVERVIEW_PITCH_DEG.to_radians();
+    let half = (cam.fov_y_deg.clamp(20.0, 120.0) * 0.5).to_radians();
+    let edge = DVec2::from_angle(half);
+    let slope = edge.y / edge.x;
+    let fit = (across / OVERVIEW_ASPECT).max(deep) * 0.5 / slope;
+    let away = fit + (deep + size.z) * 0.25;
+    to.position = center - to.basis().0 * away;
+    to.far = to.far.max(away + size.length());
+    to
+}
+
+/// A class in words that need no manual.
+fn plain_kind(class: &str, de: bool) -> &'static str {
+    let has = |parts: &[&str]| parts.iter().any(|p| class.contains(p));
+    let (german, english) = if has(&["info_node", "nav_"]) {
+        ("Wegpunkte", "path points")
+    } else if has(&["info_player"]) {
+        ("Startplätze", "spawn points")
+    } else if has(&["cap_point", "cap_model"]) {
+        ("Flaggen", "flags")
+    } else if has(&["resource", "res_node"]) {
+        ("Rohstoffpunkte", "resource points")
+    } else if has(&["npc_", "generic_actor", "aiscripted", "scripted_"]) {
+        ("Figuren", "characters")
+    } else if has(&["path_track", "tracktrain"]) {
+        ("Schienen und Bahn", "tracks and train")
+    } else if has(&["ambient_", "soundscape"]) {
+        ("Klang", "sound")
+    } else if has(&["fog", "particle", "env_"]) {
+        ("Effekte", "effects")
+    } else if has(&["light"]) {
+        ("Licht", "light")
+    } else if has(&["prop_"]) {
+        ("Gegenstände", "props")
+    } else if has(&["door"]) {
+        ("Türen und Tore", "doors and gates")
+    } else if has(&["text", "message"]) {
+        ("Meldungen", "messages")
+    } else if has(&["logic_", "math_", "trigger_", "filter_", "point_", "timer"]) {
+        ("Spielregeln", "game rules")
+    } else {
+        ("Objekte", "objects")
+    };
+    if de { german } else { english }
+}
+
+/// What a step is about: the agent's own words, else the kind of the new parts.
+fn subject_of(step: &AgentStep, de: bool) -> String {
+    let blocks = if de { "Blöcke" } else { "blocks" };
+    if !step.doing.is_empty() {
+        step.doing.clone()
+    } else if !step.main_kind.is_empty() {
+        plain_kind(&step.main_kind.to_ascii_lowercase(), de).to_owned()
+    } else if !step.main_name.is_empty() {
+        format!("{blocks}, {}", step.main_name)
+    } else {
+        blocks.to_owned()
+    }
+}
+
+/// One line about what is going on right now.
+fn caption_while(step: &AgentStep, de: bool) -> String {
+    let (german, english) = match step.tool.as_str() {
+        "apply" if step.created > 0 || !step.doing.is_empty() => {
+            let what = subject_of(step, de);
+            let (now, parts) = if de {
+                ("baut gerade", "Teile")
+            } else {
+                ("is building", "parts")
+            };
+            return match step.created {
+                0 => format!("{now}: {what}"),
+                n => format!("{now}: {what} ({n} {parts})"),
+            };
+        }
+        "apply" => ("ändert gerade die Karte …", "is changing the map …"),
+        "check" => ("prüft gerade die Karte …", "is checking the map …"),
+        "play" => (
+            "macht die Karte fertig für das Spiel, das kann dauern …",
+            "is getting the map ready for the game, this can take a while …",
+        ),
+        "look" => ("sieht sich die Karte an …", "is looking at the map …"),
+        "file" => ("arbeitet mit Dateien …", "is working with files …"),
+        _ => ("sucht und liest nach …", "is searching and reading …"),
+    };
+    (if de { german } else { english }).to_owned()
+}
+
 /// One line about a finished step.
 fn caption_of(step: &AgentStep, de: bool) -> String {
     let t = |d: &str, e: &str| (if de { d } else { e }).to_owned();
@@ -123,24 +229,23 @@ fn caption_of(step: &AgentStep, de: bool) -> String {
             }
             let mut parts = Vec::new();
             if step.created > 0 {
-                let kind = if step.main_kind.is_empty() {
-                    t("Blöcke", "blocks")
-                } else {
-                    step.main_kind.clone()
-                };
-                let word = t("baut", "builds");
-                parts.push(format!("{word} {} ({kind})", step.created));
+                parts.push(format!("{} {}", step.created, t("neue Teile", "new parts")));
             }
             if step.modified > 0 {
-                parts.push(format!("{} {}", t("ändert", "changes"), step.modified));
+                parts.push(format!("{} {}", step.modified, t("geändert", "changed")));
             }
             if step.deleted > 0 {
-                parts.push(format!("{} {}", t("entfernt", "removes"), step.deleted));
+                parts.push(format!("{} {}", step.deleted, t("entfernt", "removed")));
             }
             if parts.is_empty() {
                 t("macht Notizen in der Karte", "takes notes in the map")
             } else {
-                parts.join(", ")
+                let (done, parts) = (t("fertig", "done"), parts.join(", "));
+                if step.created == 0 && step.doing.is_empty() {
+                    format!("{done}: {parts}")
+                } else {
+                    format!("{done}: {} ({parts})", subject_of(step, de))
+                }
             }
         }
         "look" => t("sieht sich die Karte an", "looks at the map"),
@@ -162,6 +267,7 @@ impl StudioHost {
                 self.agent_live.last_own_move = Some(now);
             }
             self.agent_live.flight = None;
+            self.agent_live.back_to_overview = None;
             self.agent_live.seen_camera = self.camera_version;
         }
         let de = self.ui_state.lang == Lang::De;
@@ -171,9 +277,21 @@ impl StudioHost {
             self.agent_live
                 .glow
                 .extend(step.spots.iter().map(|spot| (*spot, now)));
-            if let Some(around) = &step.around {
-                self.fly_to_agent(around, now);
+            if matches!(step.tool.as_str(), "apply" | "play") && !step.failed {
+                self.follow_agent(step.around.as_ref(), now);
             }
+            changed = true;
+        }
+        // Asked after taking the steps, so it never hides the result of a finished one.
+        if let Some(step) = self.backend().current_step() {
+            let text = Some(caption_while(&step, de));
+            changed |= self.ui_state.agent_caption != text;
+            self.ui_state.agent_caption = text;
+            self.agent_live.caption_until = Some(now + CAPTION);
+        }
+        let look_is_over = self.agent_live.back_to_overview;
+        if look_is_over.is_some_and(|end| now >= end) {
+            self.follow_agent(None, now);
             changed = true;
         }
         if self.agent_live.caption_until.is_some_and(|end| now >= end) {
@@ -201,7 +319,9 @@ impl StudioHost {
         changed
     }
 
-    fn fly_to_agent(&mut self, around: &Spot, now: Instant) {
+    /// Close to `around` when there is something to see in one place, else above the whole map.
+    fn follow_agent(&mut self, around: Option<&Spot>, now: Instant) {
+        self.agent_live.back_to_overview = None;
         let live = &self.agent_live;
         let busy = live
             .last_own_move
@@ -214,7 +334,17 @@ impl StudioHost {
             return;
         }
         let from = self.cameras.perspective;
-        if let Some(to) = view_of(&from, around) {
+        let is_small = |s: &&Spot| (0..3).all(|i| s.1[i] - s.0[i] <= MAX_FLIGHT_SPAN_HU);
+        let to = if let Some(spot) = around.filter(is_small) {
+            self.agent_live.back_to_overview = Some(now + CLOSE_LOOK);
+            view_of(&from, spot)
+        } else {
+            let to = overview_of(&from, &self.cached_map_bounds);
+            let is_there = from.position.distance(to.position) < 64.0
+                && (from.pitch_rad - to.pitch_rad).abs() < 0.02;
+            (!is_there).then_some(to)
+        };
+        if let Some(to) = to {
             self.agent_live.flight = Some(Flight {
                 from,
                 to,
@@ -290,6 +420,28 @@ mod tests {
     }
 
     #[test]
+    fn the_overview_shows_every_corner_of_the_map() {
+        let cam = Camera::new_perspective(DVec3::ZERO, 0.0, -20.0);
+        for size in [
+            [9400.0, 3000.0, 2400.0],
+            [3000.0, 9400.0, 500.0],
+            [8192.0; 3],
+        ] {
+            let half = DVec3::from_array(size) * 0.5;
+            let from_above = overview_of(&cam, &Aabb::new(-half, half).unwrap());
+            let (forward, right, up) = from_above.basis();
+            let slope = (from_above.fov_y_deg * 0.5).to_radians().tan();
+            for (x, y) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                let to = half * DVec3::new(x, y, -1.0) - from_above.position;
+                let far = to.dot(forward);
+                assert!(far > 0.0);
+                assert!((to.dot(up) / far).abs() < slope, "{size:?}");
+                assert!((to.dot(right) / far).abs() < slope * 1.5, "{size:?}");
+            }
+        }
+    }
+
+    #[test]
     fn captions_are_plain_words() {
         let mut step = AgentStep {
             tool: "apply".to_owned(),
@@ -298,7 +450,21 @@ mod tests {
             main_kind: "light".to_owned(),
             ..AgentStep::default()
         };
-        assert_eq!(caption_of(&step, false), "builds 12 (light), removes 1");
+        let told = caption_of(&step, false);
+        assert_eq!(told, "done: light (12 new parts, 1 removed)");
+        assert_eq!(caption_while(&step, false), "is building: light (12 parts)");
+        step.main_kind.clear();
+        step.main_name = "haus".to_owned();
+        let told = caption_while(&step, true);
+        assert_eq!(told, "baut gerade: Blöcke, haus (12 Teile)");
+        step.doing = "Häuser an der Straße".to_owned();
+        let told = caption_while(&step, true);
+        assert_eq!(told, "baut gerade: Häuser an der Straße (12 Teile)");
+        let told = caption_of(&step, true);
+        assert_eq!(
+            told,
+            "fertig: Häuser an der Straße (12 neue Teile, 1 entfernt)"
+        );
         step.undone = 1;
         assert_eq!(caption_of(&step, true), "nimmt einen Schritt zurück");
     }

@@ -9,6 +9,7 @@ use crate::fgd_ghosts::game_knows_class;
 use crate::model::{CheckCategory, CheckFinding, Severity};
 
 const MAX_SAMPLES: usize = 4;
+const MAX_RIDING_LIGHTS: usize = 4;
 
 const UNIVERSAL_ENGINE_KEYS: &[&str] = &[
     "classname",
@@ -340,12 +341,14 @@ fn missing_targets(map: &Map, scope: &dyn Fn(&Entity) -> bool) -> IssueCollector
 }
 
 fn check_dynamic_lights_64p(map: &Map, findings: &mut Vec<CheckFinding>) {
-    let ids: Vec<String> = map
-        .entities
-        .iter()
-        .filter(|e| e.classname.eq_ignore_ascii_case("light_dynamic"))
-        .map(|e| e.id.clone())
-        .collect();
+    // Only a dynamic light can ride along on a train or lift; a few of them are fine.
+    let rides = |e: &Entity| prop_ci(e, "parentname").is_some_and(|p| !p.trim().is_empty());
+    let mut lights: Vec<&Entity> = map.entities.iter().collect();
+    lights.retain(|e| e.classname.eq_ignore_ascii_case("light_dynamic"));
+    if lights.iter().filter(|e| rides(e)).count() <= MAX_RIDING_LIGHTS {
+        lights.retain(|e| !rides(e));
+    }
+    let ids: Vec<String> = lights.iter().map(|e| e.id.clone()).collect();
     if ids.is_empty() {
         return;
     }

@@ -85,6 +85,9 @@ pub struct DescribeResult {
     pub inputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<String>,
+    /// Entity classes: what the running game has taught and no FGD tells.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_rules: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -214,6 +217,9 @@ fn describe_entity(name: &str) -> Result<DescribeResult, SessionError> {
         let summary = truncate_ascii(&raw_summary, MAX_SUMMARY_CHARS);
         return Ok(DescribeResult {
             kind: "entity".to_owned(),
+            game_rules: omni_checks::game_rules_for(&cls.classname)
+                .map(str::to_owned)
+                .collect(),
             name: cls.classname,
             summary,
             fields,

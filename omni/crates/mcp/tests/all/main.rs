@@ -13,3 +13,4 @@ mod paket_4c_mcp;
 mod paket_81_mcp;
 mod secret_weapons_mcp;
 mod stufe2_mcp;
+mod watching;

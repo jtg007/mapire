@@ -451,3 +451,19 @@ fn asking_for_a_value_is_no_loop_unless_the_answer_asks_again() {
     assert_eq!(build("match", "GetNFResources"), 1);
     assert_eq!(build("start", "Trigger"), 1);
 }
+
+/// A gate that closes itself after it let somebody through is no loop: `SetValue` only stores.
+#[test]
+fn a_branch_that_sets_itself_is_no_loop_but_one_that_tests_itself_is() {
+    let build = |class: &str, output: &str, input: &str| {
+        let mut map = Map::new();
+        let io = vec![conn(output, "gate", input, "0", 0.0, -1)];
+        map.entities
+            .push(entity_with_io("e_gate", class, "gate", &[], io));
+        audit_io_logic(&map).zero_delay_cycles.len()
+    };
+    assert_eq!(build("logic_branch", "OnTrue", "SetValue"), 0);
+    assert_eq!(build("logic_branch", "OnTrue", "Test"), 1);
+    assert_eq!(build("logic_branch", "OnTrue", "SetValueTest"), 1);
+    assert_eq!(build("math_counter", "OutValue", "SetValue"), 1);
+}

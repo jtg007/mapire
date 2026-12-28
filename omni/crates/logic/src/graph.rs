@@ -46,6 +46,15 @@ const SILENT_INPUTS: &[&str] = &[
     "unlock",
 ];
 
+/// Inputs that only store a value in these classes; `Test` or `Compare` fires the outputs. In a
+/// `math_counter` the same `SetValue` does fire.
+const STORING_INPUTS: &[(&str, &str)] = &[
+    ("logic_branch", "setvalue"),
+    ("logic_branch", "toggle"),
+    ("logic_compare", "setvalue"),
+    ("logic_compare", "setcomparevalue"),
+];
+
 /// Resolved Entity I/O adjacency graph built deterministically from an `omni_map::Map`.
 #[derive(Debug, Clone, Default)]
 pub struct IoGraph {
@@ -193,6 +202,11 @@ impl IoGraph {
                 asked.entry(target).or_default().insert(question.clone());
             }
         }
+        // A loop only passes through entities that have outputs, so their edges name every class.
+        let classes = self.edges.iter();
+        let classes: BTreeMap<&str, &str> = classes
+            .map(|e| (e.from_entity_id.as_str(), e.from_classname.as_str()))
+            .collect();
         for edge in &self.edges {
             // Only repeating zero-delay edges (`refire_count != 1`, `delay <= 1e-6`) can loop, and
             // only through inputs that may fire an output.
@@ -205,6 +219,10 @@ impl IoGraph {
                 continue;
             }
             for tgt in &edge.resolved_targets {
+                let class = classes.get(tgt.as_str()).copied().unwrap_or_default();
+                if only_stores(class, &edge.input) {
+                    continue;
+                }
                 adj.entry((from, answers.clone()))
                     .or_default()
                     .insert((tgt.as_str(), question_of_input(&edge.input)));
@@ -309,6 +327,12 @@ fn canonical_cycle(mut cycle: Vec<String>) -> Vec<String> {
 fn is_silent_input(input: &str) -> bool {
     let input = input.trim().to_ascii_lowercase();
     SILENT_INPUTS.contains(&input.as_str())
+}
+
+fn only_stores(class: &str, input: &str) -> bool {
+    STORING_INPUTS
+        .iter()
+        .any(|(c, i)| class.trim().eq_ignore_ascii_case(c) && input.trim().eq_ignore_ascii_case(i))
 }
 
 /// Names that only exist while the game runs: `AddOutput` with `targetname <name>`, usually given

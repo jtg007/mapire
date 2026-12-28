@@ -476,8 +476,8 @@ fn fx_builders_emit_rope_chain_looping_tracktrain_and_roof_aware_weather() {
     )
     .unwrap();
     assert_eq!(
-        (weather.kind, weather.entities.len()),
-        (WorldFxKind::Weather, 3),
+        (weather.kind, weather.entities.len() % 3),
+        (WorldFxKind::Weather, 0),
         "dense snow is stacked, the game caps a single entity"
     );
     let p = &weather.entities[0];
@@ -489,6 +489,8 @@ fn fx_builders_emit_rope_chain_looping_tracktrain_and_roof_aware_weather() {
         ),
         ("func_precipitation", "2", "80")
     );
+    // The game data file knows no fall speed for this entity: writing one only causes a warning.
+    assert!(p.properties.keys().all(|k| !k.contains("FallSpeed")));
     for blk in &p.blocks {
         assert!(blk.faces.iter().all(|f| f.material == "TOOLS/TOOLSTRIGGER"));
         let b = blk.bounds().unwrap();
@@ -529,4 +531,29 @@ fn skybox_ring_copies_directional_fog_blend_from_controller() {
         cam.properties.get("fogdir").map(String::as_str),
         Some("0.309 0.9511 0")
     );
+}
+
+#[test]
+fn rain_stays_out_of_a_tall_hall() {
+    let slab = |id: &str, a: DVec3, b: DVec3| Block::from_aabb(id, a, b, "CONCRETE/A").unwrap();
+    let mut map = Map::default();
+    let wide = DVec3::new(2000.0, 1000.0, 0.0);
+    map.blocks = vec![
+        slab("floor", -wide - DVec3::Z * 16.0, wide),
+        slab(
+            "hall_roof",
+            DVec3::new(-700.0, -300.0, 640.0),
+            DVec3::new(700.0, 300.0, 656.0),
+        ),
+    ];
+    let rain = build_roof_aware_weather(&map, &WeatherSpec::default()).unwrap();
+    assert!((2..=8).contains(&rain.entities.len()));
+    for entity in &rain.entities {
+        // The game rains in the box around the whole entity.
+        let bounds: Vec<_> = entity.blocks.iter().map(|b| b.bounds().unwrap()).collect();
+        let min = bounds.iter().fold(DVec3::INFINITY, |m, b| m.min(b.min));
+        let max = bounds.iter().fold(DVec3::NEG_INFINITY, |m, b| m.max(b.max));
+        let inside = min.x < 699.0 && max.x > -699.0 && min.y < 299.0 && max.y > -299.0;
+        assert!(!inside, "{min} {max}");
+    }
 }

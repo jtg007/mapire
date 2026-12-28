@@ -7,6 +7,7 @@ mod empires_facade;
 mod find_connections;
 mod flat_floor;
 mod flat_ground;
+mod fog_repair;
 mod hardening_3_2d;
 mod hardening_3_2d_domain;
 mod heightmap_files;

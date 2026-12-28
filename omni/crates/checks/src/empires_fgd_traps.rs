@@ -21,6 +21,7 @@ pub(crate) fn check_empires_fgd_traps(map: &Map, findings: &mut Vec<CheckFinding
     check_eng_map_brush_traps(map, findings);
     check_vehicle_brush_traps(map, findings);
     check_refinery_prop_io(map, findings);
+    crate::game_rules::check_game_rules(map, findings);
     secret_weapon_traps::check_secret_weapon_traps(map, findings);
     motion_field_overlap::check_overlapping_motion_fields(map, findings);
     spawn_chain_prover::check_cap_point_integrity_and_deadlocks(map, findings);

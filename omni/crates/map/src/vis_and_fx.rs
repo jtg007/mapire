@@ -18,6 +18,10 @@ pub use crate::vis_helpers::{VisHelperConfig, VisHelperPlan, plan_vis_helpers};
 const TOOL_TRIGGER: &str = "TOOLS/TOOLSTRIGGER";
 const MIN_ROOF_CLEARANCE_HU: f64 = 64.0;
 const MAX_COMPRESSED_AXES: usize = 64;
+/// More weather entities than this only cost object slots.
+const MAX_WEATHER_AREAS: usize = 8;
+/// `func_precipitation` looks this far above the player for a roof.
+const RAIN_LOOKS_UP_HU: f64 = 512.0;
 
 /// World FX category emitted by the builders in this module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +336,12 @@ pub fn build_roof_aware_weather(map: &Map, spec: &WeatherSpec) -> Result<WorldFx
         .map(|(_, a, b)| (a.truncate(), b.truncate()))
         .collect();
 
+    // Lower roofs stop the rain themselves: the game looks that far up for something solid.
+    let tall: Vec<_> = non_sky_solids
+        .iter()
+        .filter(|(_, a, _)| a.z >= floor_z + RAIN_LOOKS_UP_HU)
+        .map(|(_, a, b)| (a.truncate(), b.truncate()))
+        .collect();
     let rect_list = decompose_uncovered_rects(
         mn.truncate(),
         mx.truncate(),
@@ -342,8 +352,83 @@ pub fn build_roof_aware_weather(map: &Map, spec: &WeatherSpec) -> Result<WorldFx
         return Err("entire playable footprint is covered by roofs".to_owned());
     }
     let id = sanitize_ident(&spec.name, "weather_main");
-    let mut blocks = Vec::with_capacity(rect_list.len());
-    for (i, (rmin, rmax)) in rect_list.into_iter().enumerate() {
+    let mut entities = Vec::new();
+    for (n, area) in weather_areas(rect_list, &tall).into_iter().enumerate() {
+        let id = if n == 0 {
+            id.clone()
+        } else {
+            format!("{id}_area_{n}")
+        };
+        entities.extend(weather_layers(&id, spec, area, floor_z, top_z));
+    }
+    if entities.is_empty() {
+        return Err("no valid precipitation brushes could be constructed".to_owned());
+    }
+    Ok(WorldFxOutput {
+        kind: WorldFxKind::Weather,
+        brush_count: entities.iter().map(|e| e.blocks.len()).sum(),
+        entities,
+    })
+}
+
+/// Splits open-sky rectangles into a few entities. The game rains in the whole box around one
+/// `func_precipitation`, not only in its brushes: one entity around a tall hall rains inside it.
+fn weather_areas(
+    rects: Vec<(DVec2, DVec2)>,
+    tall_roofs: &[(DVec2, DVec2)],
+) -> Vec<Vec<(DVec2, DVec2)>> {
+    let size = |(a, b): (DVec2, DVec2)| (b.x - a.x).max(0.0) * (b.y - a.y).max(0.0);
+    let under = |area: (DVec2, DVec2)| -> f64 {
+        let shared = |r: &(DVec2, DVec2)| size((r.0.max(area.0), r.1.min(area.1)));
+        tall_roofs.iter().map(shared).sum()
+    };
+    let around = |a: (DVec2, DVec2), b: (DVec2, DVec2)| (a.0.min(b.0), a.1.max(b.1));
+    let mut areas: Vec<_> = rects.into_iter().map(|r| (r, vec![r])).collect();
+    // Ground that the common box covers and neither of the two covered before.
+    // Ground below a tall roof counts most, rain would fall inside.
+    let waste = |a, b| {
+        let both = around(a, b);
+        size(both) - size(a) - size(b) + 1000.0 * (under(both) - under(a) - under(b)).max(0.0)
+    };
+    let merge = |areas: &mut Vec<((DVec2, DVec2), Vec<_>)>, i: usize, j: usize| {
+        let (bounds, parts) = areas.remove(i.max(j));
+        let kept = &mut areas[i.min(j)];
+        kept.0 = around(kept.0, bounds);
+        kept.1.extend(parts);
+    };
+    // Too many: the smallest one joins the neighbour it fits best.
+    while areas.len() > MAX_WEATHER_AREAS {
+        let by = |a: f64, b: f64| a.total_cmp(&b);
+        let all = 0..areas.len();
+        let small = all
+            .clone()
+            .min_by(|&a, &b| by(size(areas[a].0), size(areas[b].0)));
+        let small = small.unwrap_or(0);
+        let lost = |i: usize| waste(areas[small].0, areas[i].0);
+        let partner = all
+            .filter(|&i| i != small)
+            .min_by(|&a, &b| by(lost(a), lost(b)));
+        merge(&mut areas, small, partner.unwrap_or(1));
+    }
+    // Two that form a clean rectangle become one.
+    let pairs = |n: usize| (0..n).flat_map(move |i| (i + 1..n).map(move |j| (i, j)));
+    while let Some((i, j)) = pairs(areas.len()).find(|&(i, j)| waste(areas[i].0, areas[j].0) < 1.0)
+    {
+        merge(&mut areas, i, j);
+    }
+    areas.into_iter().map(|(_, parts)| parts).collect()
+}
+
+/// One `func_precipitation` over `rects`, or several on top of each other for dense snow.
+fn weather_layers(
+    id: &str,
+    spec: &WeatherSpec,
+    rects: Vec<(DVec2, DVec2)>,
+    floor_z: f64,
+    top_z: f64,
+) -> Vec<Entity> {
+    let mut blocks = Vec::with_capacity(rects.len());
+    for (i, (rmin, rmax)) in rects.into_iter().enumerate() {
         let bid = format!("{id}_part_{i}");
         if let Ok(mut blk) = Block::from_aabb(
             &bid,
@@ -356,24 +441,16 @@ pub fn build_roof_aware_weather(map: &Map, spec: &WeatherSpec) -> Result<WorldFx
         }
     }
     if blocks.is_empty() {
-        return Err("no valid precipitation brushes could be constructed".to_owned());
+        return Vec::new();
     }
-    let brush_count = blocks.len();
-    let (fall_min, fall_max) = match spec.kind {
-        WeatherKind::Rain | WeatherKind::ParticleRain => ("500", "650"),
-        WeatherKind::Snow | WeatherKind::Snowfall | WeatherKind::ParticleSnow => ("60", "110"),
-        WeatherKind::Ash => ("35", "70"),
-    };
     let layer = |id: &str, blocks: Vec<Block>| {
         Entity::brush(id, "func_precipitation", blocks)
             .with_name(id)
             .with_property("preciptype", spec.kind.preciptype().to_string())
             .with_property("renderamt", spec.density.min(100).to_string())
             .with_property("rendercolor", spec.kind.color())
-            .with_property("minFallSpeed", fall_min)
-            .with_property("maxFallSpeed", fall_max)
     };
-    let mut entities = Vec::new();
+    let mut entities = vec![layer(id, blocks.clone())];
     for n in 1..spec.kind.layers(spec.density) {
         let id = format!("{id}_layer_{n}");
         let copies = blocks.iter().map(|b| {
@@ -384,12 +461,7 @@ pub fn build_roof_aware_weather(map: &Map, spec: &WeatherSpec) -> Result<WorldFx
         });
         entities.push(layer(&id, copies.collect()));
     }
-    entities.insert(0, layer(&id, blocks));
-    Ok(WorldFxOutput {
-        kind: WorldFxKind::Weather,
-        brush_count: brush_count * entities.len(),
-        entities,
-    })
+    entities
 }
 
 fn decompose_uncovered_rects(

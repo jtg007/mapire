@@ -92,6 +92,10 @@ fn check_artillery_base_shelling_risk(
     ctx: &CheckContext,
     findings: &mut Vec<CheckFinding>,
 ) {
+    // An infantry map has neither artillery nor a Command Vehicle to hit.
+    if crate::empires::is_on_foot(map) {
+        return;
+    }
     let analysis = analyze_artillery_range(map, ctx, ArtilleryWeaponId::Ranged, None);
     if !analysis.can_shell_enemy_base {
         return;

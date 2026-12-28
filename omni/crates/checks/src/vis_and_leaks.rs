@@ -9,6 +9,7 @@ use omni_map::{
 use crate::edicts::SOURCE_MAX_COORD_HU;
 use crate::model::{CheckCategory, CheckConfig, CheckFinding, Severity, SuggestedFix};
 
+const HOUSE_MIN_SIZE_HU: f64 = 128.0;
 const AXIAL_NORMAL_MIN_DOT: f64 = 0.9985; // ~3.1 deg off cardinal axis
 const OFF_GRID_TOL_HU: f64 = 0.25;
 const GRID_STEP_HU: f64 = 4.0;
@@ -166,6 +167,21 @@ fn is_water_block(blk: &Block) -> bool {
     blk.faces.iter().any(|f| is_water_material(&f.material))
 }
 
+/// An angled block as bulky as a house. It hides whole streets behind it, which is worth far more
+/// than the portals it splits, and snapping its corners to a grid would tear gaps between houses.
+///
+/// The sky above such a house has the same corners, however narrow it gets: it seals the map, so it
+/// can become no detail either.
+fn is_angled_house(blk: &Block) -> bool {
+    let is_angled = |n: DVec3| n.abs().max_element() < AXIAL_NORMAL_MIN_DOT;
+    let is_sky = |m: &str| m.to_ascii_lowercase().contains("toolsskybox");
+    blk.faces.iter().any(|f| is_angled(f.plane.normal))
+        && (blk.faces.iter().all(|f| is_sky(&f.material))
+            || blk
+                .bounds()
+                .is_ok_and(|b| b.size().min_element() >= HOUSE_MIN_SIZE_HU))
+}
+
 fn check_vis_splitters(map: &Map, world_bounds: Option<Aabb>, findings: &mut Vec<CheckFinding>) {
     let Some(wb) = world_bounds else {
         return;
@@ -173,7 +189,7 @@ fn check_vis_splitters(map: &Map, world_bounds: Option<Aabb>, findings: &mut Vec
     let mut splitters = Vec::new();
 
     for blk in &map.blocks {
-        if is_water_block(blk) || is_shielded_vis_block(blk, &wb) {
+        if is_water_block(blk) || is_shielded_vis_block(blk, &wb) || is_angled_house(blk) {
             continue;
         }
         let Ok(bounds) = blk.bounds() else {
@@ -245,7 +261,7 @@ fn check_structural_grid_guard(map: &Map, grid_hu: u32, findings: &mut Vec<Check
         if block_has_displacement(blk) || is_water_block(blk) || is_non_vis_tool_block(blk) {
             continue;
         }
-        if !is_block_on_structural_grid(blk, grid_hu) {
+        if !is_block_on_structural_grid(blk, grid_hu) && !is_angled_house(blk) {
             off_grid_ids.push(blk.id.clone());
         }
     }

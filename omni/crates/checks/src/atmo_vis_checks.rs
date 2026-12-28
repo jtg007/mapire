@@ -270,6 +270,19 @@ fn check_fx_target_links(map: &Map, findings: &mut Vec<CheckFinding>) {
     }
 }
 
+/// A light that something switches on or off needs its name.
+fn is_switched(map: &Map, name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    let mut wires = map.entities.iter().flat_map(|e| &e.connections);
+    wires.any(|c| {
+        let target = c.target.trim().to_ascii_lowercase();
+        match target.strip_suffix('*') {
+            Some(start) => name.starts_with(start),
+            None => name == target,
+        }
+    })
+}
+
 fn check_named_static_light_edict_waste(map: &Map, findings: &mut Vec<CheckFinding>) {
     let ids: Vec<String> = map
         .entities
@@ -280,7 +293,7 @@ fn check_named_static_light_edict_waste(map: &Map, findings: &mut Vec<CheckFindi
                 || c.eq_ignore_ascii_case("light_spot")
                 || c.eq_ignore_ascii_case("light_projected")
                 || c.eq_ignore_ascii_case("light_directional"))
-                && prop_ci(e, "targetname").is_some()
+                && prop_ci(e, "targetname").is_some_and(|name| !is_switched(map, name))
         })
         .map(|e| e.id.clone())
         .collect();

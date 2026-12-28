@@ -8,7 +8,7 @@ use omni_session::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent_steps::{AgentStep, AgentSteps};
+use crate::agent_steps::{AgentStep, AgentSteps, take_doing};
 use crate::backend_file::{IpcClientBackend, execute_file_op, rescue_old_map};
 use crate::backend_format::{MAX_CHECK_JSON_CHARS, compact_check_json, compact_play_json};
 use crate::backend_format_81::{
@@ -78,6 +78,8 @@ pub struct AgentActivity {
 #[derive(Debug, Default)]
 pub(crate) struct ActivityState {
     active_tool: Option<String>,
+    /// The running call, until its result is ready to be shown.
+    pub(crate) current: Option<AgentStep>,
     pub(crate) last_tool: Option<String>,
     pub(crate) last_summary: Option<String>,
     pub(crate) last_agent_undo_depth: Option<usize>,
@@ -100,6 +102,7 @@ pub struct LocalSessionBackend {
     pub(crate) preview_mode: AtomicBool,
     pub(crate) ghost_preview: Mutex<Option<AgentGhostPreview>>,
     pub(crate) next_preview_id: AtomicU64,
+    /// Never lock the session while holding this one.
     pub(crate) activity: Mutex<ActivityState>,
     pub(crate) steps: AgentSteps,
     pub(crate) findings: KnownFindings,
@@ -161,13 +164,13 @@ impl LocalSessionBackend {
             let slot = self.ghost_preview.lock().unwrap_or_else(|e| e.into_inner());
             (slot.is_some(), slot.as_ref().map(|p| p.summary.clone()))
         };
+        // Always the session first, then the activity: a running step reports while it holds the
+        // session, and the other way round both would wait for each other.
+        let undo_depth = {
+            let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            session.history().undo_len()
+        };
         let act = self.activity.lock().unwrap_or_else(|e| e.into_inner());
-        let undo_depth = self
-            .session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .history()
-            .undo_len();
         let can_undo = act
             .last_agent_undo_depth
             .is_some_and(|depth| depth > 0 && undo_depth == depth);
@@ -196,11 +199,11 @@ impl LocalSessionBackend {
     }
 
     pub fn undo_last_agent_step(&self) -> Result<bool, McpBridgeError> {
+        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         let mut act = self.activity.lock().unwrap_or_else(|e| e.into_inner());
         let Some(expected_depth) = act.last_agent_undo_depth else {
             return Ok(false);
         };
-        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if guard.history().undo_len() != expected_depth || expected_depth == 0 {
             act.last_agent_undo_depth = None;
             return Ok(false);
@@ -212,16 +215,17 @@ impl LocalSessionBackend {
         Ok(true)
     }
 
-    fn begin_activity(&self, tool_name: &str) {
+    fn begin_activity(&self, tool_name: &str, step: AgentStep) {
         let mut act = self.activity.lock().unwrap_or_else(|e| e.into_inner());
         act.active_tool = Some(tool_name.to_owned());
+        act.current = Some(step);
         act.seq = act.seq.wrapping_add(1);
     }
 
     fn end_activity(&self, tool_name: &str, summary: String, agent_undo_depth: Option<usize>) {
         let failed = summary.starts_with("Error: ");
         if failed || tool_name != "apply" {
-            self.steps.push(AgentStep {
+            self.finish_step(AgentStep {
                 tool: tool_name.to_owned(),
                 failed,
                 ..AgentStep::default()
@@ -229,6 +233,7 @@ impl LocalSessionBackend {
         }
         let mut act = self.activity.lock().unwrap_or_else(|e| e.into_inner());
         act.active_tool = None;
+        act.current = None;
         act.last_tool = Some(tool_name.to_owned());
         act.last_summary = Some(summary);
         if let Some(depth) = agent_undo_depth {
@@ -239,7 +244,7 @@ impl LocalSessionBackend {
 }
 
 impl McpBackend for LocalSessionBackend {
-    fn execute(&self, request: ToolRequest) -> Result<Value, McpBridgeError> {
+    fn execute(&self, mut request: ToolRequest) -> Result<Value, McpBridgeError> {
         if let Some(ep) = self
             .forwarded_ipc
             .lock()
@@ -260,7 +265,16 @@ impl McpBackend for LocalSessionBackend {
         }
 
         let tool_name = request.tool_name();
-        self.begin_activity(tool_name);
+        let step = match &mut request {
+            ToolRequest::Apply { commands } | ToolRequest::ApplyPreview { commands } => {
+                take_doing(commands)
+            }
+            _ => AgentStep {
+                tool: tool_name.to_owned(),
+                ..AgentStep::default()
+            },
+        };
+        self.begin_activity(tool_name, step);
 
         let result = self.execute_inner(request);
         match result {

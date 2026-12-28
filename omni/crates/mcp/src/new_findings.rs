@@ -277,7 +277,7 @@ impl LocalSessionBackend {
         );
         let touched = applied.created_ids.iter().chain(&applied.modified_ids);
         let warnings = object_warnings(guard.map(), touched);
-        self.steps.push(AgentStep::of_apply(guard.map(), &applied));
+        self.finish_step(AgentStep::of_apply(guard.map(), &applied));
         let undo_depth = (!is_pure_chalk_commands_json(&commands)).then_some(prev_undo);
         let mut val = serde_json::to_value(applied)
             .map_err(|e| McpBridgeError::Protocol(format!("serialize apply: {e}")))?;

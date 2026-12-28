@@ -12,6 +12,7 @@ pub mod empires;
 pub mod empires_fgd_traps;
 pub mod fgd_ghosts;
 pub mod fgd_schema;
+mod game_rules;
 pub mod model;
 pub mod mprefab_checks;
 mod opt_checks;
@@ -36,6 +37,7 @@ pub use edicts::{
     compute_vehicle_headroom, is_non_edict_class,
 };
 pub use empires::MIN_SAFE_FARZ_HU;
+pub use game_rules::{GAME_RULES, GameRule, game_rules_for};
 pub use model::{
     CheckCategory, CheckConfig, CheckFinding, CheckReport, DEFAULT_STRUCTURAL_GRID_HU,
     DEFAULT_TARGET_PLAYERS, MAX_TARGET_PLAYERS, MIN_TARGET_PLAYERS, STRUCTURAL_GRID_PRESETS,

@@ -3,6 +3,7 @@ use std::path::Path;
 use crate::arch;
 use crate::lines::{self, LineCheckReport};
 use crate::runner;
+use crate::version;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckOptions {
@@ -106,12 +107,14 @@ fn run_line_count_step(
     total_steps: usize,
 ) -> Result<(), String> {
     println!(
-        "[{step}/{total_steps}] Rust file line counts (<= {} lines)",
+        "[{step}/{total_steps}] Rust file line counts (<= {} lines) & version",
         lines::MAX_RUST_FILE_LINES
     );
     match lines::check_workspace_report(workspace_root) {
         Ok(report) => {
             print_line_report(&report);
+            let version = version::check_workspace(workspace_root)?;
+            println!("  ok (version {version})");
             Ok(())
         }
         Err(errors) => Err(format_violations("Line-count check failed", &errors)),

@@ -33,19 +33,41 @@ pub(crate) fn check_common_mistakes(map: &Map, findings: &mut Vec<CheckFinding>)
         "`light_environment` objects: the map gets light and shadows from only one of them. Delete the others.",
         "`light_environment`-Objekte: Die Map bekommt Licht und Schatten nur von einem davon. Die anderen löschen.",
     );
-    let masters = of_class(map, "env_fog_controller")
-        .filter(|e| flags(e) & 1 == 1)
-        .map(|e| e.id.clone());
+    let masters = of_class(map, "env_fog_controller").filter(|e| flags(e) & 1 == 1);
+    let (stand_ins, real): (Vec<&Entity>, Vec<&Entity>) = masters.partition(|e| is_stand_in(e));
+    let ids = |all: &[&Entity]| all.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    let before = findings.len();
     push_double(
         findings,
         "several_master_fogs",
-        masters.collect(),
+        [ids(&real), ids(&stand_ins)].concat(),
         "`env_fog_controller` objects are the master (spawnflags 1): which fog players see is left to chance. Keep one master.",
         "`env_fog_controller`-Objekte sind Hauptnebel (spawnflags 1): Welchen Nebel die Spieler sehen, ist Zufall. Nur einen behalten.",
     );
+    if let ([_], Some(double)) = (&real[..], findings.get_mut(before)) {
+        double.fix = Some(SuggestedFix::SetEntityProperty {
+            entity_ids: ids(&stand_ins),
+            key: "spawnflags".to_owned(),
+            value: "0".to_owned(),
+        });
+    }
 }
 
-fn of_class<'a>(map: &'a Map, class: &'a str) -> impl Iterator<Item = &'a Entity> {
+/// The fog that the auto-fix put into a map without one, untouched since.
+fn is_stand_in(e: &Entity) -> bool {
+    let is = |key, value| prop_ci(e, key).is_some_and(|v| v.trim() == value);
+    e.name.is_none()
+        && is("fogstart", "4096")
+        && is("fogend", "24576")
+        && is("fogcolor", "180 198 220")
+}
+
+/// Players see this fog; a map may hold more fogs that a trigger switches to.
+pub(crate) fn is_master_fog(e: &Entity) -> bool {
+    flags(e) & 1 == 1 && prop_ci(e, "fogenable").is_some_and(|v| v.trim() == "1")
+}
+
+pub(crate) fn of_class<'a>(map: &'a Map, class: &'a str) -> impl Iterator<Item = &'a Entity> {
     map.entities
         .iter()
         .filter(move |e| e.classname.eq_ignore_ascii_case(class))

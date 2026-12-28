@@ -48,6 +48,11 @@ fn apply_prop_edits(
     }
 }
 
+/// `worldspawn` is the name the engine and Hammer use for the same thing.
+fn is_world(target: &str) -> bool {
+    matches!(target, "world" | "worldspawn")
+}
+
 pub(crate) fn exec_set(
     ctx: &mut ExecContext<'_>,
     target: &str,
@@ -61,7 +66,7 @@ pub(crate) fn exec_set(
         r#"{"cmd": "set", "target": "e-xxxxx", "properties": {"_light": "255 240 200 300"}}"#,
     )?;
 
-    if target == "world" {
+    if is_world(target) {
         apply_prop_edits(&mut ctx.map.world_properties, properties, remove);
         ctx.outcome.modified_ids.push("world".to_string());
         return Ok(());
@@ -96,7 +101,7 @@ pub(crate) fn exec_batch_set(
     let mut seen_world = false;
     let mut seen_entities = BTreeSet::new();
     for raw_target in targets {
-        if raw_target == "world" {
+        if is_world(raw_target) {
             if !seen_world {
                 seen_world = true;
                 resolved.push(None);

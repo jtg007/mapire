@@ -289,6 +289,11 @@ fn vis_helpers_and_world_fx_replace_or_coexist_with_exact_undo_redo() {
             ..TracktrainSpec::default()
         }),
     };
+    let (once, _) = h0.apply(std::slice::from_ref(&weather_cmd)).expect("rain");
+    let rains = |h: &History| {
+        let all = h.map().entities.iter();
+        all.filter(|e| e.classname == "func_precipitation").count()
+    };
     let (hw1, _) = h0
         .apply(&[
             weather_cmd.clone(),
@@ -313,9 +318,11 @@ fn vis_helpers_and_world_fx_replace_or_coexist_with_exact_undo_redo() {
             cnt("move_rope"),
             cnt("func_tracktrain")
         ),
-        // The default density draws two layers of flakes.
-        (2, 2, 2)
+        (rains(&once), 2, 2),
+        "placing the weather again replaces it"
     );
+    // The default density draws two layers of flakes.
+    assert!(rains(&once) >= 2 && rains(&once) % 2 == 0);
     let named: Vec<_> = hw1
         .map()
         .entities

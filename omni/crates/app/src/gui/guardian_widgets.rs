@@ -379,6 +379,7 @@ pub(crate) fn count_safe_autofixes(report: &CheckReport) -> usize {
                         | SuggestedFix::SealDisplacementBacksides { .. }
                         | SuggestedFix::BindWaterCubemaps
                         | SuggestedFix::NodrawWaterSides { .. }
+                        | SuggestedFix::HideFlagZones { .. }
                         | SuggestedFix::AddMissingEntityHint { .. }
                         | SuggestedFix::OptimizeLightmaps64p
                         | SuggestedFix::RenameEntityKey { .. }

@@ -1,6 +1,6 @@
 //! Hard Source Engine rules, Empires entity completeness, and prop/model audits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec3;
 use omni_map::{
@@ -8,6 +8,7 @@ use omni_map::{
     check_banned_static_prop, is_foliage_model, is_rockcliff_cluster_skin0, normalize_model_path,
 };
 
+use crate::common_mistakes::{is_master_fog, of_class};
 use crate::model::{CheckCategory, CheckConfig, CheckFinding, Severity, SuggestedFix};
 
 pub const MIN_SAFE_FARZ_HU: u32 = 49_152;
@@ -92,11 +93,9 @@ fn compute_safe_farz(map: &Map) -> u32 {
 
 fn check_fog_and_sky_camera(map: &Map, findings: &mut Vec<CheckFinding>) {
     let safe_farz = compute_safe_farz(map);
-    let fog_controllers: Vec<&Entity> = map
-        .entities
-        .iter()
-        .filter(|e| e.classname.eq_ignore_ascii_case("env_fog_controller"))
-        .collect();
+    let mut fog_controllers: Vec<&Entity> = of_class(map, "env_fog_controller").collect();
+    fog_controllers.sort_by_key(|e| is_master_fog(e)); // the master comes last: its values count below
+    let has_master = fog_controllers.last().is_some_and(|e| is_master_fog(e));
 
     if fog_controllers.is_empty() {
         findings.push(CheckFinding {
@@ -178,7 +177,7 @@ fn check_fog_and_sky_camera(map: &Map, findings: &mut Vec<CheckFinding>) {
             _ => {}
         }
 
-        if !enabled || !is_master {
+        if !has_master && (!enabled || !is_master) {
             findings.push(CheckFinding {
                 code: "fog_not_master_or_disabled".to_owned(),
                 category: CheckCategory::AtmosphereFog,
@@ -309,14 +308,7 @@ fn check_required_empires_entities(
         })
     };
 
-    // Teams on foot that fight for flags need no commander and nothing to build.
-    let has = |cls: &str| counts.contains_key(cls);
-    let is_on_foot = has("emp_cap_point")
-        && has("emp_info_player_nf")
-        && has("emp_info_player_imp")
-        && !counts
-            .keys()
-            .any(|c| ONLY_WITH_COMMANDER.contains(&c.as_str()));
+    let is_on_foot = is_on_foot(map);
 
     for &(cls, min_req) in REQUIRED_EMPIRES_BASE {
         if spawns_at_barracks(cls) || is_on_foot && ONLY_WITH_COMMANDER.contains(&cls) {
@@ -562,6 +554,37 @@ fn check_props_and_models(map: &Map, ctx: &CheckContext, findings: &mut Vec<Chec
             }),
         });
     }
+}
+
+/// Teams on foot that fight for flags need no commander and nothing to build.
+pub(crate) fn is_on_foot(map: &Map) -> bool {
+    let has = |class: &str| {
+        let mut all = map.entities.iter();
+        all.any(|e| e.classname.trim().eq_ignore_ascii_case(class))
+    };
+    has("emp_cap_point")
+        && has("emp_info_player_nf")
+        && has("emp_info_player_imp")
+        && !ONLY_WITH_COMMANDER.iter().any(|class| has(class))
+}
+
+/// Lower-case names of everything that a `point_template` holds back until it is needed.
+pub(crate) fn names_in_templates(map: &Map) -> BTreeSet<String> {
+    let is_template = |e: &&Entity| {
+        // Flag 1 leaves the originals on the map.
+        let flags = prop_ci(e, "spawnflags").and_then(|v| v.trim().parse::<u32>().ok());
+        e.classname.trim().eq_ignore_ascii_case("point_template") && flags.unwrap_or(0) & 1 == 0
+    };
+    let templates = map.entities.iter().filter(is_template);
+    templates
+        .flat_map(|e| &e.properties)
+        .filter(|(key, _)| {
+            let key = key.to_ascii_lowercase();
+            key.strip_prefix("template")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|(_, name)| name.trim().to_ascii_lowercase())
+        .collect()
 }
 
 pub(crate) fn prop_ci<'a>(ent: &'a Entity, key: &str) -> Option<&'a str> {

@@ -39,7 +39,7 @@ fn camera_glow_and_caption_follow_the_agent() {
     assert!(host.poll_external_updates());
     assert!(host.is_showing_agent_work());
     let caption = host.ui_state.agent_caption.clone().unwrap();
-    assert_eq!(caption, "baut 2 (light)");
+    assert_eq!(caption, "fertig: Licht (2 neue Teile)");
     std::thread::sleep(Duration::from_millis(1150));
     host.poll_external_updates();
     assert!(
@@ -58,6 +58,41 @@ fn camera_glow_and_caption_follow_the_agent() {
     host.poll_external_updates();
     assert_eq!(host.cameras.perspective.position, before);
     assert!(host.is_showing_agent_work());
+}
+
+fn view_of(host: &mut StudioHost, backend: &LocalSessionBackend) -> Vec<u8> {
+    let arc = backend.session();
+    let sess = arc.lock().unwrap();
+    let options = RenderOptions {
+        width: 1280,
+        height: 720,
+        overlays: host.build_overlay_state(&sess),
+        ..RenderOptions::default()
+    };
+    let mut renderer = OffscreenRenderer::new().unwrap();
+    renderer
+        .render_rgba(sess.map(), &host.cameras.perspective, &options)
+        .unwrap()
+}
+
+/// Only with `OMNI_WRITE_QA_SHOTS` and `OMNI_QA_PROJECT` (a copy of a project): the view of the
+/// whole map from above that the window goes to while the agent works on logic.
+#[test]
+fn overview_of_a_real_map_for_the_eye() {
+    let (Some(dir), Some(project)) = (qa_shot_dir(), std::env::var_os("OMNI_QA_PROJECT")) else {
+        return;
+    };
+    let _guard = CATALOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let backend = Arc::new(LocalSessionBackend::new(Session::open(project).unwrap()));
+    let mut host = StudioHost::new(Arc::clone(&backend), Lang::De);
+    host.poll_external_updates();
+    let commands = json!([{"cmd":"object","classname":"logic_relay","origin":[0,0,900]}]);
+    backend.execute(ToolRequest::Apply { commands }).unwrap();
+    host.poll_external_updates();
+    std::thread::sleep(Duration::from_millis(1150));
+    host.poll_external_updates();
+    let png = encode_rgba_png(1280, 720, &view_of(&mut host, &backend)).unwrap();
+    write_qa_png(&dir, "overview.png", &png);
 }
 
 /// Only with `OMNI_WRITE_QA_SHOTS`: pictures of the window while the agent builds on a landscape,
@@ -102,20 +137,7 @@ fn pictures_for_the_eye() {
     std::thread::sleep(Duration::from_millis(1150));
     host.poll_external_updates();
 
-    let view = {
-        let arc = backend.session();
-        let sess = arc.lock().unwrap();
-        let options = RenderOptions {
-            width: 1280,
-            height: 720,
-            overlays: host.build_overlay_state(&sess),
-            ..RenderOptions::default()
-        };
-        let mut renderer = OffscreenRenderer::new().unwrap();
-        renderer
-            .render_rgba(sess.map(), &host.cameras.perspective, &options)
-            .unwrap()
-    };
+    let view = view_of(&mut host, &backend);
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 720.0))
         .wgpu()

@@ -75,3 +75,37 @@ fn triggers_without_flags_and_doubled_objects_are_reported() {
     assert_eq!(targets("several_suns"), ["sun-1", "sun-2"]);
     assert!(targets("several_master_fogs").is_empty());
 }
+
+#[test]
+fn one_fog_is_the_master_and_a_forgotten_stand_in_steps_back() {
+    let fog = |id: &str, props: &[(&str, &str)]| {
+        let mut e = Entity::point(id, "env_fog_controller").with_property("origin", "0 0 0");
+        for (key, value) in props.iter().chain(&[("farz", "60000"), ("fogenable", "1")]) {
+            e = e.with_property(*key, *value);
+        }
+        e
+    };
+    let default = [
+        ("spawnflags", "1"),
+        ("fogstart", "4096"),
+        ("fogend", "24576"),
+        ("fogcolor", "180 198 220"),
+    ];
+    let mut map = Map::new();
+    map.entities.push(fog("fog-auto", &default));
+    map.entities.push(fog("fog-own", &[("spawnflags", "1")]));
+    map.entities.push(fog("fog-tunnel", &[("spawnflags", "0")]));
+    let report = run_all_checks(&map);
+    assert!(found(&report.findings, "fog_not_master_or_disabled").is_empty());
+    let double = found(&report.findings, "several_master_fogs");
+    let Some(SuggestedFix::SetEntityProperty {
+        entity_ids, value, ..
+    }) = &double[0].fix
+    else {
+        panic!("no fix: {double:?}");
+    };
+    assert_eq!(
+        (entity_ids.as_slice(), value.as_str()),
+        (&["fog-auto".to_owned()][..], "0")
+    );
+}

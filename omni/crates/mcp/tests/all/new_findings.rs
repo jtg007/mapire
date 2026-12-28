@@ -63,3 +63,26 @@ fn a_file_that_is_no_map_is_refused_and_the_open_project_stays() {
     assert!(error.contains("emp_no_map"), "{error}");
     assert_eq!(call(&backend, "overview", json!({}))["blocks"], before);
 }
+
+/// The game draws a capture zone made of the trigger texture as an orange box.
+#[test]
+fn a_visible_flag_zone_is_told_repaired_and_explained() {
+    let backend = LocalSessionBackend::new(Session::new_in_memory());
+    let call = |tool: &str, args: Value| call(&backend, tool, args).to_string();
+    let flag = json!({"cmd": "object", "name": "mid", "classname": "emp_cap_point",
+        "blocks": [{"name": "zone", "origin": [0, 0, 0], "size": [256, 256, 128],
+            "material": "TOOLS/TOOLSTRIGGER"}],
+        "properties": {"pointNumber": "1", "canNFCap": "1", "canImpCap": "1",
+            "playersRequiredNF": "1", "playersRequiredImp": "1"}});
+    let told = call("apply", json!({"commands": [flag]}));
+    assert!(told.contains("flag_zone_visible"), "{told}");
+    let fixed = call("check", json!({"focus": "rules", "auto_fix": true}));
+    assert!(fixed.contains("flag_zone_visible"), "{fixed}");
+    let again = call("check", json!({"focus": "rules"}));
+    assert!(!again.contains("flag_zone_visible"), "{again}");
+    let rules = call(
+        "describe",
+        json!({"kind": "entity", "name": "emp_cap_point"}),
+    );
+    assert!(rules.contains("TOOLSNODRAW"), "{rules}");
+}

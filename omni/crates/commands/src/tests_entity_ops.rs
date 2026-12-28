@@ -68,7 +68,7 @@ fn batch_set_updates_world_and_multiple_entities_in_one_undo_step() {
                 "lamp_a".into(),
                 "e-l0001".into(),
                 "e-l0002".into(),
-                "world".into(),
+                "worldspawn".into(),
             ],
             properties: BTreeMap::from([("style".into(), "10".into())]),
             remove: vec!["obsolete".into(), "old_key".into()],
@@ -466,4 +466,18 @@ fn entity_ops_commands_roundtrip_serde_with_defaults() {
     let encoded = serde_json::to_string(&convert).unwrap();
     assert!(encoded.contains("\"cmd\":\"convert_dynamic_lights\""));
     assert_eq!(serde_json::from_str::<Command>(&encoded).unwrap(), convert);
+}
+
+#[test]
+fn set_knows_the_world_by_both_of_its_names() {
+    for target in ["world", "worldspawn"] {
+        let set = Command::Set {
+            target: target.into(),
+            properties: BTreeMap::from([("skyname".into(), "night".into())]),
+            remove: Vec::new(),
+        };
+        let (history, _) = History::new(Map::new()).apply(&[set]).unwrap();
+        let sky = history.map().world_properties.get("skyname");
+        assert_eq!(sky.map(String::as_str), Some("night"));
+    }
 }

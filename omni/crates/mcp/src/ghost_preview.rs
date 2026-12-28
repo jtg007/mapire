@@ -142,8 +142,8 @@ impl LocalSessionBackend {
             return Ok(None);
         };
         let applied = {
-            let mut act = self.activity.lock().unwrap_or_else(|e| e.into_inner());
             let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            let mut act = self.activity.lock().unwrap_or_else(|e| e.into_inner());
             let current_hash = *canonical_map_hash(guard.map()).as_bytes();
             if current_hash != preview.base_map_hash {
                 return Err(McpBridgeError::Protocol(format!(

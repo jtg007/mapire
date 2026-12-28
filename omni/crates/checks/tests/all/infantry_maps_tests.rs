@@ -34,3 +34,25 @@ fn a_map_for_soldiers_alone_needs_no_commander() {
         .push(Entity::point("commander", "emp_nf_commander"));
     assert!(missing(&map).contains(&"missing_required_emp_imp_commander".to_owned()));
 }
+
+/// The tighter limit for objects keeps room for vehicles, which soldiers alone never build.
+#[test]
+fn a_map_for_soldiers_alone_keeps_no_room_for_vehicles() {
+    let mut map = Map::new();
+    for i in 0..400 {
+        map.entities
+            .push(Entity::point(format!("relay_{i}"), "logic_relay"));
+    }
+    let told = |map: &Map| {
+        let found = run_all_checks(map).findings;
+        found.iter().any(|f| f.code == "edicts_high_for_vehicles")
+    };
+    assert!(told(&map));
+    for class in ["emp_info_player_nf", "emp_info_player_imp", "emp_cap_point"] {
+        map.entities.push(Entity::point(class, class));
+    }
+    assert!(!told(&map));
+    map.entities
+        .push(Entity::point("commander", "emp_nf_commander"));
+    assert!(told(&map));
+}

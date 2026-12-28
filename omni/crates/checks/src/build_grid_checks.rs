@@ -30,6 +30,10 @@ fn check_unrestricted_buildable_roofs(
     ctx: &CheckContext,
     findings: &mut Vec<CheckFinding>,
 ) {
+    // Without a commander nobody places buildings on roofs.
+    if crate::empires::is_on_foot(map) {
+        return;
+    }
     let hits = find_unrestricted_buildable_roofs(map, ctx);
     if hits.is_empty() {
         return;

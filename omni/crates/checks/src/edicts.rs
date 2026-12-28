@@ -2,6 +2,7 @@
 
 use omni_map::Map;
 
+use crate::empires::{names_in_templates, prop_ci};
 use crate::model::{CheckCategory, CheckConfig, CheckFinding, Severity, VehicleHeadroom};
 
 pub const LIMIT_EDICTS: usize = 2048;
@@ -105,18 +106,27 @@ pub fn check_edicts_and_budgets(
     let mut brush_count = map.blocks.len();
     let mut brush_side_count: usize = map.blocks.iter().map(|b| b.faces.len()).sum();
 
+    let templates = names_in_templates(map);
     for ent in &map.entities {
         let cls = ent.classname.trim().to_ascii_lowercase();
+        // The game takes the parts of a `point_template` off the map and makes copies later.
+        let is_waiting = prop_ci(ent, "targetname")
+            .is_some_and(|n| templates.contains(&n.trim().to_ascii_lowercase()));
         if cls == "prop_static" {
             static_prop_count += 1;
-        } else if !cls.is_empty() && !is_non_edict_class(&cls) {
+        } else if !cls.is_empty() && !is_waiting && !is_non_edict_class(&cls) {
             used_edicts += 1;
         }
         brush_count += ent.blocks.len();
         brush_side_count += ent.blocks.iter().map(|b| b.faces.len()).sum::<usize>();
     }
 
-    let headroom = compute_vehicle_headroom(used_edicts, config);
+    let mut headroom = compute_vehicle_headroom(used_edicts, config);
+    // The lower limit keeps room for vehicles. Teams on foot never build any.
+    if headroom.status == Severity::Warning && crate::empires::is_on_foot(map) {
+        headroom.warn_static_edicts = headroom.max_static_edicts;
+        headroom.status = Severity::Ok;
+    }
     emit_edict_findings(&headroom, findings);
 
     check_limit(

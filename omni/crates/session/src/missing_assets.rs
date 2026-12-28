@@ -168,9 +168,14 @@ impl AssetCatalog {
         map: &Map,
         only: Option<&BTreeSet<&str>>,
     ) -> Vec<MissingAsset> {
-        references(map, only)
+        let mut missing = references(map, only);
+        missing.retain(|(kind, name), _| self.has_asset(*kind, name) == Some(false));
+        // The first own texture or model may have been added while the project was open.
+        if !missing.is_empty() && self.mount_new_project_folders() {
+            missing.retain(|(kind, name), _| self.has_asset(*kind, name) == Some(false));
+        }
+        missing
             .into_iter()
-            .filter(|((kind, name), _)| self.has_asset(*kind, name) == Some(false))
             .map(|((kind, name), used_by)| MissingAsset {
                 kind,
                 name,
@@ -286,4 +291,31 @@ pub fn object_warnings<'a>(map: &Map, ids: impl IntoIterator<Item = &'a String>)
         out.push(format!("... and {more} more, see check"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first own texture used to stay unknown until the project was saved or opened again.
+    #[test]
+    fn a_first_own_texture_is_found_while_the_project_is_open() {
+        let catalog = AssetCatalog::discover();
+        let dir = std::env::temp_dir().join(format!("omni_new_folder_{}", std::process::id()));
+        let root = dir.join(".omni_assets/game");
+        catalog.set_project_custom_asset_root(Some(root.clone()));
+        assert!(!catalog.mount_new_project_folders());
+
+        std::fs::create_dir_all(root.join("materials/city")).unwrap();
+        std::fs::write(
+            root.join("materials/city/wall.vmt"),
+            "\"LightmappedGeneric\" {}",
+        )
+        .unwrap();
+        assert!(!catalog.is_custom_brush_material("city/wall"));
+        assert!(catalog.mount_new_project_folders());
+        assert!(catalog.is_custom_brush_material("city/wall"));
+        assert!(!catalog.mount_new_project_folders(), "nothing new since");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

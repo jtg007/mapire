@@ -7,7 +7,7 @@
 //!   against Source's 2,048 ceiling (`>= 1,200` free edicts recommended for 40–64p Empires matches).
 //! - Combines with [`BspBudgetReport`] (`analyze_bsp_budget`) for complete post-compile QA.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -195,16 +195,37 @@ pub fn analyze_entity_list_edict_budget(entities: &[Vec<(String, String)>]) -> E
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut non_edict_entities = 0usize;
 
-    for ent in entities {
-        let Some(cls) = ent
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("classname"))
+    let value = |ent: &[(String, String)], key: &str| {
+        let mut pairs = ent.iter();
+        let found = pairs.find(|(k, _)| k.eq_ignore_ascii_case(key));
+        found
             .map(|(_, v)| v.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-        else {
+            .filter(|v| !v.is_empty())
+    };
+    // The game takes the parts of a `point_template` off the map, unless flag 1 is set.
+    let is_template = |ent: &&Vec<(String, String)>| {
+        let flags = value(ent, "spawnflags").and_then(|v| v.parse::<u32>().ok());
+        value(ent, "classname").is_some_and(|c| c == "point_template")
+            && flags.unwrap_or(0) & 1 == 0
+    };
+    let in_templates: BTreeSet<String> = entities
+        .iter()
+        .filter(is_template)
+        .flatten()
+        .filter(|(k, _)| {
+            let key = k.to_ascii_lowercase();
+            key.strip_prefix("template")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|(_, v)| v.trim().to_ascii_lowercase())
+        .collect();
+
+    for ent in entities {
+        let Some(cls) = value(ent, "classname") else {
             continue;
         };
-        if NON_EDICT_ENTITY_CLASSES.contains(&cls.as_str()) {
+        let is_waiting = value(ent, "targetname").is_some_and(|n| in_templates.contains(&n));
+        if is_waiting || NON_EDICT_ENTITY_CLASSES.contains(&cls.as_str()) {
             non_edict_entities += 1;
         } else {
             *counts.entry(cls).or_insert(0) += 1;
@@ -535,12 +556,14 @@ Average clusters visible: 156.0
 {\n\"classname\" \"prop_static\"\n}\n\
 {\n\"classname\" \"light\"\n}\n\
 {\n\"classname\" \"emp_info_player_imp\"\n}\n\
-{\n\"classname\" \"func_door\"\n}\n";
+{\n\"classname\" \"func_door\"\n}\n\
+{\n\"classname\" \"point_template\"\n\"Template01\" \"Ghoul\"\n}\n\
+{\n\"classname\" \"generic_actor\"\n\"targetname\" \"ghoul\"\n}\n";
         let ents = parse_entity_lump_text(ent_text);
         let ed = analyze_entity_list_edict_budget(&ents);
-        assert_eq!(ed.total_bsp_entities, 5);
-        assert_eq!(ed.non_edict_entities, 2);
-        assert_eq!(ed.used_edicts, 3);
-        assert_eq!(ed.free_edicts, SOURCE_MAX_EDICTS - 3);
+        assert_eq!(ed.total_bsp_entities, 7);
+        assert_eq!(ed.non_edict_entities, 3);
+        assert_eq!(ed.used_edicts, 4);
+        assert_eq!(ed.free_edicts, SOURCE_MAX_EDICTS - 4);
     }
 }

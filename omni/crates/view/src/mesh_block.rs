@@ -21,6 +21,9 @@ use crate::skybox::append_translucent_tool_face;
 use crate::textures::{DEFAULT_TEXTURE_SIZE, canonical_material_key};
 use crate::vertex::{LineVertex, SolidVertex};
 
+/// Sky walls around a map are thinner than this.
+const SKY_SHELL_MAX_HU: f64 = 128.0;
+
 const WATER_FACE_TINT: [f32; 4] = [0.42, 0.72, 0.86, 0.72];
 
 #[allow(clippy::too_many_arguments)]
@@ -73,6 +76,8 @@ pub(crate) fn append_block_geometry<'a>(
     }
 
     let clip_wall = is_hidden_helper(block);
+    // Sky above roofs only stops the game from drawing what lies behind; its lines would cover the map.
+    let is_sky_shell = reconstructed.bounds.size().min_element() <= SKY_SHELL_MAX_HU;
     for rface in &reconstructed.faces {
         if rface.vertices.len() < 3 {
             continue;
@@ -144,7 +149,7 @@ pub(crate) fn append_block_geometry<'a>(
                     overlay_solid_indices,
                 );
                 append_polygon_edges(draw_verts, edge, line_vertices);
-            } else if is_skybox || block_selected || face_selected {
+            } else if is_skybox && is_sky_shell || block_selected || face_selected {
                 let col = outline_col.unwrap_or(sky_wire);
                 append_polygon_edges(draw_verts, col, line_vertices);
             }

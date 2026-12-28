@@ -140,6 +140,10 @@ pub enum SuggestedFix {
     NodrawWaterSides {
         block_ids: Vec<String>,
     },
+    /// Puts nodraw on capture zones, which the game would draw as an orange box.
+    HideFlagZones {
+        entity_ids: Vec<String>,
+    },
     OptimizeLightmaps64p,
     RenameEntityKey {
         entity_ids: Vec<String>,

@@ -7,6 +7,7 @@ mod hygiene;
 mod lines;
 mod privacy;
 mod runner;
+mod version;
 
 #[cfg(test)]
 mod tests;

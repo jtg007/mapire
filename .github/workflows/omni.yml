@@ -68,12 +68,14 @@ jobs:
           reason="Run full test matrix."
 
           compute_next_beta() {
-            local ws_ver base_ver max_n tag num
+            # The source names the next beta. Is it already out, the next free number is taken.
+            local ws_ver base_ver ws_n max_n tag num
             ws_ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' omni/Cargo.toml | head -n 1)"
             base_ver="${ws_ver%%-*}"
             max_n=0
+            ws_n=0
             if [[ "$ws_ver" =~ -beta\.([0-9]+)$ ]]; then
-              max_n="${BASH_REMATCH[1]}"
+              ws_n="${BASH_REMATCH[1]}"
             fi
             while IFS= read -r tag; do
               if [[ "$tag" =~ ^v${base_ver}-beta\.([0-9]+)$ ]]; then
@@ -88,7 +90,11 @@ jobs:
                 gh release list --repo "${GITHUB_REPOSITORY}" --limit 100 --json tagName --jq '.[].tagName' 2>/dev/null || true
               } | sort -u
             )
-            release_version="${base_ver}-beta.$(( max_n + 1 ))"
+            num="$(( max_n + 1 ))"
+            if (( ws_n > num )); then
+              num="$ws_n"
+            fi
+            release_version="${base_ver}-beta.${num}"
             release_tag="v${release_version}"
           }
 

@@ -51,7 +51,7 @@ pub fn apply_suggested_fixes_with_grid(
     let (mut add_boundary_wall, mut lower_hidden_ground) = (false, false);
     let (mut fill_hills, mut limit_hills, mut lift) = (false, false, None);
     let mut base_room = Vec::new();
-    let (mut missing, mut water_sides) = (Vec::new(), Vec::new());
+    let (mut missing, mut hidden_faces) = (Vec::new(), Vec::new());
     let (mut bind_water_cubemaps, mut optimize_lightmaps_64p, mut fix_occluder_edges) =
         (false, false, false);
     let (mut applied_codes, mut skipped_codes) = (Vec::new(), Vec::new());
@@ -76,17 +76,22 @@ pub fn apply_suggested_fixes_with_grid(
                 if fog_ents.is_empty() {
                     create_fog_farz = Some(create_fog_farz.map_or(*farz, |v| v.max(*farz)));
                 } else {
-                    for ent in fog_ents {
-                        let flags = ent
-                            .properties
-                            .get("spawnflags")
-                            .and_then(|s| s.trim().parse::<u32>().ok())
-                            .unwrap_or(0)
-                            | 1;
+                    let flags = |ent: &omni_map::Entity| {
+                        let set = ent.properties.get("spawnflags");
+                        set.and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0)
+                    };
+                    let on = |ent: &omni_map::Entity| {
+                        let set = ent.properties.get("fogenable");
+                        flags(ent) & 1 == 1 && set.is_some_and(|v| v.trim() == "1")
+                    };
+                    let has_master = fog_ents.iter().any(|e| on(e));
+                    for (i, ent) in fog_ents.into_iter().enumerate() {
                         let entry = per_entity_sets.entry(ent.id.clone()).or_default();
-                        entry.insert("fogenable".to_owned(), "1".to_owned());
-                        entry.insert("spawnflags".to_owned(), flags.to_string());
                         entry.insert("farz".to_owned(), farz.to_string());
+                        if i == 0 && !has_master {
+                            entry.insert("fogenable".to_owned(), "1".to_owned());
+                            entry.insert("spawnflags".to_owned(), (flags(ent) | 1).to_string());
+                        }
                     }
                 }
                 true
@@ -222,8 +227,22 @@ pub fn apply_suggested_fixes_with_grid(
                 missing.extend(new);
                 ok
             }
+            SuggestedFix::HideFlagZones { entity_ids } => {
+                let zones = map.entities.iter().filter(|e| entity_ids.contains(&e.id));
+                hidden_faces.extend(zones.flat_map(|e| &e.blocks).map(|b| Command::Texture {
+                    target: b.id.clone(),
+                    material: "TOOLS/TOOLSNODRAW".to_owned(),
+                    face: None,
+                    u_offset: None,
+                    v_offset: None,
+                    u_scale: None,
+                    v_scale: None,
+                    rotation: None,
+                }));
+                true
+            }
             SuggestedFix::NodrawWaterSides { block_ids } => {
-                water_sides.extend(nodraw_water_sides(map, block_ids));
+                hidden_faces.extend(nodraw_water_sides(map, block_ids));
                 true
             }
         };
@@ -238,7 +257,7 @@ pub fn apply_suggested_fixes_with_grid(
     }
 
     let mut commands = missing;
-    commands.extend(water_sides);
+    commands.extend(hidden_faces);
     if let Some(farz) = create_fog_farz {
         let place = safe_object_place(map).unwrap_or(glam::DVec3::new(0.0, 0.0, 128.0));
         let props = BTreeMap::from([
@@ -457,8 +476,9 @@ fn fog_controller_distances(map: &Map) -> (String, String) {
     let props = map
         .entities
         .iter()
-        .find(|e| e.classname.eq_ignore_ascii_case("env_fog_controller"))
-        .map(|e| &e.properties);
+        .filter(|e| e.classname.eq_ignore_ascii_case("env_fog_controller"))
+        .map(|e| &e.properties)
+        .min_by_key(|p| p.get("spawnflags").is_none_or(|v| v.trim() != "1")); // the master, else the first
     let get = |k: &str, def: &str| {
         props
             .and_then(|p| p.get(k))

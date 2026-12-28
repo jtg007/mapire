@@ -100,7 +100,7 @@ impl Session {
         }
         let omni_assets = dir.join(".omni_assets").join("game");
         crate::asset_global::global_asset_catalog()
-            .set_project_custom_asset_root(omni_assets.is_dir().then_some(omni_assets));
+            .set_project_custom_asset_root(Some(omni_assets));
 
         Ok(Self {
             project_dir: Some(dir),
@@ -231,7 +231,7 @@ impl Session {
             }
             let omni_assets = target_dir.join(".omni_assets").join("game");
             crate::asset_global::global_asset_catalog()
-                .set_project_custom_asset_root(omni_assets.is_dir().then_some(omni_assets));
+                .set_project_custom_asset_root(Some(omni_assets));
             if !self.camera_bookmarks.is_empty() {
                 persist_camera_bookmarks(Some(&target_dir), &self.camera_bookmarks);
             }
@@ -312,7 +312,7 @@ impl Session {
             crate::world_landscape::ensure_synthesized_materials_written(self.history.map(), dir)?;
         let omni_assets = dir.join(".omni_assets").join("game");
         crate::asset_global::global_asset_catalog()
-            .set_project_custom_asset_root(omni_assets.is_dir().then_some(omni_assets));
+            .set_project_custom_asset_root(Some(omni_assets));
         clear_autosave(dir);
         self.saved_checksum = Some(checksum);
         self.dirty = false;

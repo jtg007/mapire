@@ -29,6 +29,7 @@ use crate::world_63b_ops::{build_skybox_index, custom_skybox_fallback_root};
 
 /// Relative staging directory inside a saved `.mapire` project for `.mprefab` & PBR brush assets.
 pub const OMNI_ASSETS_SUBDIR: &str = ".omni_assets/game";
+const ASSET_FOLDERS: [&str; 5] = ["materials", "models", "sound", "particles", "scripts"];
 
 /// Shared fallback staging directory for `.mprefab` & PBR brush assets on unsaved maps.
 pub fn custom_asset_fallback_root() -> PathBuf {
@@ -78,6 +79,10 @@ pub struct CompiledAndStagedGlb {
 #[derive(Debug, Default)]
 pub(crate) struct CustomRootState {
     pub(crate) project_asset_root: Option<PathBuf>,
+    /// Where the project keeps its own files, even while there are none yet.
+    wanted_root: Option<PathBuf>,
+    /// Which of [`ASSET_FOLDERS`] existed when the root was mounted.
+    mounted_folders: Vec<&'static str>,
     pub(crate) skybox_roots: Vec<PathBuf>,
     pub(crate) brush_materials: Vec<String>,
 }
@@ -99,19 +104,34 @@ impl AssetCatalog {
         self.apply_project_custom_asset_root(Some(root), true);
     }
 
+    /// Mounts own files again when a folder such as `materials` was added since; `false` if not.
+    pub(crate) fn mount_new_project_folders(&self) -> bool {
+        let Ok(state) = self.custom_roots.read() else {
+            return false;
+        };
+        let (wanted, mounted) = (state.wanted_root.clone(), state.mounted_folders.clone());
+        drop(state);
+        let is_new = wanted
+            .as_deref()
+            .is_some_and(|root| asset_folders(root) != mounted);
+        if is_new {
+            self.apply_project_custom_asset_root(wanted, true);
+        }
+        is_new
+    }
+
     fn apply_project_custom_asset_root(&self, root: Option<PathBuf>, force_refresh: bool) {
-        let valid_root = root.filter(|p| {
-            ["materials", "models", "sound", "particles", "scripts"]
-                .iter()
-                .any(|dir| p.join(dir).is_dir())
-        });
+        let folders = root.as_deref().map(asset_folders).unwrap_or_default();
+        let valid_root = root.clone().filter(|_| !folders.is_empty());
         let (mat_roots, mdl_roots) = {
             let Ok(mut state) = self.custom_roots.write() else {
                 return;
             };
+            state.wanted_root = root;
             if !force_refresh && state.project_asset_root == valid_root {
                 return;
             }
+            state.mounted_folders = folders;
             state.project_asset_root = valid_root.clone();
             let mut m_roots = state.skybox_roots.clone();
             let mut d_roots = Vec::new();
@@ -568,4 +588,10 @@ fn prop_ci<'a>(ent: &'a omni_map::Entity, key: &str) -> Option<&'a str> {
         .find(|(k, _)| k.eq_ignore_ascii_case(key))
         .map(|(_, v)| v.trim())
         .filter(|v| !v.is_empty())
+}
+
+fn asset_folders(root: &Path) -> Vec<&'static str> {
+    let mut found = ASSET_FOLDERS.to_vec();
+    found.retain(|dir| root.join(dir).is_dir());
+    found
 }

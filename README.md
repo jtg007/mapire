@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://github.com/jtg007/mapire/releases">
-      <img src="https://img.shields.io/badge/Beta-v3.0.0--beta.5-E67E22?style=for-the-badge" alt="Mapire v3.0.0-beta.5" />
+      <img src="https://img.shields.io/github/v/release/jtg007/mapire?include_prereleases&amp;label=Beta&amp;color=E67E22&amp;style=for-the-badge" alt="Newest Mapire beta" />
     </a>
     <a href="https://github.com/jtg007/mapire/releases">
       <img src="https://img.shields.io/badge/Windows_x64-Download-0078D6?style=for-the-badge&amp;logo=windows&amp;logoColor=white" alt="Download for Windows x64" />
@@ -95,14 +95,14 @@
 
 No Rust or Python installation needed — grab a standalone build from GitHub Releases:
 
-> **[Download Mapire v3.0.0-beta.5 on GitHub →](https://github.com/jtg007/mapire/releases)**
+> **[Download the newest Mapire beta on GitHub →](https://github.com/jtg007/mapire/releases/latest)**
 
 | Platform | File | Best for… |
 | :--- | :--- | :--- |
-| **Windows x64** | **`Mapire-3.0.0-beta.5-windows-x64-setup.exe`** | **Recommended.** Per-user installer (no admin rights needed), Start Menu shortcut, optional Desktop icon, and *"Open with"* for `.vmf` files. |
-| **Windows x64** | **`Mapire-3.0.0-beta.5-windows-x64-portable.zip`** | Portable ZIP — extract anywhere and launch `mapire.exe`. |
-| **Linux x86_64** | **`Mapire-3.0.0-beta.5-linux-x86_64.AppImage`** | **Recommended.** Single executable for Ubuntu 22.04+ / Mint 21+, Debian 12+, Fedora, Arch, and SteamOS. |
-| **Linux x86_64** | **`Mapire-3.0.0-beta.5-linux-x64.tar.gz`** | Plain archive with `mapire`, `mapire-cli`, and license files. |
+| **Windows x64** | **`Mapire-…-windows-x64-setup.exe`** | **Recommended.** Per-user installer (no admin rights needed), Start Menu shortcut, optional Desktop icon, and *"Open with"* for `.vmf` files. |
+| **Windows x64** | **`Mapire-…-windows-x64-portable.zip`** | Portable ZIP — extract anywhere and launch `mapire.exe`. |
+| **Linux x86_64** | **`Mapire-…-linux-x86_64.AppImage`** | **Recommended.** Single executable for Ubuntu 22.04+ / Mint 21+, Debian 12+, Fedora, Arch, and SteamOS. |
+| **Linux x86_64** | **`Mapire-…-linux-x64.tar.gz`** | Plain archive with `mapire`, `mapire-cli`, and license files. |
 
 > [!TIP]
 > **Automatic Steam detection:** On first start, Mapire locates your local **Empires** Steam installation and available map compilers automatically, and lets you choose between **Mapire** and **Hammer** keybindings. Empires is only needed for game textures/models, compiling, and launching the game — offline editing works without it.

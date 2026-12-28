@@ -8,6 +8,7 @@ use omni_session::{
 use rmcp::model::{JsonObject, Tool};
 use serde_json::{Value, json};
 
+use crate::agent_steps::note_doing;
 use crate::protocol::{FileOp, ToolRequest};
 
 /// Returns the 8 lean MCP tool definitions for `omni` (`BAUPLAN.md` §§5, 11).
@@ -36,9 +37,9 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "kind": { "type": "string", "enum": ["block", "entity", "chalk"] },
                     "limit": { "type": "integer" },
                     "offset": { "type": "integer" },
-                    "from": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
-                    "dir": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
-                    "to": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
+                    "from": { "type": "array", "items": { "type": "number" } },
+                    "dir": { "type": "array", "items": { "type": "number" } },
+                    "to": { "type": "array", "items": { "type": "number" } },
                     "at": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
                     "max_dist": { "type": "number" },
                     "include_tools": { "type": "boolean" }
@@ -61,12 +62,12 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "apply",
-            "Atomic ops (1 undo; preview:true=ghost). Cmds: room,block,object,set,texture,move,\
+            "Atomic (1 undo; preview=ghost). Cmds: room,block,object,set,texture,move,\
              rename,delete,rotate,duplicate,extrude_face,clip_block,fit_texture,deform_block,flip,\
              tie_to_entity,move_to_world,hollow,stamp_opening,convex_merge,snap_vertices,align,\
              distribute,center_origins,arch_shape,polygon_block,build_recipe,face_edit,wrap_face_uv,\
              surface_op,batch_set,convert_dynamic_lights,set_connections,visgroup_op,set_cordon,\
-             paste_special,chalk,undo,redo + terrain/water/Empires/world-finish cmds \
+             paste_special,chalk,undo,redo + terrain/water/Empires/finish cmds \
              (describe(command,\"all\")). \
              Ex:[{\"cmd\":\"room\",\"name\":\"r1\",\"origin\":[0,0,0],\"size\":[384,256,160]}]",
             schema_obj(json!({
@@ -80,7 +81,8 @@ pub fn tool_definitions() -> Vec<Tool> {
                             "required": ["cmd"]
                         }
                     },
-                    "preview": { "type": "boolean" }
+                    "preview": { "type": "boolean" },
+                    "doing": { "type": "string" }
                 },
                 "required": ["commands"],
                 "additionalProperties": false
@@ -141,7 +143,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "view": { "type": "string", "enum": ["perspective", "top", "front", "side", "quad", "contact_sheet"] },
-                    "from": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
+                    "from": { "type": "array", "items": { "type": "number" } },
                     "at": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
                     "width": { "type": "integer" },
                     "height": { "type": "integer" },
@@ -224,8 +226,10 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
                 commands: Value,
                 #[serde(default)]
                 preview: bool,
+                #[serde(default)]
+                doing: Option<String>,
             }
-            let parsed: ApplyArgs = serde_json::from_value(args_val).map_err(|e| {
+            let mut parsed: ApplyArgs = serde_json::from_value(args_val).map_err(|e| {
                 format!(
                     "invalid `apply` arguments: {e}. Expected: {{\"commands\":[{{\"cmd\":\"room\",\"name\":\"r1\",\"origin\":[0,0,0],\"size\":[384,256,160]}}],\"preview\":false}}"
                 )
@@ -235,6 +239,9 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
                     "`commands` array must contain at least one command. Expected: {\"commands\":[{\"cmd\":\"room\",\"name\":\"r1\",\"origin\":[0,0,0],\"size\":[384,256,160]}]}"
                         .to_owned(),
                 );
+            }
+            if let Some(doing) = parsed.doing {
+                note_doing(&mut parsed.commands, &doing);
             }
             if parsed.preview {
                 Ok(ToolRequest::ApplyPreview {
