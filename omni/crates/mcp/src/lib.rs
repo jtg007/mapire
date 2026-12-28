@@ -12,6 +12,7 @@ mod ghost_preview;
 mod ipc;
 mod ipc_security;
 mod new_findings;
+mod plan_notes;
 mod protocol;
 mod server;
 mod slim;

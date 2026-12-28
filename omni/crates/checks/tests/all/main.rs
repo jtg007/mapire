@@ -3,6 +3,7 @@
 mod common_mistakes_tests;
 mod core_checks_suite;
 mod fgd_schema_tests;
+mod flag_teams_tests;
 mod infantry_maps_tests;
 mod motion_field_overlap_tests;
 mod overlay_surfaces;

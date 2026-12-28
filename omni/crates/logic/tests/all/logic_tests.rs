@@ -404,3 +404,50 @@ fn audit_accepts_names_given_at_runtime_and_loops_that_cannot_run() {
     let res = IoSimulator::new(&map).simulate_input("seat", "PlayerOn", "", 1.0);
     assert!(res.warnings.iter().all(|w| !w.contains("`pilot`")));
 }
+
+/// Asking for the money and then taking some of it is no loop: only `Get...` fires `OnGet...`.
+#[test]
+fn asking_for_a_value_is_no_loop_unless_the_answer_asks_again() {
+    let build = |answer_target: &str, answer_input: &str| {
+        let mut map = Map::new();
+        map.entities.push(entity_with_io(
+            "e_match",
+            "emp_info_params",
+            "match",
+            &[],
+            vec![conn(
+                "OnGetNFResources",
+                "can_pay",
+                "SetValueCompare",
+                "",
+                0.0,
+                -1,
+            )],
+        ));
+        map.entities.push(entity_with_io(
+            "e_pay",
+            "logic_compare",
+            "can_pay",
+            &[],
+            vec![conn(
+                "OnGreaterThan",
+                answer_target,
+                answer_input,
+                "",
+                0.0,
+                -1,
+            )],
+        ));
+        map.entities.push(entity_with_io(
+            "e_start",
+            "logic_relay",
+            "start",
+            &[],
+            vec![conn("OnTrigger", "match", "GetNFResources", "", 0.0, -1)],
+        ));
+        audit_io_logic(&map).zero_delay_cycles.len()
+    };
+    assert_eq!(build("match", "ModifyNFResources"), 0);
+    assert_eq!(build("match", "GetNFResources"), 1);
+    assert_eq!(build("start", "Trigger"), 1);
+}

@@ -296,6 +296,8 @@ impl LocalSessionBackend {
                 if has_ghost && let Some(obj) = val.as_object_mut() {
                     obj.insert("has_ghost_preview".to_owned(), json!(true));
                 }
+                drop(guard);
+                self.add_build_order(&mut val);
                 Ok((val, summary, None))
             }
             ToolRequest::Find { query } => match query.mode {
@@ -365,7 +367,7 @@ impl LocalSessionBackend {
                     let (path, starter) = (path.as_deref(), starter.as_deref());
                     execute_file_op(&mut guard, op, path, starter, terrain.as_ref())
                 };
-                let val = if op == FileOp::Rescue {
+                let mut val = if op == FileOp::Rescue {
                     // Takes seconds, so the open map stays usable until the new one is ready.
                     let (rescued, val) = rescue_old_map(path.as_deref())?;
                     let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
@@ -388,6 +390,7 @@ impl LocalSessionBackend {
                 ) {
                     let _ = self.discard_ghost_preview();
                     self.findings.forget();
+                    self.add_build_order(&mut val);
                 }
                 Ok((val, format!("file({op:?})"), None))
             }
@@ -413,7 +416,10 @@ impl LocalSessionBackend {
                 } else {
                     "compile failed".to_owned()
                 };
-                let val = compact_play_json(&summary_res, &selection);
+                let mut val = compact_play_json(&summary_res, &selection);
+                if summary_res.success {
+                    self.add_core_test_note(&mut val);
+                }
                 Ok((val, note, None))
             }
             ToolRequest::Look { request } => {

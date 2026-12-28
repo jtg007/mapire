@@ -8,6 +8,9 @@ pub(crate) fn expected_command_shape_81(cmd: &str) -> Option<&'static str> {
         "chalk" => Some(
             r#"{"cmd":"chalk","op":"add","author":"agent","kind":"pin|box|arrow","pos":[0,0,64],"end_pos":[128,128,128],"label":"Check gap"}"#,
         ),
+        "map_plan" => Some(
+            r#"{"cmd":"map_plan","idea":"Both commanders bet money on taking a flag in time.","core":["bet_button","flag_mid"],"tested":"what happened in the game"}"#,
+        ),
         _ => None,
     }
 }
@@ -47,6 +50,46 @@ pub(crate) fn describe_command_81(
                 "pos": [0.0, 0.0, 0.0],
                 "end_pos": [128.0, 128.0, 128.0],
                 "label": "Wall gap"
+            }),
+        )),
+        "map_plan" => Some((
+            "Build order of a whole map: idea, core, core test, ground plan, looks, finish. overview shows the stage and what comes next. Only a note in the project, never in the export.",
+            vec![
+                field(
+                    "idea",
+                    "string",
+                    false,
+                    "One sentence: what players do here",
+                ),
+                field(
+                    "core",
+                    "[string]",
+                    false,
+                    "Names of the few objects that make the idea work",
+                ),
+                field(
+                    "tested",
+                    "string",
+                    false,
+                    "What you saw when you tried the core in the game; asked again when the core changes",
+                ),
+                field(
+                    "layout",
+                    "string",
+                    false,
+                    "One sentence: how bases and routes serve the idea",
+                ),
+                field(
+                    "off",
+                    "boolean",
+                    false,
+                    "true = no build order for this map",
+                ),
+            ],
+            json!({
+                "cmd": "map_plan",
+                "idea": "Both commanders bet money on taking a flag in time.",
+                "core": ["bet_button", "flag_mid"]
             }),
         )),
         _ => None,

@@ -32,6 +32,7 @@ pub(crate) fn execute_file_op(
                 Some(p) if !p.trim().is_empty() => Session::new_in(Path::new(p))?,
                 _ => Session::new_in_memory(),
             };
+            session.start_map_plan();
             restore_ipc(session);
             Ok(json!({
                 "op": "new",
@@ -52,6 +53,7 @@ pub(crate) fn execute_file_op(
                 }
                 _ => Session::new_from_starter(&opts)?,
             };
+            session.start_map_plan();
             restore_ipc(session);
             Ok(json!({
                 "op": "new_empires",

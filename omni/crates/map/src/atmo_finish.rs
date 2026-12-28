@@ -23,6 +23,7 @@ const MAX_ACCENT_LIGHTS: usize = 16;
 
 /// Configuration for [`plan_atmosphere_finish`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct AtmosphereFinishConfig {
     pub min_exposure: f64,
     pub max_exposure: f64,

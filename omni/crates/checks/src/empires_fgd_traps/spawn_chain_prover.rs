@@ -29,6 +29,25 @@ struct SpawnNode {
     point_number: i32,
 }
 
+/// Whether a team can capture the flag, from the start or once something in the map allows it.
+/// The game takes a missing `canNFCap` / `canImpCap` for "no".
+fn may_capture(map: &Map, cap: &Entity, key: &str, allow: &str) -> bool {
+    if prop_ci(cap, key).is_some_and(|v| !matches!(v.trim(), "" | "0")) {
+        return true;
+    }
+    let name = prop_ci(cap, "targetname").unwrap_or("").trim();
+    let name = name.to_ascii_lowercase();
+    map.entities
+        .iter()
+        .flat_map(|e| &e.connections)
+        .filter(|c| c.input.trim().eq_ignore_ascii_case(allow))
+        .map(|c| c.target.trim().to_ascii_lowercase())
+        .any(|target| match target.strip_suffix('*') {
+            Some(start) => !name.is_empty() && name.starts_with(start),
+            None => !target.is_empty() && (target == name || target == "emp_cap_point"),
+        })
+}
+
 /// Validates `emp_cap_point` `pointNumber` integrity and proves absence of spawn-chain deadlocks.
 pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut Vec<CheckFinding>) {
     let caps: Vec<CapNode<'_>> = map
@@ -39,8 +58,8 @@ pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut 
             ent,
             point_number: parse_int(ent, "pointNumber").unwrap_or(0),
             initial_owner: parse_cap_initial_owner(ent),
-            can_nf_cap: prop_ci(ent, "canNFCap").map(str::trim).unwrap_or("1") != "0",
-            can_imp_cap: prop_ci(ent, "canImpCap").map(str::trim).unwrap_or("1") != "0",
+            can_nf_cap: may_capture(map, ent, "canNFCap", "InputNFEnable"),
+            can_imp_cap: may_capture(map, ent, "canImpCap", "InputImpEnable"),
         })
         .collect();
     if caps.is_empty() {
@@ -49,13 +68,19 @@ pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut 
 
     let mut by_number: BTreeMap<i32, Vec<&str>> = BTreeMap::new();
     let (mut uncapturable, mut without_players) = (Vec::new(), Vec::new());
+    let mut without_teams = Vec::new();
     for cap in &caps {
         by_number
             .entry(cap.point_number)
             .or_default()
             .push(&cap.ent.id);
         if !cap.can_nf_cap && !cap.can_imp_cap {
-            uncapturable.push(cap.ent.id.clone());
+            let said = |key| prop_ci(cap.ent, key).is_some_and(|v| !v.trim().is_empty());
+            if said("canNFCap") || said("canImpCap") {
+                uncapturable.push(cap.ent.id.clone());
+            } else {
+                without_teams.push(cap.ent.id.clone());
+            }
         }
         let nobody = |key| parse_int(cap.ent, key).unwrap_or(0) < 1;
         if (cap.can_nf_cap && nobody("playersRequiredNF"))
@@ -136,6 +161,27 @@ pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut 
             ),
             uncapturable,
             None,
+        );
+    }
+    if !without_teams.is_empty() {
+        let n = without_teams.len();
+        push_empires_finding(
+            findings,
+            "cap_point_without_teams",
+            Severity::Error,
+            format!(
+                "{n} `emp_cap_point` entity/entities say neither `canNFCap` nor `canImpCap`. The game then lets nobody capture the flag."
+            ),
+            format!(
+                "{n} `emp_cap_point`-Entität(en) sagen weder `canNFCap` noch `canImpCap`. Das Spiel lässt die Flagge dann niemanden einnehmen."
+            ),
+            without_teams.clone(),
+            Some(SuggestedFix::SetEntityProperties {
+                entity_ids: without_teams,
+                properties: ["canNFCap", "canImpCap"]
+                    .map(|k| (k.to_owned(), "1".to_owned()))
+                    .to_vec(),
+            }),
         );
     }
     if !without_players.is_empty() {

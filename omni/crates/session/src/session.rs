@@ -8,6 +8,7 @@ use omni_source::PortalFile;
 use serde_json::Value;
 
 use crate::autosave::{AutosaveConfig, AutosaveSnapshot, AutosaveWorker};
+use crate::build_order::split_plan_commands;
 use crate::chalk_81::{
     ChalkMarker, ChalkOp, is_chalk_value, parse_chalk_ops, validate_chalk_batch,
 };
@@ -244,7 +245,8 @@ impl Session {
 
     /// Parses a JSON command batch and applies map commands (1 undo step) plus optional `"cmd": "chalk"` ops.
     pub fn apply_json(&mut self, commands_json: &Value) -> Result<ApplySummary, SessionError> {
-        let raw_items = extract_raw_command_items(commands_json)?;
+        let (plan_edits, commands_json) = split_plan_commands(commands_json)?;
+        let raw_items = extract_raw_command_items(&commands_json)?;
         let mut raw_chalk = Vec::new();
         let mut raw_map = Vec::new();
         for (idx, item) in raw_items.into_iter().enumerate() {
@@ -301,6 +303,9 @@ impl Session {
                     }
                 }
             }
+        }
+        for edit in plan_edits {
+            self.edit_map_plan(edit);
         }
         Ok(summary)
     }

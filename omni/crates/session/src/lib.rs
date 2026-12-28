@@ -15,6 +15,7 @@ mod assets_models;
 mod atomic;
 mod autosave;
 mod bake_71b_ops;
+mod build_order;
 mod chalk_81;
 mod cheap_ground;
 mod command_hints;
@@ -114,6 +115,7 @@ pub use bake_71b_ops::{
     inspect_scale_bake_cache_status, load_propper_backup_for_entity,
     propper_backup_dir_for_staging, propper_backup_path,
 };
+pub use build_order::{BuildOrder, BuildStage, MapPlan, MapPlanEdit, split_plan_commands};
 pub use chalk_81::{
     ChalkAuthor, ChalkKind, ChalkMarker, ChalkOp, DEFAULT_AGENT_CHALK_COLOR,
     DEFAULT_HUMAN_CHALK_COLOR, MAX_CHALK_MARKERS, is_pure_chalk_commands_json,

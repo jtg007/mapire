@@ -100,6 +100,7 @@ pub(crate) const COMMAND_TOPICS: &[&str] = &[
     "setup_lift",
     "setup_launch_pad",
     "setup_commander_switch",
+    "map_plan",
     "chalk",
     "undo",
     "redo",

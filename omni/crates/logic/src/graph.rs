@@ -180,25 +180,42 @@ impl IoGraph {
     }
 
     fn detect_zero_delay_cycles(&self) -> Vec<ZeroDelayCycle> {
-        let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut adj: BTreeMap<Node, BTreeSet<Node>> = BTreeMap::new();
+        // Every entity is one node, and one more for each `Get...` that somebody asks of it.
+        let mut asked: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        for edge in &self.edges {
+            let question = question_of_input(&edge.input);
+            for target in edge
+                .resolved_targets
+                .iter()
+                .filter(|_| !question.is_empty())
+            {
+                asked.entry(target).or_default().insert(question.clone());
+            }
+        }
         for edge in &self.edges {
             // Only repeating zero-delay edges (`refire_count != 1`, `delay <= 1e-6`) can loop, and
             // only through inputs that may fire an output.
             if edge.delay > 1e-6 || edge.refire_count == 1 || is_silent_input(&edge.input) {
                 continue;
             }
+            let from = edge.from_entity_id.as_str();
+            let answers = question_of_output(&edge.output);
+            if !answers.is_empty() && !asked.get(from).is_some_and(|q| q.contains(&answers)) {
+                continue;
+            }
             for tgt in &edge.resolved_targets {
-                adj.entry(edge.from_entity_id.as_str())
+                adj.entry((from, answers.clone()))
                     .or_default()
-                    .insert(tgt.as_str());
+                    .insert((tgt.as_str(), question_of_input(&edge.input)));
             }
         }
 
         let mut unique_cycles: BTreeSet<Vec<String>> = BTreeSet::new();
-        let mut color: BTreeMap<&str, u8> = BTreeMap::new();
-        let mut stack: Vec<&str> = Vec::new();
+        let mut color: BTreeMap<&Node, u8> = BTreeMap::new();
+        let mut stack: Vec<&Node> = Vec::new();
 
-        for &node in adj.keys() {
+        for node in adj.keys() {
             if color.get(node).copied().unwrap_or(0) == 0 {
                 dfs_cycles(node, &adj, &mut color, &mut stack, &mut unique_cycles);
             }
@@ -225,24 +242,48 @@ impl IoGraph {
     }
 }
 
+/// An entity, and the question (`getvalue`) when only the outputs that answer it can fire.
+type Node<'a> = (&'a str, String);
+
+/// `GetValue` fires `OnGetValue` and nothing else; empty for every other input.
+fn question_of_input(input: &str) -> String {
+    let input = input.trim().to_ascii_lowercase();
+    if input.starts_with("get") {
+        input
+    } else {
+        String::new()
+    }
+}
+
+/// The question that has to be asked before `output` fires; empty when anything may fire it.
+fn question_of_output(output: &str) -> String {
+    let output = output.trim().to_ascii_lowercase();
+    match output.strip_prefix("on") {
+        Some(question) if question.starts_with("get") => question.to_owned(),
+        _ => String::new(),
+    }
+}
+
 fn dfs_cycles<'a>(
-    node: &'a str,
-    adj: &BTreeMap<&'a str, BTreeSet<&'a str>>,
-    color: &mut BTreeMap<&'a str, u8>,
-    stack: &mut Vec<&'a str>,
+    node: &'a Node<'a>,
+    adj: &'a BTreeMap<Node<'a>, BTreeSet<Node<'a>>>,
+    color: &mut BTreeMap<&'a Node<'a>, u8>,
+    stack: &mut Vec<&'a Node<'a>>,
     out: &mut BTreeSet<Vec<String>>,
 ) {
     color.insert(node, 1);
     stack.push(node);
 
     if let Some(neighbors) = adj.get(node) {
-        for &next in neighbors {
+        for next in neighbors {
             match color.get(next).copied().unwrap_or(0) {
                 0 => dfs_cycles(next, adj, color, stack, out),
                 1 => {
                     if let Some(pos) = stack.iter().position(|&s| s == next) {
-                        let cycle: Vec<String> =
-                            stack[pos..].iter().map(|s| (*s).to_owned()).collect();
+                        let cycle: Vec<String> = stack[pos..]
+                            .iter()
+                            .map(|(id, _)| (*id).to_owned())
+                            .collect();
                         out.insert(canonical_cycle(cycle));
                     }
                 }

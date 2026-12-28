@@ -1,5 +1,6 @@
 // Consolidated integration test binary for `omni-mcp` (avoids linking 9 separate executables).
 
+mod build_order;
 mod map_optimization_mcp;
 mod mcp_tests;
 mod new_findings;

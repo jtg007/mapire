@@ -6,6 +6,7 @@ use omni_map::{Map, VisgroupDef, VmfPreservedBlocks};
 use omni_source::{MapReleaseConfig, MinimapAnnotation, MinimapEditorConfig};
 use serde::{Deserialize, Serialize};
 
+use crate::build_order::MapPlan;
 use crate::error::SessionError;
 
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
@@ -161,6 +162,9 @@ pub struct ProjectMetadata {
     pub imported_vmf: Option<String>,
     #[serde(default, skip_serializing_if = "is_default_release")]
     pub release: MapReleaseConfig,
+    /// Order in which an agent builds this map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<MapPlan>,
 }
 
 impl Default for ProjectMetadata {
@@ -177,6 +181,7 @@ impl Default for ProjectMetadata {
             vmf_extra: VmfPreservedBlocks::default(),
             imported_vmf: None,
             release: MapReleaseConfig::default(),
+            plan: None,
         }
     }
 }

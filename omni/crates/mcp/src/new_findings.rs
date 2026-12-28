@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use omni_session::{
     CheckFinding, Map, Severity, audit_io_logic_offlock, ignored_command_fields,
-    is_pure_chalk_commands_json, object_warnings, run_checks_offlock,
+    is_pure_chalk_commands_json, object_warnings, run_checks_offlock, split_plan_commands,
 };
 use serde_json::{Value, json};
 
@@ -216,17 +216,34 @@ impl LocalSessionBackend {
         commands: Value,
         preview: bool,
     ) -> Result<(Value, String, Option<usize>), McpBridgeError> {
+        let too_early = self.too_early_note(&commands);
+        let (plan_edits, commands) = split_plan_commands(&commands)?;
+        let plan_changed = !plan_edits.is_empty();
+        if plan_changed && commands.as_array().is_some_and(Vec::is_empty) {
+            self.note_plan(plan_edits);
+            let mut answer = json!({});
+            self.add_build_order(&mut answer);
+            return Ok((answer, "plan noted".to_owned(), None));
+        }
         // Chalk is only drawn on the map; nothing about it can break.
         if is_pure_chalk_commands_json(&commands) {
             return self.apply_or_stage(commands, false);
         }
         let mut done = (String::new(), None);
-        let answer = self.with_new_findings(|| {
+        let mut answer = self.with_new_findings(|| {
             let (answer, summary, undo_depth) =
                 self.apply_or_stage(commands, preview || self.is_preview_mode())?;
             done = (summary, undo_depth);
             Ok(answer)
         })?;
+        if plan_changed {
+            // Only now, so that the plan sees what this step built.
+            self.note_plan(plan_edits);
+            self.add_build_order(&mut answer);
+        }
+        if let Some(note) = too_early {
+            answer["too_early"] = json!(note);
+        }
         Ok((answer, done.0, done.1))
     }
 
