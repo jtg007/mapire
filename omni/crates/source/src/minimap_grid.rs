@@ -12,6 +12,8 @@ use crate::minimap_spans::{CellSpan, SpanAccum};
 use crate::release::MinimapOverview;
 use crate::release_skybox::PlayableGeometryFilter;
 
+const MOST_ROOFS: usize = 2;
+
 pub(crate) struct AnalysisGrid {
     pub(crate) has_solid: Vec<bool>,
     pub(crate) is_disp: Vec<bool>,
@@ -98,6 +100,9 @@ impl AnalysisGrid {
         col: [u8; 3],
         kind: SolidKind,
     ) {
+        if accum.is_lifted(idx, lo) {
+            return;
+        }
         if hi >= self.top_z[idx] {
             self.top_z[idx] = hi;
             self.top_rgb[idx] = col;
@@ -128,12 +133,29 @@ pub(crate) fn build_analysis_grid(
     overview: &MinimapOverview,
     filter: &PlayableGeometryFilter,
 ) -> AnalysisGrid {
-    let mut grid = AnalysisGrid::new();
     let mut accum = SpanAccum::new();
+    let mut grid = rasterize_map(map, &mut accum, overview, filter);
+    // A ceiling can hang below the roof, so there may be more than one to lift.
+    for _ in 0..MOST_ROOFS {
+        if !accum.lift_roofs(&grid.has_solid) {
+            break;
+        }
+        grid = rasterize_map(map, &mut accum, overview, filter);
+    }
+    grid
+}
+
+fn rasterize_map(
+    map: &Map,
+    accum: &mut SpanAccum,
+    overview: &MinimapOverview,
+    filter: &PlayableGeometryFilter,
+) -> AnalysisGrid {
+    let mut grid = AnalysisGrid::new();
     let frame = CellFrame::new(overview);
     for (bi, blk) in map.blocks.iter().enumerate() {
         if !filter.excluded_world_blocks.contains(&bi) {
-            rasterize_block(&mut grid, &mut accum, blk, &frame, true);
+            rasterize_block(&mut grid, accum, blk, &frame, true);
         }
     }
     for (ei, ent) in map.entities.iter().enumerate() {
@@ -143,12 +165,11 @@ pub(crate) fn build_analysis_grid(
         let still = !is_moving_part(ent);
         for (bi, blk) in ent.blocks.iter().enumerate() {
             if !filter.excluded_entity_blocks.contains(&(ei, bi)) {
-                rasterize_block(&mut grid, &mut accum, blk, &frame, still);
+                rasterize_block(&mut grid, accum, blk, &frame, still);
             }
         }
     }
     accum.finalize_tunnels(&mut grid.tunnel);
-    // `accum` (~12 MiB of vertical span buffers) drops here.
     grid
 }
 

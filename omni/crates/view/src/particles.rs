@@ -449,15 +449,22 @@ fn emit_one(
         + finite_or(layer.spin_deg_per_sec, 0.0) * age;
     let trail_len = if layer.is_trail {
         let param = finite_or(layer.trail_length_scale, 0.06);
-        let speed_hu = vel.length() as f32;
+        let raw_speed = vel.length() as f32;
+        let speed_hu = if raw_speed.is_finite() {
+            raw_speed
+        } else {
+            0.0
+        };
+        let min_len = (radius * 2.0).max(0.2);
+        let min_hu = f64::from(min_len);
+        let cap_hu = min_hu.max(256.0);
         if param > 1.0 {
             // Source `render_sprite_trail` `max length` in Hammer Units
-            let min_hu = f64::from(radius * 2.0);
-            let max_hu = param.clamp(min_hu, 256.0) as f32;
-            (speed_hu * 0.06).clamp(radius * 2.0, max_hu)
+            let max_hu = (param.clamp(min_hu, cap_hu) as f32).max(min_len);
+            (speed_hu * 0.06).clamp(min_len, max_hu)
         } else {
             let scale = param.clamp(0.01, 1.0) as f32;
-            (speed_hu * scale).clamp(radius * 2.0, 256.0)
+            (speed_hu * scale).clamp(min_len, cap_hu as f32)
         }
     } else {
         0.0

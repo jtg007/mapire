@@ -50,7 +50,15 @@ pub(crate) fn draw_visgroups_tab_body(
                     let mut visible = !state.studio_42b.hidden_auto_visgroups.contains(&kind);
                     let label = kind.label(state.lang);
                     ui.horizontal(|ui| {
-                        let cb = ui.checkbox(&mut visible, "");
+                        let cb = ui.checkbox(&mut visible, "").on_hover_text(if de {
+                            format!(
+                                "{label} im 3D-Fenster ein- oder ausblenden (im Spiel bleibt alles erhalten)."
+                            )
+                        } else {
+                            format!(
+                                "Show or hide {label} in the 3D editor view (still exported to the game)."
+                            )
+                        });
                         cb.widget_info(|| {
                             WidgetInfo::labeled(
                                 Role::CheckBox,
@@ -112,7 +120,11 @@ pub(crate) fn draw_visgroups_tab_body(
                     let renaming = state.studio_42b.rename_visgroup_id == Some(vg.id);
 
                     ui.horizontal(|ui| {
-                        let cb = ui.checkbox(&mut visible, "");
+                        let cb = ui.checkbox(&mut visible, "").on_hover_text(if de {
+                            format!("Gruppe '{}' im Editor ein- oder ausblenden.", vg.name)
+                        } else {
+                            format!("Show or hide group '{}' in the editor.", vg.name)
+                        });
                         cb.widget_info(|| {
                             WidgetInfo::labeled(
                                 Role::CheckBox,
@@ -176,10 +188,24 @@ pub(crate) fn draw_visgroups_tab_body(
                         ui.horizontal(|ui| {
                             ui.add_space(20.0);
                             let assign_lbl = if de { "Zuweisen" } else { "Assign" };
-                            let assign_btn = ui.add_enabled(
-                                has_selection,
-                                egui::Button::new(RichText::new(assign_lbl).size(9.5)),
-                            );
+                            let assign_tip = if has_selection {
+                                if de {
+                                    "Aktuelle Auswahl zu dieser Sichtbarkeits-Gruppe hinzufügen."
+                                } else {
+                                    "Add your current selection to this visibility group."
+                                }
+                            } else if de {
+                                "Wähle zuerst Blöcke oder Objekte im 3D-Fenster aus."
+                            } else {
+                                "Select blocks or objects in the 3D viewport first."
+                            };
+                            let assign_btn = ui
+                                .add_enabled(
+                                    has_selection,
+                                    egui::Button::new(RichText::new(assign_lbl).size(9.5)),
+                                )
+                                .on_hover_text(assign_tip)
+                                .on_disabled_hover_text(assign_tip);
                             assign_btn.widget_info(|| {
                                 WidgetInfo::labeled(
                                     Role::Button,
@@ -194,10 +220,24 @@ pub(crate) fn draw_visgroups_tab_body(
                             }
 
                             let rem_lbl = if de { "Entfernen" } else { "Remove" };
-                            let rem_btn = ui.add_enabled(
-                                has_selection,
-                                egui::Button::new(RichText::new(rem_lbl).size(9.5)),
-                            );
+                            let rem_tip = if has_selection {
+                                if de {
+                                    "Aktuelle Auswahl aus dieser Gruppe lösen (löscht die Objekte nicht!)."
+                                } else {
+                                    "Remove your selection from this group (does not delete the objects!)."
+                                }
+                            } else if de {
+                                "Wähle zuerst Objekte aus, um sie aus dieser Gruppe zu lösen."
+                            } else {
+                                "Select objects first to remove them from this group."
+                            };
+                            let rem_btn = ui
+                                .add_enabled(
+                                    has_selection,
+                                    egui::Button::new(RichText::new(rem_lbl).size(9.5)),
+                                )
+                                .on_hover_text(rem_tip)
+                                .on_disabled_hover_text(rem_tip);
                             rem_btn.widget_info(|| {
                                 WidgetInfo::labeled(
                                     Role::Button,
@@ -225,7 +265,13 @@ pub(crate) fn draw_visgroups_tab_body(
                                 state.studio_42b.rename_visgroup_draft = vg.name.clone();
                             }
 
-                            let del_btn = ui.button(RichText::new("X").size(9.5));
+                            let del_btn = ui
+                                .button(RichText::new("X").size(9.5))
+                                .on_hover_text(if de {
+                                    "Diese Gruppe löschen (die Objekte in der Karte bleiben erhalten!)."
+                                } else {
+                                    "Delete this group (the objects in the map are kept!)."
+                                });
                             del_btn.widget_info(|| {
                                 WidgetInfo::labeled(
                                     Role::Button,
@@ -253,7 +299,13 @@ pub(crate) fn draw_visgroups_tab_body(
                 .desired_width(input_w),
         );
         ed.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "New Visgroup name"));
-        let add_btn = ui.add_sized(vec2(26.0, 22.0), egui::Button::new("+"));
+        let add_btn = ui
+            .add_sized(vec2(26.0, 22.0), egui::Button::new("+"))
+            .on_hover_text(if de {
+                "Neue eigene Sichtbarkeits-Gruppe (Layer) anlegen."
+            } else {
+                "Create a new custom visibility group (layer)."
+            });
         add_btn.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Create Visgroup"));
         if add_btn.clicked() {
             let name = state.studio_42b.new_visgroup_name.trim().to_owned();

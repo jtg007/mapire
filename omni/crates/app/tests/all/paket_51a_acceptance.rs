@@ -223,17 +223,17 @@ fn shortcut_t_tool_grid_accesskit_and_glyph_safety_de_en() {
             Lang::En,
             "Terrain",
             ["Raise", "Lower", "Smooth", "Flatten", "Cliff", "Ramp"],
-            "Selection -> Displacement",
-            "Subdivide (Smooth)",
-            "Stitch Seams",
+            "Turn Block into Terrain",
+            "Make Finer",
+            "Close Seams",
         ),
         (
             Lang::De,
             "Gelände",
             ["Heben", "Senken", "Glätten", "Abflachen", "Klippe", "Rampe"],
-            "Auswahl -> Displacement",
-            "Subdivide (Glätten)",
-            "Nähte stitchen",
+            "Block in Gelände umwandeln",
+            "Feiner machen",
+            "Nähte schließen",
         ),
     ] {
         let mut sess = Session::new_in_memory();

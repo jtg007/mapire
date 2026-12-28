@@ -9,7 +9,7 @@
 //!      -> `exec_apply_smart_rebase_73` shifts map, `CameraBookmark`, and viewport camera -> Undo!
 //!   3. Synthetic `.nav` (+ real `con_district402.nav` if present) -> `spawn_verify_nav_73` +
 //!      `spawn_deploy_server_73`.
-//!   4. Sealed Power-3 disp room compiled via `vbsp++` -> `spawn_decompile_bsp_73` -> auto-rescue!
+//!   4. Sealed Power-3 disp room compiled via `vbsp++` -> `spawn_rescue_map_73` -> auto-rescue!
 
 use std::fs;
 use std::path::PathBuf;
@@ -286,13 +286,13 @@ fn rescue_73_invariants_de_en_all_tabs_ctrl_k_and_mutual_exclusion() {
     for (lang, s1, s2, s3) in [
         (
             Lang::De,
-            "BSP -> VMF & 1-Klick Rescue",
+            "Alte Karte retten (.bsp)",
             "Hammer++ Smart Rebase",
             ".nav-Prüfer & Server/Bot-Smoke",
         ),
         (
             Lang::En,
-            "BSP -> VMF & 1-Click Rescue",
+            "Rescue an Old Map (.bsp)",
             "Hammer++ Smart Rebase",
             ".nav Verifier & Server/Bot Smoke",
         ),
@@ -306,7 +306,12 @@ fn rescue_73_invariants_de_en_all_tabs_ctrl_k_and_mutual_exclusion() {
         h.state_mut().0.ui_state.settings.show_advanced = true;
         h.run_steps(2);
         assert!(
-            h.query_by_label("BSP-Rescue, Rebase & Server").is_some(),
+            h.query_by_label(if lang == Lang::De {
+                "Karte retten"
+            } else {
+                "Map Rescue"
+            })
+            .is_some(),
             "missing World dock launcher card"
         );
         h.state_mut().0.ui_state.dock_tab = DockTab::Build;
@@ -561,12 +566,12 @@ fn end_to_end_bsp_rescue_smart_rebase_camera_sync_nav_and_decompile() {
     {
         let mut hd = make_harness(Session::new_in_memory(), Lang::De);
         r73_mut(&mut hd).server_checked = true;
-        hd.state_mut().0.spawn_decompile_bsp_73(bsp_path, None);
+        hd.state_mut()
+            .0
+            .spawn_rescue_map_73(bsp_path, Some(dir.join("rescued.mapire")));
         wait_workers(&mut hd);
-        let ds = r73(&hd)
-            .last_decompile_stats
-            .as_ref()
-            .expect("decompile stats");
+        let rescued = r73(&hd).last_rescue.as_ref().expect("rescued map");
+        let ds = &rescued.stats;
         assert!(ds.displacements >= 1, "{ds:?}");
         assert!(
             r73(&hd).rescue_report.is_some(),

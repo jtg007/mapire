@@ -374,10 +374,13 @@ fn describe_and_roundtrip_paket_42b_commands_and_cordon_helpers() {
             .unwrap_or_else(|e| panic!("invalid example for `{name}`: {e}"));
     }
 
-    let err = parse_commands_json(&json!([{"cmd": "unknown_42b_cmd"}])).expect_err("must fail");
-    let msg = err.to_string();
+    // A slightly wrong name leads to the real command.
     for name in ["set_connections", "visgroup_op", "set_cordon"] {
-        assert!(msg.contains(name), "fallback hint missing `{name}`: {msg}");
+        let typo = &name[..name.len() - 1];
+        let msg = parse_commands_json(&json!([{"cmd": typo}]))
+            .expect_err("misspelled command must fail")
+            .to_string();
+        assert!(msg.contains(name), "no hint to `{name}`: {msg}");
     }
 
     let mut session = Session::new_in_memory();

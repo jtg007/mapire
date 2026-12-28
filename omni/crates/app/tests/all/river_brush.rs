@@ -127,7 +127,9 @@ fn the_river_tool_says_why_nothing_happens() {
         build_river_step(&session, &ends, 560.0, 36.0, DEFAULT_WATER_MATERIAL).unwrap_err()
     };
     let (long, short) = (river(1500.0), river(40.0));
-    assert!(long.0.contains("Displacement") && long.1.contains("Displacement"));
+    assert!(
+        long.0.contains("Block in Gelände umwandeln") && long.1.contains("Turn Block into Terrain")
+    );
     assert!(short.0.contains("zu kurz") && short.1.contains("too short"));
 }
 

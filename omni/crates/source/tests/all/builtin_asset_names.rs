@@ -37,6 +37,8 @@ const NOT_ASSETS: &[&str] = &[
     "models/nf/buildings/airfactory/nf_airfactory.mdl",
     "models/props/foo.mdl",
     "nature/blend",
+    // Written into the map by the rescue itself.
+    "tools/toolsinvisibledisplacement",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -101,7 +103,9 @@ fn builtin_asset_names_exist_in_the_game() {
                     && !rest.is_empty()
                     && !rest.ends_with('/')
                 {
-                    materials.has_asset(&format!("materials/{name}.vmt"))
+                    // Fine structures are named as pictures, all others as materials.
+                    let ending = if root == "detail" { "vtf" } else { "vmt" };
+                    materials.has_asset(&format!("materials/{name}.{ending}"))
                 } else {
                     continue;
                 };

@@ -215,6 +215,16 @@ fn atmosphere_presets_set_soft_sun_spread_and_fgd_exposes_vrad_plusplus_entities
             sun.properties.get("SunSpreadAngle").map(String::as_str),
             Some(expected_spread)
         );
+        let shadow = map
+            .entities
+            .iter()
+            .find(|e| e.classname == "shadow_control")
+            .expect("shadow_control");
+        assert_eq!(
+            shadow.properties["angles"],
+            omni_map::shadow_angles_for_sun(sun),
+            "shadows fall like the sunlight"
+        );
     }
 
     let fgd = FgdCatalog::builtin_fallback();

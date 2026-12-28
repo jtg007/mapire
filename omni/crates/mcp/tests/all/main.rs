@@ -2,6 +2,7 @@
 
 mod map_optimization_mcp;
 mod mcp_tests;
+mod new_findings;
 mod paket_42a_mcp;
 mod paket_42b_mcp;
 mod paket_43a_mcp;

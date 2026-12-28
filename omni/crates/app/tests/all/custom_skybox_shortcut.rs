@@ -1,5 +1,5 @@
 //! Acceptance test verifying the direct `+ Custom` / `+ Eigene` Custom Skybox Editor shortcut
-//! inside the `World` dock's `SKYBOX (SKYNAME)` header opens the 360° Panorama & Skybox sheet
+//! inside the `World` dock's `SKY` header opens the 360° Panorama & Skybox sheet
 //! directly on the `SkyboxPanorama` tab.
 
 use std::sync::Arc;

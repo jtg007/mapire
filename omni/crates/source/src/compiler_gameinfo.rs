@@ -248,11 +248,13 @@ pub fn prepare_compile_gameinfo_dir(
             let _ = fs::copy(&src, &dst);
         }
     }
-    for root in search_roots {
-        let detail_omni = root.join("detail_omni.vbsp");
-        if detail_omni.is_file() {
-            let _ = fs::copy(&detail_omni, staged_dir.join("detail_omni.vbsp"));
-            break;
+    // Lists of grass; the first folder that has one of a name wins.
+    for root in search_roots.iter().rev() {
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("detail_") && name.ends_with(".vbsp") {
+                let _ = fs::copy(entry.path(), staged_dir.join(&name));
+            }
         }
     }
     Some(staged_dir)

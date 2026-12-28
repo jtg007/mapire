@@ -97,9 +97,13 @@ pub(crate) fn apply_shortcut_action(
         ShortcutAction::SnapToGround => return Ok(Some(UiAction::SnapToGround)),
         ShortcutAction::GridFiner => ui_state.grid_finer(),
         ShortcutAction::GridCoarser => ui_state.grid_coarser(),
-        ShortcutAction::ViewMaximize | ShortcutAction::ViewToggleQuad => {
+        ShortcutAction::ViewMaximize => {
             cancel_fn();
             ui_state.toggle_quad_view();
+        }
+        ShortcutAction::ViewToggleQuad => {
+            cancel_fn();
+            ui_state.toggle_quad_or_return_3d();
         }
         ShortcutAction::ToggleToolBrushes => ui_state.toggle_tool_brushes(),
         ShortcutAction::FrameSelection => {
@@ -136,16 +140,13 @@ pub(crate) fn apply_shortcut_action(
             }
         }
         ShortcutAction::Rotate90 => {
-            let cmds: Vec<Command> = session
-                .selection()
-                .into_iter()
-                .map(|target| Command::Rotate {
-                    target,
-                    pivot: None,
-                    axis: None,
-                    angle_deg: 90.0,
-                })
-                .collect();
+            let hidden =
+                crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
+            let cmds = crate::gui::prop_companions::build_rotate_90_commands(
+                session,
+                &hidden,
+                ui_state.link_prop_companions,
+            );
             if !cmds.is_empty() {
                 return Ok(Some(UiAction::ApplyCommands(cmds)));
             }
@@ -159,11 +160,17 @@ pub(crate) fn apply_shortcut_action(
         ShortcutAction::SaveAs => return Ok(Some(UiAction::SaveAs)),
         ShortcutAction::ExportVmf => return Ok(Some(UiAction::ExportVmf)),
         ShortcutAction::Delete => {
-            let cmds: Vec<Command> = session
-                .selection()
-                .into_iter()
-                .map(|target| Command::Delete { target })
-                .collect();
+            let hidden =
+                crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
+            let cmds: Vec<Command> = crate::gui::prop_companions::expand_targets_with_companions(
+                session,
+                &hidden,
+                &session.selection(),
+                ui_state.link_prop_companions,
+            )
+            .into_iter()
+            .map(|target| Command::Delete { target })
+            .collect();
             if !cmds.is_empty() {
                 return Ok(Some(UiAction::ApplyCommands(cmds)));
             }

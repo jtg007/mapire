@@ -64,15 +64,13 @@ fn trace_mask_and_building_specs_match_empires_239() {
     assert_eq!(be_vf.collision_radius_hu, 600.0);
     assert_eq!(be_vf.collision_height_hu, 300.0);
     assert_eq!(nf_vf.collision_height_hu, 500.0);
-    assert_eq!(be_vf.min_normal_z, 0.94);
+    // Cursor height above the ground (14) plus `CollisionOffsetZ` of `scripts/buildings.txt`.
+    assert_eq!(be_vf.ground_lift_hu, 24.0);
     assert!(be_vf.has_exit_front && nf_vf.has_exit_front);
     let r = emp_building_spec(F::Be, K::Refinery);
     assert!(r.requires_resource_node && r.collision_radius_hu == 240.0);
     let mg = emp_building_spec(F::Nf, K::MgTurret);
-    assert_eq!(
-        (mg.collision_radius_hu, mg.ground_lift_hu, mg.min_normal_z),
-        (60.0, 14.0, 0.86)
-    );
+    assert_eq!((mg.collision_radius_hu, mg.ground_lift_hu), (60.0, 14.0));
     assert_eq!(K::ALL.len(), 8);
 }
 

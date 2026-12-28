@@ -1,5 +1,7 @@
 // Consolidated integration test binary for `omni-map` (avoids linking 19 separate executables).
 
+mod base_room;
+mod foreign_maps;
 mod layered_terrain;
 mod overlays_decals;
 mod paket_4b_map;
@@ -19,4 +21,5 @@ mod paket_73_rebase_rescue;
 mod paket_73_rescue_edges;
 mod paket_81_spatial_query;
 mod road_pieces;
+mod tree_fades;
 mod valley_banks;

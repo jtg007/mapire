@@ -136,6 +136,10 @@ pub enum SuggestedFix {
         block_ids: Vec<String>,
     },
     BindWaterCubemaps,
+    /// Puts nodraw on the sides and bottoms of water.
+    NodrawWaterSides {
+        block_ids: Vec<String>,
+    },
     OptimizeLightmaps64p,
     RenameEntityKey {
         entity_ids: Vec<String>,
@@ -164,6 +168,8 @@ pub enum SuggestedFix {
     FillHills,
     /// Moves the hidden blocks below a generated landscape out of dug holes.
     LowerHiddenGround,
+    /// Levels ground and moves loose objects, so that a base has room for factory and radar.
+    MakeBaseRoom,
     /// Converts thin non-blocking side/top/bottom faces on `func_occluder` brushes to `toolsnodraw`.
     FixOccluderEdges,
 }

@@ -529,14 +529,14 @@ fn btn(ui: &mut Ui, w: f32, h: f32, label: &str, enabled: bool, primary: bool) -
             .min_size(vec2(w, h)),
     );
     r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
-    r
+    crate::gui::help_tips::with_help_tip(r, ui, label)
 }
 
 fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> bool {
     let v = *checked;
     let resp = ui.checkbox(checked, RichText::new(label).size(10.5).color(theme::TEXT));
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, v, label));
-    resp.changed()
+    crate::gui::help_tips::with_help_tip(resp, ui, label).changed()
 }
 
 const fn pick<'a>(de: bool, d: &'a str, e: &'a str) -> &'a str {

@@ -192,7 +192,7 @@ fn gauge_row(
             );
         }
         let dims = format!(
-            "{:.0}×{:.0}×{:.0}",
+            "{:.0}x{:.0}x{:.0}",
             spec.width_hu, spec.length_hu, spec.height_hu
         );
         let d_font = FontId::monospace(9.0);
@@ -225,7 +225,17 @@ fn gauge_row(
             },
         );
     }
-    resp
+    resp.on_hover_text(if de {
+        format!(
+            "{label} ({:.0}x{:.0}x{:.0} HU, Mindestbreite {:.0} HU): Zeigt die Originalgröße als Maßstab am Messband im 3D-Fenster.",
+            spec.width_hu, spec.length_hu, spec.height_hu, spec.min_clear_width_hu
+        )
+    } else {
+        format!(
+            "{label} ({:.0}x{:.0}x{:.0} HU, min clear width {:.0} HU): Previews the authentic scale box along the 3D tape measure.",
+            spec.width_hu, spec.length_hu, spec.height_hu, spec.min_clear_width_hu
+        )
+    })
 }
 
 /// Returns `(color, localized_status_text)` for a [`MeasureReadout`].

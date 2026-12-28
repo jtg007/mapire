@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use omni_map::{CheckContext, Entity, FgdClassSchema, Map};
+use omni_map::{AssetKind, CheckContext, Entity, FgdClassSchema, Map};
 
 use crate::empires::prop_ci;
+use crate::fgd_ghosts::game_knows_class;
 use crate::model::{CheckCategory, CheckFinding, Severity};
 
 const MAX_SAMPLES: usize = 4;
@@ -167,12 +168,175 @@ pub(crate) fn check_fgd_schema_and_dynamic_lights(
     findings: &mut Vec<CheckFinding>,
 ) {
     check_dynamic_lights_64p(map, findings);
+    check_missing_assets(ctx, findings);
     if ctx.fgd_schemas.is_empty() {
         return;
     }
+    check_unknown_classes(map, ctx, findings);
     check_unknown_keys(map, ctx, findings);
     check_unknown_inputs(map, ctx, findings);
     check_unknown_outputs(map, ctx, findings);
+}
+
+/// Mistakes in what the objects `ids` refer to, as `(code, examples)`: unknown classes, keyvalues,
+/// inputs and outputs, missing files, and connections to objects that do not exist (yet).
+pub fn reference_mistakes(
+    map: &Map,
+    ctx: &CheckContext,
+    ids: &BTreeSet<&str>,
+) -> Vec<(&'static str, Vec<String>)> {
+    let scope = |e: &Entity| ids.contains(e.id.as_str());
+    let mut found = vec![
+        ("unknown_class", unknown_classes(map, ctx, &scope).samples),
+        ("unknown_key", unknown_keys(map, ctx, &scope).samples),
+        ("unknown_input", unknown_inputs(map, ctx, &scope).samples),
+        ("unknown_output", unknown_outputs(map, ctx, &scope).samples),
+        ("no_such_target", missing_targets(map, &scope).samples),
+    ];
+    for asset in &ctx.missing_assets {
+        if asset.used_by.iter().any(|id| ids.contains(id.as_str())) {
+            found.push((missing_code(asset.kind), vec![asset.name.clone()]));
+        }
+    }
+    found.retain(|(_, samples)| !samples.is_empty());
+    found
+}
+
+fn everything(_: &Entity) -> bool {
+    true
+}
+
+const fn missing_code(kind: AssetKind) -> &'static str {
+    match kind {
+        AssetKind::Model => "missing_model",
+        AssetKind::Material => "missing_material",
+        AssetKind::Sound => "missing_sound",
+        AssetKind::Soundscape => "missing_soundscape",
+        AssetKind::Particle => "missing_particle",
+    }
+}
+
+fn check_missing_assets(ctx: &CheckContext, findings: &mut Vec<CheckFinding>) {
+    for (kind, en, de) in [
+        (
+            AssetKind::Model,
+            "model(s) exist neither in the game nor in the project (players see a red ERROR sign)",
+            "Modell(e) gibt es weder im Spiel noch im Projekt (Spieler sehen ein rotes ERROR-Schild)",
+        ),
+        (
+            AssetKind::Material,
+            "material(s) exist neither in the game nor in the project (players see purple squares)",
+            "Material(ien) gibt es weder im Spiel noch im Projekt (Spieler sehen lila Karos)",
+        ),
+        (
+            AssetKind::Sound,
+            "sound file(s) exist neither in the game nor in the project (they stay silent)",
+            "Klangdatei(en) gibt es weder im Spiel noch im Projekt (sie bleiben stumm)",
+        ),
+        (
+            AssetKind::Soundscape,
+            "soundscape(s) exist neither in the game nor in the project (they stay silent)",
+            "Klanglandschaft(en) gibt es weder im Spiel noch im Projekt (sie bleiben stumm)",
+        ),
+        (
+            AssetKind::Particle,
+            "particle effect(s) exist neither in the game nor in the project (nothing appears)",
+            "Partikeleffekt(e) gibt es weder im Spiel noch im Projekt (nichts erscheint)",
+        ),
+    ] {
+        let mut issues = IssueCollector::default();
+        let mut names = 0;
+        for asset in ctx.missing_assets.iter().filter(|a| a.kind == kind) {
+            names += 1;
+            for id in &asset.used_by {
+                issues.record(id, asset.name.clone());
+            }
+        }
+        if names == 0 {
+            continue;
+        }
+        let samples = issues.format_samples();
+        findings.push(CheckFinding {
+            code: missing_code(kind).to_owned(),
+            category: CheckCategory::EmpiresRules,
+            severity: Severity::Warning,
+            message_en: format!("{names} {en}: {samples}."),
+            message_de: format!("{names} {de}: {samples}."),
+            target_ids: issues.ids,
+            fix: None,
+        });
+    }
+}
+
+fn unknown_classes(
+    map: &Map,
+    ctx: &CheckContext,
+    scope: &dyn Fn(&Entity) -> bool,
+) -> IssueCollector {
+    let mut issues = IssueCollector::default();
+    if ctx.knows_all_classes {
+        for ent in map.entities.iter().filter(|e| scope(e)) {
+            let class_lc = ent.classname.to_ascii_lowercase();
+            if !game_knows_class(&class_lc, ctx) {
+                issues.record(&ent.id, ent.classname.clone());
+            }
+        }
+    }
+    issues
+}
+
+fn check_unknown_classes(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFinding>) {
+    let issues = unknown_classes(map, ctx, &everything);
+    if issues.count == 0 {
+        return;
+    }
+    let samples = issues.format_samples();
+    let count = issues.count;
+    findings.push(CheckFinding {
+        code: "unknown_entity_class".to_owned(),
+        category: CheckCategory::EmpiresRules,
+        severity: Severity::Warning,
+        message_en: format!(
+            "{count} object(s) have a class the game does not list and may be missing in the game: {samples}."
+        ),
+        message_de: format!(
+            "{count} Objekt(e) haben eine Klasse, die das Spiel nicht kennt, und fehlen dann im Spiel: {samples}."
+        ),
+        target_ids: issues.ids,
+        fix: None,
+    });
+}
+
+fn missing_targets(map: &Map, scope: &dyn Fn(&Entity) -> bool) -> IssueCollector {
+    let mut issues = IssueCollector::default();
+    let sources: Vec<&Entity> = map
+        .entities
+        .iter()
+        .filter(|e| !e.connections.is_empty() && scope(e))
+        .collect();
+    if sources.is_empty() {
+        return issues;
+    }
+    let mut names = BTreeSet::new();
+    let mut classes = BTreeSet::new();
+    for ent in &map.entities {
+        classes.insert(ent.classname.to_ascii_lowercase());
+        let name = prop_ci(ent, "targetname").or(ent.name.as_deref());
+        names.extend(name.map(|n| n.trim().to_ascii_lowercase()));
+    }
+    for ent in sources {
+        for conn in &ent.connections {
+            let target = conn.target.trim().to_ascii_lowercase();
+            let found = match target.split_once('*') {
+                Some((start, _)) => names.iter().any(|n| n.starts_with(start)),
+                None => names.contains(&target) || classes.contains(&target),
+            };
+            if !found && !target.is_empty() && !target.starts_with('!') {
+                issues.record(&ent.id, format!("{} > {}", conn.output, conn.target));
+            }
+        }
+    }
+    issues
 }
 
 fn check_dynamic_lights_64p(map: &Map, findings: &mut Vec<CheckFinding>) {
@@ -216,7 +380,7 @@ fn is_allowed_worldspawn_key(key_lc: &str) -> bool {
     is_universal_key(key_lc) || WORLDSPAWN_ENGINE_KEYS.contains(&key_lc)
 }
 
-fn check_unknown_keys(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFinding>) {
+fn unknown_keys(map: &Map, ctx: &CheckContext, scope: &dyn Fn(&Entity) -> bool) -> IssueCollector {
     let mut issues = IssueCollector::default();
 
     if let Some(ws_schema) = ctx.fgd_schemas.get("worldspawn")
@@ -230,7 +394,7 @@ fn check_unknown_keys(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFin
         }
     }
 
-    for ent in &map.entities {
+    for ent in map.entities.iter().filter(|e| scope(e)) {
         let class_lc = ent.classname.to_ascii_lowercase();
         let Some(schema) = ctx.fgd_schemas.get(&class_lc) else {
             continue;
@@ -248,7 +412,11 @@ fn check_unknown_keys(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFin
             }
         }
     }
+    issues
+}
 
+fn check_unknown_keys(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFinding>) {
+    let issues = unknown_keys(map, ctx, &everything);
     if issues.count == 0 {
         return;
     }
@@ -273,7 +441,11 @@ fn check_unknown_keys(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFin
     });
 }
 
-fn check_unknown_inputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFinding>) {
+fn unknown_inputs(
+    map: &Map,
+    ctx: &CheckContext,
+    scope: &dyn Fn(&Entity) -> bool,
+) -> IssueCollector {
     let mut targets_by_name: BTreeMap<String, Vec<&Entity>> = BTreeMap::new();
     for ent in &map.entities {
         if let Some(name) = prop_ci(ent, "targetname")
@@ -288,7 +460,7 @@ fn check_unknown_inputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckF
     }
 
     let mut issues = IssueCollector::default();
-    for ent in &map.entities {
+    for ent in map.entities.iter().filter(|e| scope(e)) {
         for conn in &ent.connections {
             let target = conn.target.trim();
             if target.is_empty() || target.starts_with('!') || target.contains('*') {
@@ -333,7 +505,11 @@ fn check_unknown_inputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckF
             issues.record(&ent.id, format!("{target}:{input_trimmed} ({class_label})"));
         }
     }
+    issues
+}
 
+fn check_unknown_inputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFinding>) {
+    let issues = unknown_inputs(map, ctx, &everything);
     if issues.count == 0 {
         return;
     }
@@ -358,9 +534,13 @@ fn check_unknown_inputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckF
     });
 }
 
-fn check_unknown_outputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFinding>) {
+fn unknown_outputs(
+    map: &Map,
+    ctx: &CheckContext,
+    scope: &dyn Fn(&Entity) -> bool,
+) -> IssueCollector {
     let mut issues = IssueCollector::default();
-    for ent in &map.entities {
+    for ent in map.entities.iter().filter(|e| scope(e)) {
         let class_lc = ent.classname.to_ascii_lowercase();
         let Some(schema) = ctx.fgd_schemas.get(&class_lc) else {
             continue;
@@ -379,7 +559,11 @@ fn check_unknown_outputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<Check
             issues.record(&ent.id, format!("{class_lc}.{output_trimmed}"));
         }
     }
+    issues
+}
 
+fn check_unknown_outputs(map: &Map, ctx: &CheckContext, findings: &mut Vec<CheckFinding>) {
+    let issues = unknown_outputs(map, ctx, &everything);
     if issues.count == 0 {
         return;
     }

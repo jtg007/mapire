@@ -100,6 +100,7 @@ pub fn draw_map_properties_sheet(
                     draw_props_table(
                         ui,
                         "worldspawn_props",
+                        Some("worldspawn"),
                         state.lang,
                         &i42a_snapshot,
                         &targets,
@@ -147,7 +148,14 @@ fn draw_map_size(
     ui.label(RichText::new(note).size(10.5).color(theme::TEXT_MUTED));
     let changed = factor != 1.0;
     ui.add_enabled_ui(changed, |ui| {
-        if cta_button(ui, cw, t("Größe ändern", "Change Size"), changed).clicked() && changed {
+        let mut btn = cta_button(ui, cw, t("Größe ändern", "Change Size"), changed);
+        if !changed {
+            btn = btn.on_disabled_hover_text(t(
+                "Schiebe zuerst den Regler 'Neue Größe' von 100 % weg, um die Karte zu vergrößern oder zu verkleinern.",
+                "Move the 'New size' slider away from 100% first to enlarge or shrink the map.",
+            ));
+        }
+        if btn.clicked() && changed {
             let command = Command::ResizeMap {
                 factor,
                 lift_hu: 0.0,

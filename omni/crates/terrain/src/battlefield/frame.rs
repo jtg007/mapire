@@ -25,6 +25,8 @@ pub(crate) struct Frame {
     pub center: DVec2,
     pub half: DVec2,
     pub symmetry: Symmetry,
+    /// Both halves have the same ground, so they also get the same plants.
+    pub paired: bool,
     pub seed: u64,
 }
 
@@ -42,6 +44,7 @@ impl Frame {
                 LandscapeArchetype::Coast => Symmetry::Mirror,
                 _ => Symmetry::Point,
             },
+            paired: true,
             seed,
         }
     }

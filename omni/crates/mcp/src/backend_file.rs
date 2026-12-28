@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
-use omni_session::{Session, SessionHandoverBundle, StarterOptions};
+use omni_session::{
+    BspRescueReport, CompilerTrial, HeightmapOptions, Session, SessionHandoverBundle,
+    StarterOptions, default_rescue_dir, rescue_bsp_to_project,
+};
 use serde_json::{Value, json};
 
 use crate::backend::McpBackend;
@@ -15,6 +18,7 @@ pub(crate) fn execute_file_op(
     op: FileOp,
     path: Option<&str>,
     starter: Option<&str>,
+    terrain: Option<&HeightmapOptions>,
 ) -> Result<Value, McpBridgeError> {
     let (ipc_ep, is_headless) = session.owner_ipc();
     let restore_ipc = |sess: &mut Session| {
@@ -94,6 +98,23 @@ pub(crate) fn execute_file_op(
                 "selection": session.selection(),
             }))
         }
+        FileOp::ExportHeightmap | FileOp::ImportHeightmap => {
+            let summary = if op == FileOp::ExportHeightmap {
+                session.export_heightmap(Path::new(require_path("export_heightmap", path)?))?
+            } else {
+                let options = terrain.cloned().unwrap_or_default();
+                let p = require_path("import_heightmap", path)?;
+                session.import_heightmap(Path::new(p), &options)?
+            };
+            serde_json::to_value(summary)
+                .map_err(|e| McpBridgeError::Protocol(format!("serialize heightmap: {e}")))
+        }
+        FileOp::Rescue => {
+            let (rescued, val) = rescue_old_map(path)?;
+            *session = rescued;
+            restore_ipc(session);
+            Ok(val)
+        }
         FileOp::ImportVmf => {
             let p = require_path("import_vmf", path)?;
             *session = Session::import_vmf(Path::new(p))?;
@@ -107,6 +128,38 @@ pub(crate) fn execute_file_op(
             }))
         }
     }
+}
+
+/// Turns the old map `path` into a repaired project in the documents folder.
+pub(crate) fn rescue_old_map(path: Option<&str>) -> Result<(Session, Value), McpBridgeError> {
+    let bsp = Path::new(require_path("rescue", path)?);
+    let project_dir = default_rescue_dir(bsp)
+        .ok_or_else(|| McpBridgeError::Protocol("no folder for the new project found".into()))?;
+    let (session, outcome) = rescue_bsp_to_project(bsp, &project_dir, &Default::default())
+        .map_err(McpBridgeError::Protocol)?;
+    let titles = |report: &BspRescueReport| -> Vec<String> {
+        report.findings.iter().map(|f| f.title_en.clone()).collect()
+    };
+    let compiler = match outcome.compiler {
+        CompilerTrial::Builds { closed_gaps: 0 } => "builds".to_owned(),
+        CompilerTrial::Builds { closed_gaps } => {
+            format!("builds after closing {closed_gaps} hairline gap(s)")
+        }
+        CompilerTrial::Leaks => "leaks".to_owned(),
+        CompilerTrial::Fails => "fails".to_owned(),
+        CompilerTrial::NotTried => "not tried, the game was not found".to_owned(),
+    };
+    let val = json!({
+        "op": "rescue",
+        "project_dir": project_dir.display().to_string(),
+        "blocks": session.map().blocks.len(),
+        "entities": session.map().entities.len(),
+        "notes": outcome.warnings,
+        "repaired": titles(&outcome.before),
+        "left": titles(&outcome.after),
+        "compiler": compiler,
+    });
+    Ok((session, val))
 }
 
 fn require_path<'a>(op_name: &str, path: Option<&'a str>) -> Result<&'a str, McpBridgeError> {

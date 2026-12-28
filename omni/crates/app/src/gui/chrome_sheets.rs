@@ -45,23 +45,44 @@ pub(crate) fn draw_status_bar(
                     report.headroom.estimated_buildable_vehicles,
                     s.guardian_vehicles_free
                 );
-                ui.label(RichText::new(left).size(11.0).color(theme::TEXT_MUTED));
+                let budget_tip = match state.lang {
+                    crate::gui::i18n::Lang::De => {
+                        "Karten-Überblick: Zeigt deine Blöcke, Objekte und wie viele Panzer/Gebäude die Spieler im 64-Spieler-Match noch bauen können (Source hat ein hartes Limit von 2048 Netzwerk-Objekten)."
+                    }
+                    crate::gui::i18n::Lang::En => {
+                        "Map summary: Shows blocks, objects, and how many vehicles/buildings teams can still build mid-match (Source Engine has a hard 2048 networked entity cap)."
+                    }
+                };
+                ui.label(RichText::new(left).size(11.0).color(theme::TEXT_MUTED))
+                    .on_hover_text(budget_tip);
                 if state.compile_running {
                     let stage = state.compile_stage.as_deref().unwrap_or("vbsp");
+                    let stage_tip = match (stage, state.lang == crate::gui::i18n::Lang::De) {
+                        ("vbsp", true) => "Schritt 1 (VBSP): Baut Geometrie und prüft auf Lecks.",
+                        ("vbsp", false) => "Step 1 (VBSP): Builds world geometry and checks for leaks.",
+                        ("vvis", true) => "Schritt 2 (VVIS): Berechnet, welche Räume/Täler einander sehen.",
+                        ("vvis", false) => "Step 2 (VVIS): Computes visibility between rooms and valleys.",
+                        ("vrad", true) => "Schritt 3 (VRAD): Backt Sonnenlicht, Lampen und Schatten.",
+                        ("vrad", false) => "Step 3 (VRAD): Bakes sun, lamp lighting, and shadows.",
+                        (_, true) => "Karten-Übersetzung läuft im Hintergrund.",
+                        (_, false) => "Map compilation is running in the background.",
+                    };
                     ui.label(RichText::new("·").size(11.0).color(theme::BORDER_STRONG));
                     ui.label(
                         RichText::new(format!("[{stage}...]"))
                             .size(11.0)
                             .color(theme::WARN)
                             .strong(),
-                    );
+                    )
+                    .on_hover_text(stage_tip);
                 }
                 if let Some(last_log) = state.compile_log.last() {
                     ui.label(RichText::new("·").size(11.0).color(theme::BORDER_STRONG));
                     ui.add(
                         egui::Label::new(RichText::new(last_log).size(11.0).color(theme::ACCENT))
                             .truncate(),
-                    );
+                    )
+                    .on_hover_text(last_log);
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -124,7 +145,7 @@ fn footer_link(ui: &mut Ui, label: &str, color: Color32, active: bool) -> egui::
             fg,
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }
 
 pub(crate) fn draw_central_sheets_and_overlays(
@@ -157,6 +178,7 @@ pub(crate) fn draw_central_sheets_and_overlays(
     crate::gui::playtest_72_hud::draw_playtest_hud(ctx, panel_rect, state, actions);
     crate::gui::minimap_dock_2d::draw_minimap_dock_2d(ctx, panel_rect, state, session, actions);
     crate::gui::ghost_banner_81::draw_ghost_banner(ctx, panel_rect, state, actions);
+    crate::gui::agent_live::draw_agent_caption(ctx, panel_rect, state);
 
     if state.leak_banner.is_some()
         || state.pending_discard.is_some()

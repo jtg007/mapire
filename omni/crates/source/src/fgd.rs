@@ -20,6 +20,39 @@ use crate::vpk::AssetError;
 const ESSENTIAL_FIELDS_TOML: &str = include_str!("../../../games/empires/essential_fields.toml");
 pub const MAX_ESSENTIAL_FIELDS: usize = 5;
 
+/// Keyvalues that most classes inherit from common base classes such as `Targetname` or
+/// `RenderFields`.
+const SHARED_BASE_FIELDS: &[&str] = &[
+    "targetname",
+    "parentname",
+    "origin",
+    "angles",
+    "renderfx",
+    "rendermode",
+    "renderamt",
+    "rendercolor",
+    "disablereceiveshadows",
+    "disableshadows",
+    "mindxlevel",
+    "maxdxlevel",
+    "mincpulevel",
+    "maxcpulevel",
+    "mingpulevel",
+    "maxgpulevel",
+    "disablex360",
+    "shadowcastdist",
+    "globalname",
+    "effects",
+    "ltime",
+];
+
+/// Tells whether a keyvalue belongs to the common base classes, not to one class in particular.
+pub fn is_shared_base_field(name: &str) -> bool {
+    SHARED_BASE_FIELDS
+        .iter()
+        .any(|shared| shared.eq_ignore_ascii_case(name))
+}
+
 /// Resolved entity class metadata with inherited properties, spawnflags, and I/O ports flattened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FgdClass {
@@ -205,8 +238,13 @@ impl FgdCatalog {
             }
         }
 
-        cls.properties
+        // Shared base fields come first in inheritance order but say little about the class.
+        let (shared, own): (Vec<&FgdProperty>, Vec<&FgdProperty>) = cls
+            .properties
             .iter()
+            .partition(|p| is_shared_base_field(&p.name));
+        own.into_iter()
+            .chain(shared)
             .take(MAX_ESSENTIAL_FIELDS)
             .cloned()
             .collect()

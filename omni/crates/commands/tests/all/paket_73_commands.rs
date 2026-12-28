@@ -380,7 +380,8 @@ fn apply_bsp_rescue_command_fixes_all_seven_issues_and_undoes_exact() {
     let (h1, out) = h0.apply(&[cmd]).expect("apply bsp rescue");
     let rescued_hash = canonical_map_hash(h1.map());
     assert_ne!(rescued_hash, orig_hash);
-    assert!(out.deleted_ids.iter().any(|id| id == "bad_tree"));
+    assert!(out.modified_ids.iter().any(|id| id == "bad_tree"));
+    assert!(out.deleted_ids.iter().any(|id| id == "bad_palm"));
     assert!(out.modified_ids.iter().any(|id| id == "cliff_0"));
     assert!(out.modified_ids.iter().any(|id| id == "terrain_p4"));
     assert!(analyze_bsp_rescue(h1.map(), &phy_hulls).findings.is_empty());

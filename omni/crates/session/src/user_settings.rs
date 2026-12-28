@@ -70,6 +70,8 @@ pub struct UserSettings {
     pub compiler_dir: Option<PathBuf>,
     /// Whether the World tab shows its expert cards.
     pub show_advanced: bool,
+    /// The camera stays where it is while an agent builds.
+    pub keep_own_camera: bool,
     /// Most recently opened maps, newest first.
     pub recent_files: Vec<PathBuf>,
 }
@@ -213,6 +215,7 @@ mod tests {
             game_dir: Some(dir.join("Empires").join("empires")),
             compiler_dir: None,
             show_advanced: true,
+            keep_own_camera: true,
             recent_files: Vec::new(),
         };
         for i in 0..12 {

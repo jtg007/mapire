@@ -4,14 +4,19 @@
 use std::sync::Arc;
 
 use glam::DVec2;
-use omni_map::{BlendLayers, Block, DisplacementGrid, Entity, TrackMark, blend_layers};
+use omni_map::{
+    BlendLayers, Block, DisplacementGrid, Entity, HeightImage, TrackMark, blend_layers,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::archetypes::LandscapeArchetype;
-use crate::battlefield::{Around, Gardener, Painter, map_scale, shape_battlefield};
+use crate::battlefield::{
+    Around, Gardener, Painter, around_of_ground, map_scale, shape_battlefield,
+};
 use crate::displacements::{DISP_SIDE_VERTS, DisplacementConfig, build_displacement_patches};
 use crate::erosion::{ErosionConfig, MAX_CLEANLY_LIT_SLOPE_DEG, erode_heightfield, limit_slope};
 use crate::heightfield::HeightField;
+use crate::natural::without_steps;
 pub use crate::overhangs::apply_cliff_overhangs;
 use crate::overhangs::collect_protected_zones;
 pub use crate::pads::{apply_prefab_pockets, carve_ramps_and_corridors};
@@ -166,30 +171,20 @@ pub fn heightfield_from_custom_grid(
     }
     validate_bounds_and_params(world_min, world_max, base_z, amplitude_hu)?;
 
+    let samples = (0..expected)
+        .map(|i| read_norm_sample(grid, i % grid.width, i / grid.width))
+        .collect::<Result<Vec<f64>, String>>()?;
     let mut hf = HeightField::flat(width, height, world_min, world_max, base_z);
-    let src_max_x = (grid.width - 1) as f64;
-    let src_max_y = (grid.height - 1) as f64;
-    let dst_max_x = (hf.width - 1) as f64;
-    let dst_max_y = (hf.height - 1) as f64;
-
-    for gy in 0..hf.height {
-        let sy = (gy as f64) / dst_max_y * src_max_y;
-        let y0 = (sy.floor() as usize).min(grid.height - 1);
-        let y1 = (y0 + 1).min(grid.height - 1);
-        let ty = sy - (y0 as f64);
-        for gx in 0..hf.width {
-            let sx = (gx as f64) / dst_max_x * src_max_x;
-            let x0 = (sx.floor() as usize).min(grid.width - 1);
-            let x1 = (x0 + 1).min(grid.width - 1);
-            let tx = sx - (x0 as f64);
-
-            let s00 = read_norm_sample(grid, x0, y0)?;
-            let s10 = read_norm_sample(grid, x1, y0)?;
-            let s01 = read_norm_sample(grid, x0, y1)?;
-            let s11 = read_norm_sample(grid, x1, y1)?;
-            let norm = lerp(lerp(s00, s10, tx), lerp(s01, s11, tx), ty);
-            hf.set(gx, gy, base_z + norm * amplitude_hu);
-        }
+    let few_levels = samples
+        .iter()
+        .all(|v| (v * 255.0 - (v * 255.0).round()).abs() < 1e-3);
+    let mut image = HeightImage::new(grid.width, grid.height, samples)?;
+    if few_levels {
+        image = without_steps(image, 1.0 / 255.0);
+    }
+    let image = image.resized(hf.width, hf.height);
+    for (z, share) in hf.heights.iter_mut().zip(image.values) {
+        *z = base_z + share * amplitude_hu;
     }
     Ok(hf)
 }
@@ -202,7 +197,7 @@ pub fn generate_landscape_heightfield(
     shape_landscape(cfg).map(|(hf, _, pockets)| (hf, pockets))
 }
 
-/// Terrain, distances around the routes (only for procedural terrain) and leveled pockets.
+/// Terrain, distances around its open ground and routes, and leveled pockets.
 fn shape_landscape(
     cfg: &LandscapeConfig,
 ) -> Result<(HeightField, Vec<Around>, Vec<ResolvedPocket>), String> {
@@ -222,7 +217,9 @@ fn shape_landscape(
             // Grade corridors first, then stamp prefab pockets so flat build pads stay dead-flat
             // even when a sloped ramp corridor meets the pocket apron.
             carve_ramps_and_corridors(&mut hf, &cfg.corridors);
-            (hf, Vec::new())
+            limit_slope(&mut hf, MAX_CLEANLY_LIT_SLOPE_DEG);
+            let around = around_of_ground(&hf, &cfg.corridors);
+            (hf, around)
         }
         None => {
             let mut hf = HeightField::flat(
@@ -336,6 +333,7 @@ pub fn build_landscape_layer(cfg: &LandscapeConfig) -> Result<LandscapeBuildOutp
         Gardener {
             hf: &hf,
             around: &around,
+            planned_ground: cfg.custom_heightmap.is_none(),
             archetype: cfg.archetype,
             terrain_seed: cfg.seed,
             seed: scatter_cfg.seed,

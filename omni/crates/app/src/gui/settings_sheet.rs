@@ -229,6 +229,16 @@ fn draw_body(ui: &mut Ui, cw: f32, state: &mut EditorUiState, actions: &mut Vec<
             "Show expert tools in the World tab",
         ),
     );
+    let mut follow = !state.settings.keep_own_camera;
+    checkbox(
+        ui,
+        &mut follow,
+        t(
+            "Kamera folgt dem Agenten beim Bauen",
+            "Camera follows the agent while it builds",
+        ),
+    );
+    state.settings.keep_own_camera = !follow;
     if let Some(dir) = &state.settings.storage_dir {
         ui.label(
             RichText::new(format!(
@@ -363,5 +373,5 @@ fn choice_button(ui: &mut Ui, width: f32, label: &str, primary: bool) -> egui::R
             .min_size(vec2(width, 30.0)),
     );
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }

@@ -376,5 +376,5 @@ fn menu_row(ui: &mut Ui, label: &str, hint: &str, danger: bool) -> egui::Respons
             );
         }
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }

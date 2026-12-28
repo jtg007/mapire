@@ -8,11 +8,13 @@ use omni_commands::{
 };
 use omni_map::{
     Block, Entity, HILL_CORE_PREFIX, HILL_LIMIT_PREFIX, Map, TERRAIN_SEAL_NAME, VisHelperConfig,
-    hidden_ground_in_the_way, plan_boundary_wall, plan_hill_limits,
+    hidden_ground_in_the_way, plan_base_room, plan_boundary_wall, plan_hill_limits,
+    safe_object_place,
 };
 
 use crate::error::SessionError;
 use crate::guardian::{AutoFixSummary, run_checks_with_grid};
+use crate::guardian_objects::{missing_object, nodraw_water_sides};
 use crate::guardian_snap::{extend_starter_sky_walls_down_cmds, select_coherent_snap_targets};
 use crate::session::Session;
 
@@ -48,6 +50,8 @@ pub fn apply_suggested_fixes_with_grid(
     let (mut create_fog_farz, mut sync_camo_skin) = (None::<u32>, None::<u8>);
     let (mut add_boundary_wall, mut lower_hidden_ground) = (false, false);
     let (mut fill_hills, mut limit_hills, mut lift) = (false, false, None);
+    let mut base_room = Vec::new();
+    let (mut missing, mut water_sides) = (Vec::new(), Vec::new());
     let (mut bind_water_cubemaps, mut optimize_lightmaps_64p, mut fix_occluder_edges) =
         (false, false, false);
     let (mut applied_codes, mut skipped_codes) = (Vec::new(), Vec::new());
@@ -188,6 +192,14 @@ pub fn apply_suggested_fixes_with_grid(
                 lift = Some(f64::from(*lift_hu));
                 true
             }
+            // This moves earth, so it only happens when asked for.
+            SuggestedFix::MakeBaseRoom if filter.is_none() => continue,
+            SuggestedFix::MakeBaseRoom => {
+                if base_room.is_empty() {
+                    base_room = base_room_commands(map);
+                }
+                !base_room.is_empty()
+            }
             SuggestedFix::LimitHills => {
                 limit_hills = true;
                 true
@@ -204,7 +216,16 @@ pub fn apply_suggested_fixes_with_grid(
                 fix_occluder_edges = true;
                 true
             }
-            SuggestedFix::AddMissingEntityHint { .. } => false,
+            SuggestedFix::AddMissingEntityHint { classname, .. } => {
+                let new = missing_object(classname);
+                let ok = new.is_some();
+                missing.extend(new);
+                ok
+            }
+            SuggestedFix::NodrawWaterSides { block_ids } => {
+                water_sides.extend(nodraw_water_sides(map, block_ids));
+                true
+            }
         };
         push_unique(
             if ok {
@@ -216,8 +237,10 @@ pub fn apply_suggested_fixes_with_grid(
         );
     }
 
-    let mut commands = Vec::new();
+    let mut commands = missing;
+    commands.extend(water_sides);
     if let Some(farz) = create_fog_farz {
+        let place = safe_object_place(map).unwrap_or(glam::DVec3::new(0.0, 0.0, 128.0));
         let props = BTreeMap::from([
             ("fogenable".to_owned(), "1".to_owned()),
             ("spawnflags".to_owned(), "1".to_owned()),
@@ -229,7 +252,7 @@ pub fn apply_suggested_fixes_with_grid(
         commands.push(Command::Object {
             name: None,
             classname: "env_fog_controller".to_owned(),
-            origin: Some(PositionSpec::absolute(0.0, 0.0, 128.0)),
+            origin: Some(PositionSpec::absolute(place.x, place.y, place.z)),
             properties: props,
             blocks: Vec::new(),
             block_ids: Vec::new(),
@@ -387,6 +410,7 @@ pub fn apply_suggested_fixes_with_grid(
             op: OptimizeMapOp::FixOccluderEdges,
         })));
     }
+    commands.extend(base_room);
     if let Some(lift_hu) = lift {
         commands.push(Command::ResizeMap {
             factor: 1.0,
@@ -406,6 +430,27 @@ pub fn apply_suggested_fixes_with_grid(
         commands_run,
         undo_depth,
     })
+}
+
+/// Moves objects first: the ground then takes along whatever stands on it.
+fn base_room_commands(map: &Map) -> Vec<Command> {
+    let ctx = crate::asset_global::global_asset_catalog().build_check_context_for_map(map);
+    let plan = plan_base_room(map, &ctx);
+    let moves = plan.moves.into_iter().map(|(target, to)| Command::Move {
+        target,
+        delta: None,
+        to: Some(PositionSpec::Absolute(to.to_array())),
+        texture_lock: false,
+    });
+    let strokes = plan
+        .strokes
+        .into_iter()
+        .map(|stroke| Command::SculptDisplacement {
+            stroke,
+            auto_stitch: true,
+            reground_entities: true,
+        });
+    moves.chain(strokes).collect()
 }
 
 fn fog_controller_distances(map: &Map) -> (String, String) {

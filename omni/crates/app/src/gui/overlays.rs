@@ -58,7 +58,11 @@ pub fn draw_project_popover_card(
                 ),
                 (
                     s.proj_open_folder,
-                    if is_de { "Strg+⇧+O" } else { "Ctrl+⇧+O" },
+                    if is_de {
+                        "Strg+Umschalt+O"
+                    } else {
+                        "Ctrl+Shift+O"
+                    },
                     UiAction::OpenProjectFolder,
                 ),
                 (
@@ -68,7 +72,11 @@ pub fn draw_project_popover_card(
                 ),
                 (
                     s.proj_save_as,
-                    if is_de { "Strg+⇧+S" } else { "Ctrl+⇧+S" },
+                    if is_de {
+                        "Strg+Umschalt+S"
+                    } else {
+                        "Ctrl+Shift+S"
+                    },
                     UiAction::SaveAs,
                 ),
                 (

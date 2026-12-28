@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -283,6 +284,7 @@ impl History {
             let mut used_ids = (*self.ever_issued_ids).clone();
             let mut outcome = ApplyOutcome::default();
             let mut seq = self.next_seq;
+            let id_hash = OnceCell::new();
 
             for cmd in commands {
                 let mut ctx = ExecContext {
@@ -290,6 +292,7 @@ impl History {
                     used_ids: &mut used_ids,
                     seq,
                     outcome: &mut outcome,
+                    id_hash: &id_hash,
                 };
                 execute_single(&mut ctx, cmd)?;
                 seq += 1;

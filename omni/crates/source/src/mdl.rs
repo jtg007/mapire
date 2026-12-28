@@ -297,6 +297,18 @@ impl ModelLibrary {
         &self.models
     }
 
+    /// Tells whether `rel_path` exists in a mounted folder or VPK; reads no file contents.
+    pub fn has_model(&self, rel_path: &str) -> bool {
+        let norm = normalize_vpk_path(rel_path);
+        self.models.binary_search(&norm).is_ok()
+            || (is_safe_rel_asset_path(&norm)
+                && self
+                    .custom_roots
+                    .iter()
+                    .chain(&self.loose_roots)
+                    .any(|root| root.join(&norm).is_file()))
+    }
+
     /// List `.mdl` entries across mounted VPKs matching case-insensitive substring `query`.
     pub fn search_models(&self, query: &str, limit: usize) -> Vec<String> {
         let q = query.trim().replace('\\', "/").to_ascii_lowercase();

@@ -2,6 +2,7 @@
 //!
 //! Per `omni/BAUPLAN.md` section 3, `omni-mcp` depends ONLY on `omni-session` in the workspace.
 
+mod agent_steps;
 mod backend;
 mod backend_file;
 mod backend_format;
@@ -10,10 +11,13 @@ mod error;
 mod ghost_preview;
 mod ipc;
 mod ipc_security;
+mod new_findings;
 mod protocol;
 mod server;
+mod slim;
 mod tools;
 
+pub use agent_steps::{AgentStep, Spot};
 pub use backend::{AgentActivity, GestureGate, LocalSessionBackend, McpBackend};
 pub use backend_file::{IpcClientBackend, request_gui_handover};
 pub use error::McpBridgeError;

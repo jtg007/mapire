@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use glam::DVec3;
 use omni_session::{Aabb, Command, Session};
@@ -8,7 +9,7 @@ use omni_view::{
     project_ray_to_axis, snap_scalar, snap_to_grid,
 };
 
-use crate::gui::host_models::collect_entity_model_bounds;
+use crate::gui::host_models::{collect_entity_model_bounds, collect_entity_model_pick_bvhs};
 use crate::gui::look_adapter::build_selection_state;
 use crate::gui::state::{EditMode, EditorUiState};
 use crate::gui::tools_drag_subobj::selected_editable_block;
@@ -98,7 +99,7 @@ pub(crate) fn selection_bounds_with_hidden(
 }
 
 pub(crate) fn selection_reference_point(session: &Session) -> Option<DVec3> {
-    selection_bounds(session).map(|b| b.center())
+    selection_bounds(session).map(|b| selection_gizmo_origin(session, &b))
 }
 
 pub(crate) fn selected_face_drag_info(
@@ -116,37 +117,160 @@ pub(crate) fn selected_face_drag_info(
     Some((block_id, face_idx, face.plane.normal, start_world))
 }
 
-/// Returns `true` if the ray at `norm` hits an already-selected block or entity.
-pub(crate) fn hit_is_selected(
+/// Anchors the Move Gizmo near the lower trunk of tall point props (`height > 192 HU`, e.g.
+/// spruce/pine trees) so handles sit at ground-editing height instead of 400+ HU up in the sky,
+/// while blocks, brush entities, multi-selections, and compact props stay at `bounds.center()`.
+pub(crate) fn selection_gizmo_origin(session: &Session, bounds: &Aabb) -> DVec3 {
+    let sel = session.selection();
+    if sel.len() == 1
+        && bounds.size().z > 192.0
+        && let Some(ent) = session.map().entities.iter().find(|e| e.id == sel[0])
+        && !ent.is_brush_entity()
+    {
+        let base_z = ent
+            .origin()
+            .map(|o| o.z + 48.0)
+            .unwrap_or(bounds.min.z + 64.0)
+            .clamp(bounds.min.z + 16.0, bounds.center().z);
+        return DVec3::new(bounds.center().x, bounds.center().y, base_z);
+    }
+    bounds.center()
+}
+
+/// Cached solid-ground sampler attached to free 3D `prop_static` drags so trees/boulders glide
+/// smoothly along sloped terrain without floating or burying.
+#[derive(Debug, Clone)]
+pub(crate) struct PropGroundFollow {
+    picker: Arc<ScenePicker>,
+    start_xy: [f64; 2],
+    start_ground_z: f64,
+}
+
+impl PropGroundFollow {
+    pub(crate) fn delta_z(&self, dx: f64, dy: f64) -> f64 {
+        let Some((gz, _)) = self.picker.sample_ground_below_point(
+            self.start_xy[0] + dx,
+            self.start_xy[1] + dy,
+            self.start_ground_z + 512.0,
+        ) else {
+            return 0.0;
+        };
+        let dz = gz - self.start_ground_z;
+        if dz.is_finite() && dz.abs() <= 512.0 {
+            dz
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Builds a ground-following sampler when dragging one or more ground props (`prop_static` /
+/// `prop_dynamic` / `prop_physics`) freely in `Perspective3D`.
+pub(crate) fn build_prop_ground_follow(
+    session: &Session,
+    hidden: &BTreeSet<String>,
+    camera: &Camera,
+) -> Option<PropGroundFollow> {
+    if camera.kind.is_ortho() {
+        return None;
+    }
+    let sel = session.selection();
+    if sel.is_empty() {
+        return None;
+    }
+    let mut sum_x = 0.0;
+    let mut sum_y = 0.0;
+    let mut min_z = f64::INFINITY;
+    for id in &sel {
+        let ent = session.map().entities.iter().find(|e| &e.id == id)?;
+        if ent.is_brush_entity() || !ent.classname.to_ascii_lowercase().starts_with("prop_") {
+            return None;
+        }
+        let o = ent.origin()?;
+        sum_x += o.x;
+        sum_y += o.y;
+        min_z = min_z.min(o.z);
+    }
+    let inv = 1.0 / (sel.len() as f64);
+    let start_xy = [sum_x * inv, sum_y * inv];
+    let mut skip = hidden.clone();
+    skip.extend(sel);
+    let picker = ScenePicker::build(session.map(), &skip);
+    let (start_ground_z, _) =
+        picker.sample_ground_below_point(start_xy[0], start_xy[1], min_z + 32.0)?;
+    Some(PropGroundFollow {
+        picker: Arc::new(picker),
+        start_xy,
+        start_ground_z,
+    })
+}
+
+/// Returns the exact 3D hit point when the ray at `norm` (or a tight thin-prop halo) hits an
+/// already-selected object.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hit_selected_point(
     session: &Session,
     hidden: &BTreeSet<String>,
     camera: &Camera,
     norm: [f64; 2],
     aspect: f64,
+    pane_h_px: f64,
     pick_tool_brushes: bool,
     z_cutaway_max: Option<f64>,
-) -> bool {
+) -> Option<DVec3> {
     let ray = camera.screen_ray(norm[0], norm[1], aspect);
     let model_bounds = collect_entity_model_bounds(session.map());
-    let picker =
-        ScenePicker::build_with_options(session.map(), hidden, &model_bounds, pick_tool_brushes);
-    picker
-        .pick_with_cutaway(ray, z_cutaway_max)
-        .is_some_and(|hit| session.selection_set().contains(hit.id()))
+    let model_bvhs = collect_entity_model_pick_bvhs(session.map());
+    let picker = ScenePicker::build_with_model_meshes(
+        session.map(),
+        hidden,
+        &model_bounds,
+        &model_bvhs,
+        pick_tool_brushes,
+    );
+    let exact = picker.pick_with_cutaway(ray, z_cutaway_max);
+    if let Some(hit) = exact.as_ref()
+        && session.selection_set().contains(hit.id())
+    {
+        return Some(hit.point());
+    }
+    let max_t = exact
+        .as_ref()
+        .map_or(240_000.0, |h| (h.distance() - 0.5).max(0.0));
+    crate::gui::tools_drag_subobj::pick_thin_entity_halo(
+        &picker,
+        camera,
+        norm,
+        aspect,
+        pane_h_px,
+        max_t,
+        z_cutaway_max,
+    )
+    .filter(|hit| session.selection_set().contains(hit.id()))
+    .map(|hit| hit.point())
 }
 
 pub(crate) fn commit_translation(
     session: &mut Session,
+    hidden: &BTreeSet<String>,
     delta: DVec3,
     shift: bool,
     texture_lock: bool,
+    link_companions: bool,
 ) -> Result<bool, String> {
     let selected = session.selection();
     if selected.is_empty() || delta.length_squared() < 1e-6 {
         return Ok(false);
     }
+    let primary_count = selected.len();
+    let targets = crate::gui::prop_companions::expand_targets_with_companions(
+        session,
+        hidden,
+        &selected,
+        link_companions,
+    );
     let cmds: Vec<Command> = if shift {
-        selected
+        targets
             .into_iter()
             .map(|target| Command::Duplicate {
                 target,
@@ -155,7 +279,7 @@ pub(crate) fn commit_translation(
             })
             .collect()
     } else {
-        selected
+        targets
             .into_iter()
             .map(|target| Command::Move {
                 target,
@@ -167,7 +291,8 @@ pub(crate) fn commit_translation(
     };
     let summary = session.apply(&cmds).map_err(|e| e.to_string())?;
     if shift && !summary.created_ids.is_empty() {
-        session.set_selection(summary.created_ids);
+        let keep = summary.created_ids.len().min(primary_count);
+        session.set_selection(summary.created_ids.into_iter().take(keep));
     }
     Ok(true)
 }
@@ -352,4 +477,86 @@ pub(crate) fn selected_face_handle(
         normal: rface.normal_out,
         radius,
     })
+}
+
+impl crate::gui::tools::ToolController {
+    /// Confirms the active 2-point Clip (`X`) plane against the selected block(s) via `Command::ClipBlock`.
+    pub fn clip_confirm(
+        &mut self,
+        session: &mut Session,
+        ui_state: &EditorUiState,
+        camera: &Camera,
+        flip: bool,
+    ) -> Result<bool, String> {
+        let applied = clip_confirm_blocks(
+            &self.clip_points,
+            self.clip_view,
+            session,
+            ui_state,
+            camera,
+            flip,
+        )?;
+        if applied {
+            self.clip_points.clear();
+            self.clip_view = None;
+        }
+        Ok(applied)
+    }
+
+    /// Executes an authoritative `BAUPLAN.md` §8 shortcut action.
+    pub fn apply_shortcut(
+        &mut self,
+        session: &mut Session,
+        ui_state: &mut EditorUiState,
+        cameras: &mut omni_view::QuadCameras,
+        action: crate::gui::shortcuts::ShortcutAction,
+    ) -> Result<Option<crate::gui::chrome::UiAction>, String> {
+        crate::gui::tools_shortcuts::apply_shortcut_action(
+            session,
+            ui_state,
+            cameras,
+            action,
+            || self.cancel(),
+        )
+    }
+
+    /// Confirms the active `Clip (X)` plane or `Block -> Polygon` draft (`Enter`).
+    pub fn confirm_active_tool(
+        &mut self,
+        session: &mut Session,
+        ui_state: &EditorUiState,
+        camera: &Camera,
+        flip: bool,
+    ) -> Result<bool, String> {
+        if ui_state.tool == crate::gui::state::ToolKind::Block
+            && ui_state.block_preset == crate::gui::state::BlockShapePreset::Polygon
+        {
+            return self
+                .polygon
+                .commit(session, ui_state)
+                .map_err(|e| format!("Polygon: {e}"));
+        }
+        self.clip_confirm(session, ui_state, camera, flip)
+            .map_err(|e| format!("Clip: {e}"))
+    }
+
+    /// Builds visual overlays (`grid`, `box_preview`, `clip_plane_preview`, gizmo highlight,
+    /// live move preview, and red `.lin` leak line).
+    pub fn overlay_state(
+        &self,
+        session: &Session,
+        ui_state: &EditorUiState,
+        camera: &Camera,
+    ) -> omni_view::OverlayState {
+        crate::gui::tools_measure::build_overlay_state(
+            session,
+            ui_state,
+            camera,
+            &self.clip_points,
+            self.clip_view,
+            self.active_gizmo(),
+            self.gizmo_scale_hu,
+            &self.preview,
+        )
+    }
 }

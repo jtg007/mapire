@@ -48,6 +48,9 @@ pub struct PlayRequest {
     /// Keeps materials that are projected from three sides on flat ground, too.
     #[serde(default)]
     pub keep_projected_ground: bool,
+    /// Copies the finished map into the game folder (always done for `launch`).
+    #[serde(default = "default_true")]
+    pub deploy: bool,
     #[serde(default)]
     pub launch: bool,
     #[serde(default)]
@@ -70,6 +73,7 @@ impl Default for PlayRequest {
             custom_flags: CustomCompileFlags::default(),
             auto_pak: true,
             keep_projected_ground: false,
+            deploy: true,
             launch: false,
             launch_options: GameLaunchOptions::default(),
             game_dir: None,
@@ -288,7 +292,8 @@ impl PreparedPlayJob {
             lights_rad,
             auto_pak: self.req.auto_pak,
             search_roots: self.search_roots.clone(),
-            copy_to_game: profile != NativeCompileProfile::VbspOnly || self.req.launch,
+            copy_to_game: self.req.launch
+                || (self.req.deploy && profile != NativeCompileProfile::VbspOnly),
             map_name: Some(self.map_name.clone()),
             ..PlayCompileOptions::default()
         };

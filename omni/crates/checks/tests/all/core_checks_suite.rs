@@ -11,7 +11,7 @@ use omni_map::{Block, DisplacementGrid, Entity, Face, IoConnection, Map, Plane};
 
 fn make_clean_empires_starter() -> Map {
     let mut map = Map::new();
-    let (h, t) = (1024.0, 64.0);
+    let (h, t) = (3072.0, 64.0);
     let hull = [
         (
             "floor",
@@ -54,7 +54,7 @@ fn make_clean_empires_starter() -> Map {
         let mut blk = Block::from_aabb(id, min, max, mat).unwrap();
         if id == "floor" {
             for face in &mut blk.faces {
-                face.lightmap_scale = 32;
+                face.lightmap_scale = 64;
             }
         }
         map.blocks.push(blk);
@@ -570,4 +570,19 @@ fn narrow_gap_counts_only_where_a_tank_can_drive() {
         .fold(f64::INFINITY, f64::min);
     assert_eq!(gaps_at(floor), 1, "walls on the floor at {floor}");
     assert_eq!(gaps_at(floor + 300.0), 0, "parts high up on a machine");
+}
+
+#[test]
+fn waypoints_are_fine_once_npcs_walk_on_them() {
+    let mut map = make_clean_empires_starter();
+    map.entities.push(Entity::point("node", "info_node"));
+    let warned = |map: &Map| {
+        run_all_checks(map)
+            .findings
+            .iter()
+            .any(|f| f.code == "singleplayer_only_entities")
+    };
+    assert!(warned(&map), "without NPCs the waypoints do nothing");
+    map.entities.push(Entity::point("npc", "generic_actor"));
+    assert!(!warned(&map));
 }

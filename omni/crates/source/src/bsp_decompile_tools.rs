@@ -50,6 +50,28 @@ const NON_DETAIL_TOOLS: &[&str] = &[
     "toolstrigger",
 ];
 
+const CANONICAL_TOOLS: &[&str] = &[
+    "TOOLS/TOOLSAREAPORTAL",
+    "TOOLS/TOOLSBLACK",
+    "TOOLS/TOOLSBLOCKBULLETS",
+    "TOOLS/TOOLSBLOCKLIGHT",
+    "TOOLS/TOOLSCLIP",
+    "TOOLS/TOOLSCONTROLCLIP",
+    "TOOLS/TOOLSFOG",
+    "TOOLS/TOOLSHINT",
+    "TOOLS/TOOLSINVISIBLE",
+    "TOOLS/TOOLSINVISIBLELADDER",
+    "TOOLS/TOOLSNODRAW",
+    "TOOLS/TOOLSNPCCLIP",
+    "TOOLS/TOOLSORIGIN",
+    "TOOLS/TOOLSPLAYERCLIP",
+    "TOOLS/TOOLSSKIP",
+    "TOOLS/TOOLSSKYBOX",
+    "TOOLS/TOOLSSKYBOX2D",
+    "TOOLS/TOOLSSKYFOG",
+    "TOOLS/TOOLSTRIGGER",
+];
+
 pub(crate) fn mat_basename(mat: &str) -> String {
     let norm = mat.trim().replace('\\', "/").to_ascii_lowercase();
     norm.rsplit('/').next().unwrap_or("").to_owned()
@@ -66,16 +88,12 @@ pub(crate) fn canonical_tool_name(mat: &str) -> Option<&'static str> {
     if base == "toolsoccluder" {
         return Some("TOOLS/TOOLSOCCLUDER");
     }
-    if norm.starts_with("common/tools/") {
-        return match base {
-            "toolsnodraw" => Some("TOOLS/TOOLSNODRAW"),
-            "toolsinvisible" => Some("TOOLS/TOOLSINVISIBLE"),
-            "toolsoccluder" => Some("TOOLS/TOOLSOCCLUDER"),
-            "toolsareaportal" => Some("TOOLS/TOOLSAREAPORTAL"),
-            _ => None,
-        };
+    if !norm.starts_with("common/tools/") {
+        return None;
     }
-    None
+    // Old versions of the game had their own folder, which is gone.
+    let mut known = CANONICAL_TOOLS.iter().copied();
+    known.find(|tool| tool["TOOLS/".len()..].eq_ignore_ascii_case(base))
 }
 
 pub(crate) fn is_worldspawn_detail_brush(contents: u32, side_mats: &[String]) -> bool {
@@ -104,10 +122,10 @@ pub(crate) fn is_worldspawn_detail_brush(contents: u32, side_mats: &[String]) ->
 
 pub(crate) fn infer_tool_from_contents(contents: u32, owner_cls: &str) -> Option<&'static str> {
     let cls = owner_cls.trim().to_ascii_lowercase();
-    if NODRAW_VOLUME_CLASSES.contains(&cls.as_str()) {
-        return None;
-    }
-    if cls.starts_with("trigger_") || TRIGGER_LIKE_CLASSES.contains(&cls.as_str()) {
+    let shows_trigger_texture = NODRAW_VOLUME_CLASSES.contains(&cls.as_str());
+    if shows_trigger_texture {
+        // Only the clip textures stay invisible there, and they decide who can pass.
+    } else if cls.starts_with("trigger_") || TRIGGER_LIKE_CLASSES.contains(&cls.as_str()) {
         return Some("TOOLS/TOOLSTRIGGER");
     }
     if (contents & CONTENTS_AREAPORTAL) != 0 {

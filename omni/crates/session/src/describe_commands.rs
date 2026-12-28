@@ -20,7 +20,7 @@ use crate::describe_commands_overlay::{describe_command_overlay, expected_comman
 use crate::describe_commands_secret::{describe_command_secret, expected_command_shape_secret};
 use crate::error::SessionError;
 
-const COMMAND_TOPICS: &[&str] = &[
+pub(crate) const COMMAND_TOPICS: &[&str] = &[
     "room",
     "block",
     "object",
@@ -60,6 +60,7 @@ const COMMAND_TOPICS: &[&str] = &[
     "stamp_subtree",
     "create_displacement",
     "sculpt_displacement",
+    "shape_terrain",
     "subdivide_displacement",
     "stitch_displacements",
     "create_cave_shell",
@@ -170,11 +171,8 @@ pub(crate) fn describe_command(name: &str) -> Result<DescribeResult, SessionErro
             kind: "command".to_owned(),
             name: "all".to_owned(),
             summary: "Available commands and anchor reference.".to_owned(),
-            fields: Vec::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            example: None,
             topics: COMMAND_TOPICS.iter().map(|s| (*s).to_owned()).collect(),
+            ..DescribeResult::default()
         });
     }
 
@@ -518,9 +516,7 @@ pub(crate) fn describe_command(name: &str) -> Result<DescribeResult, SessionErro
         name: lower,
         summary: summary.to_owned(),
         fields,
-        inputs: Vec::new(),
-        outputs: Vec::new(),
         example: Some(example),
-        topics: Vec::new(),
+        ..DescribeResult::default()
     })
 }

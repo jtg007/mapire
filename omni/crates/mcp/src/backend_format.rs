@@ -1,9 +1,11 @@
 use omni_session::{
-    AutoFixSummary, CheckReport, CompileDeltaKind, IoAuditReport, IoSimResult, PlaySummary,
+    AutoFixSummary, CheckFinding, CheckReport, CompileDeltaKind, IoAuditReport, IoSimResult,
+    PlaySummary,
 };
 use serde_json::{Value, json};
 
 pub(crate) const MAX_CHECK_JSON_CHARS: usize = 1_680;
+const MAX_MESSAGE_CHARS: usize = 220;
 const MAX_SIM_TRACE: usize = 10;
 const MAX_SIM_STATES: usize = 8;
 
@@ -17,20 +19,41 @@ pub(crate) fn compact_check_json(
 ) -> (Value, usize) {
     const MAX_FINDINGS: usize = 6;
     let total_findings = report.findings.len();
-    let more = total_findings.saturating_sub(MAX_FINDINGS);
-    let compact_findings: Vec<Value> = report
-        .findings
+    // One entry per kind of finding: the rest of a kind only adds its targets.
+    let mut groups: Vec<Vec<&CheckFinding>> = Vec::new();
+    for finding in &report.findings {
+        match groups
+            .iter_mut()
+            .find(|g| g[0].code == finding.code && g[0].severity == finding.severity)
+        {
+            Some(group) => group.push(finding),
+            None => groups.push(vec![finding]),
+        }
+    }
+    let more: usize = groups.iter().skip(MAX_FINDINGS).map(Vec::len).sum();
+    let compact_findings: Vec<Value> = groups
         .iter()
         .take(MAX_FINDINGS)
-        .map(|f| {
-            let msg = truncate_str(&f.message_en, 110);
-            json!({
-                "code": f.code,
-                "severity": f.severity,
-                "message": msg,
-                "targets": f.target_ids.iter().take(4).collect::<Vec<_>>(),
-                "fixable": f.fix.is_some(),
-            })
+        .map(|group| {
+            let first = group[0];
+            let targets: Vec<&String> = group
+                .iter()
+                .flat_map(|f| f.target_ids.iter().take(4))
+                .take(6)
+                .collect();
+            let mut entry = json!({
+                "code": first.code,
+                "severity": first.severity,
+                "message": truncate_str(&first.message_en, MAX_MESSAGE_CHARS),
+                "targets": targets,
+                "fixable": group.iter().any(|f| f.fix.is_some()),
+            });
+            if group.len() > 1
+                && let Some(obj) = entry.as_object_mut()
+            {
+                obj.insert("count".to_owned(), json!(group.len()));
+            }
+            entry
         })
         .collect();
 
@@ -302,7 +325,11 @@ pub(crate) fn enforce_check_budget(val: &mut Value, sim: &IoSimResult, total_fin
                 && !arr.is_empty()
             {
                 arr.pop();
-                Some(arr.len())
+                let kept = arr
+                    .iter()
+                    .map(|entry| entry["count"].as_u64().unwrap_or(1) as usize)
+                    .sum();
+                Some(kept)
             } else {
                 None
             };
@@ -342,5 +369,14 @@ pub(crate) fn truncate_str(s: &str, max_chars: usize) -> String {
         )
     } else {
         s.to_owned()
+    }
+}
+
+/// Adds a list to an answer, but only when there is something in it.
+pub(crate) fn add_list(answer: &mut Value, key: &str, items: &[String]) {
+    if !items.is_empty()
+        && let Some(obj) = answer.as_object_mut()
+    {
+        obj.insert(key.to_owned(), json!(items));
     }
 }

@@ -85,12 +85,13 @@ fn describe_covers_all_paket_4b_commands_and_examples_execute() {
         );
     }
 
-    // Fallback hint lists the new commands on unrecognized command JSON.
-    let err = parse_commands_json(&json!([{"cmd": "nonexistent_4b_cmd"}]))
-        .expect_err("unknown command should fail");
-    let msg = err.to_string();
+    // A slightly wrong name leads to the real command.
     for cmd in ["arch_shape", "polygon_block", "build_recipe"] {
-        assert!(msg.contains(cmd), "fallback hint missing `{cmd}`: {msg}");
+        let typo = &cmd[..cmd.len() - 1];
+        let msg = parse_commands_json(&json!([{"cmd": typo}]))
+            .expect_err("misspelled command must fail")
+            .to_string();
+        assert!(msg.contains(cmd), "no hint to `{cmd}`: {msg}");
     }
 }
 

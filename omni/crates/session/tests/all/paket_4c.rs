@@ -117,11 +117,13 @@ fn describe_covers_all_paket_4c_commands_and_examples_execute() {
             .unwrap_or_else(|e| panic!("example for `{name}` failed: {e}"));
     }
 
-    let msg = parse_commands_json(&json!([{"cmd": "nonexistent_4c_cmd"}]))
-        .expect_err("unknown command")
-        .to_string();
     for name in ["face_edit", "wrap_face_uv", "surface_op"] {
-        assert!(msg.contains(name), "fallback hint missing `{name}`: {msg}");
+        // A slightly wrong name leads to the real command.
+        let typo = &name[..name.len() - 1];
+        let msg = parse_commands_json(&json!([{"cmd": typo}]))
+            .expect_err("misspelled command must fail")
+            .to_string();
+        assert!(msg.contains(name), "no hint to `{name}`: {msg}");
         let err = parse_commands_json(&json!([{"cmd": name}]))
             .expect_err("incomplete command")
             .to_string();

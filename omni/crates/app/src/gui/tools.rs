@@ -3,23 +3,18 @@ use std::sync::Arc;
 use glam::DVec3;
 use omni_mcp::GestureGate;
 use omni_session::{Aabb, Session};
-use omni_view::{
-    Camera, GizmoHandle, MeasureReadout, OverlayState, QuadCameras, ViewKind, snap_to_grid,
-};
+use omni_view::{Camera, GizmoHandle, MeasureReadout, ViewKind, snap_to_grid};
 
-use crate::gui::chrome::UiAction;
 use crate::gui::grounding::{compute_block_draw_start, place_entity_at_cursor};
-use crate::gui::shortcuts::ShortcutAction;
 use crate::gui::state::{BlockShapePreset, EditorUiState, ToolKind};
 use crate::gui::tools_drag::{
     ActiveDrag, begin_select_drag, commit_active_drag, pick_active_gizmo, update_drag_preview,
 };
 use crate::gui::tools_drag_cage::DragPreviewState;
 use crate::gui::tools_drag_subobj::handle_select_click;
-use crate::gui::tools_helpers::{clip_confirm_blocks, selection_reference_point};
-use crate::gui::tools_measure::{MeasureToolState, build_overlay_state};
+use crate::gui::tools_helpers::selection_reference_point;
+use crate::gui::tools_measure::MeasureToolState;
 use crate::gui::tools_polygon::{PolygonPreview, PolygonToolState};
-use crate::gui::tools_shortcuts::apply_shortcut_action;
 
 /// Interactive mouse/shortcut tool state machine routing EVERY mutation through `Session::apply`.
 ///
@@ -29,13 +24,13 @@ pub struct ToolController {
     gesture_gate: Arc<GestureGate>,
     active_drag: Option<ActiveDrag>,
     hovered_gizmo: Option<GizmoHandle>,
-    gizmo_scale_hu: f64,
+    pub(crate) gizmo_scale_hu: f64,
     pane_h_px: f64,
-    preview: DragPreviewState,
-    clip_points: Vec<DVec3>,
-    clip_view: Option<ViewKind>,
+    pub(crate) preview: DragPreviewState,
+    pub(crate) clip_points: Vec<DVec3>,
+    pub(crate) clip_view: Option<ViewKind>,
     measure: MeasureToolState,
-    polygon: PolygonToolState,
+    pub(crate) polygon: PolygonToolState,
 }
 
 impl ToolController {
@@ -514,80 +509,19 @@ impl ToolController {
             return Ok(false);
         };
         self.preview.clear();
-        let result = commit_active_drag(drag, session, ui_state, camera, norm, aspect, shift, ctrl);
+        let result = commit_active_drag(
+            drag,
+            session,
+            ui_state,
+            camera,
+            norm,
+            aspect,
+            self.pane_h_px,
+            self.gizmo_scale_hu,
+            shift,
+            ctrl,
+        );
         self.gesture_gate.end_gesture();
         result
-    }
-
-    /// Confirms the active 2-point Clip (`X`) plane against the selected block(s) via `Command::ClipBlock`.
-    pub fn clip_confirm(
-        &mut self,
-        session: &mut Session,
-        ui_state: &EditorUiState,
-        camera: &Camera,
-        flip: bool,
-    ) -> Result<bool, String> {
-        let applied = clip_confirm_blocks(
-            &self.clip_points,
-            self.clip_view,
-            session,
-            ui_state,
-            camera,
-            flip,
-        )?;
-        if applied {
-            self.clip_points.clear();
-            self.clip_view = None;
-        }
-        Ok(applied)
-    }
-
-    /// Executes an authoritative `BAUPLAN.md` §8 shortcut action.
-    pub fn apply_shortcut(
-        &mut self,
-        session: &mut Session,
-        ui_state: &mut EditorUiState,
-        cameras: &mut QuadCameras,
-        action: ShortcutAction,
-    ) -> Result<Option<UiAction>, String> {
-        apply_shortcut_action(session, ui_state, cameras, action, || self.cancel())
-    }
-
-    /// Confirms the active `Clip (X)` plane or `Block -> Polygon` draft (`Enter`).
-    pub fn confirm_active_tool(
-        &mut self,
-        session: &mut Session,
-        ui_state: &EditorUiState,
-        camera: &Camera,
-        flip: bool,
-    ) -> Result<bool, String> {
-        if ui_state.tool == ToolKind::Block && ui_state.block_preset == BlockShapePreset::Polygon {
-            return self
-                .polygon
-                .commit(session, ui_state)
-                .map_err(|e| format!("Polygon: {e}"));
-        }
-        self.clip_confirm(session, ui_state, camera, flip)
-            .map_err(|e| format!("Clip: {e}"))
-    }
-
-    /// Builds visual overlays (`grid`, `box_preview`, `clip_plane_preview`, gizmo highlight,
-    /// live move preview, and red `.lin` leak line).
-    pub fn overlay_state(
-        &self,
-        session: &Session,
-        ui_state: &EditorUiState,
-        camera: &Camera,
-    ) -> OverlayState {
-        build_overlay_state(
-            session,
-            ui_state,
-            camera,
-            &self.clip_points,
-            self.clip_view,
-            self.active_gizmo(),
-            self.gizmo_scale_hu,
-            &self.preview,
-        )
     }
 }

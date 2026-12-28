@@ -42,6 +42,10 @@ impl CellSpan {
 pub(crate) struct SpanAccum {
     spans: Vec<[CellSpan; MAX_SPANS_PER_CELL]>,
     span_len: Vec<u8>,
+    /// Parts from this height on are left out, see [`Self::lift_roofs`].
+    cut: Vec<i32>,
+    /// Underside of the highest roof players fit under.
+    roof: Vec<Option<i32>>,
 }
 
 impl SpanAccum {
@@ -50,7 +54,31 @@ impl SpanAccum {
         Self {
             spans: vec![[CellSpan::default(); MAX_SPANS_PER_CELL]; len],
             span_len: vec![0; len],
+            cut: vec![i32::MAX; len],
+            roof: vec![None; len],
         }
+    }
+
+    /// Starts over without the roofs found so far, to look into the rooms of a map that is one
+    /// large building. Returns `false` if most of the map lies in the open anyway.
+    pub(crate) fn lift_roofs(&mut self, solid: &[bool]) -> bool {
+        let count = solid.iter().filter(|s| **s).count();
+        let roofed = self.roof.iter().flatten().count();
+        if roofed * 5 < count * 3 {
+            return false;
+        }
+        for (cut, roof) in self.cut.iter_mut().zip(&mut self.roof) {
+            if let Some(height) = roof.take() {
+                *cut = height;
+            }
+        }
+        self.span_len.fill(0);
+        true
+    }
+
+    /// Whether a part that starts at height `lo` belongs to a lifted roof.
+    pub(crate) fn is_lifted(&self, idx: usize, lo: f32) -> bool {
+        lo.floor() as i32 >= self.cut[idx]
     }
 
     pub(crate) fn push_span(&mut self, idx: usize, new: CellSpan) {
@@ -102,7 +130,10 @@ impl SpanAccum {
                 }
             }
             len = w + 1;
-            *out = row[..len].windows(2).any(|w| w[1].is_roof_over(&w[0]));
+            let mut pairs = row[..len].windows(2).rev();
+            let roof = pairs.find(|w| w[1].is_roof_over(&w[0])).map(|w| w[1].lo);
+            self.roof[idx] = roof;
+            *out = roof.is_some();
         }
         drop_overhangs(tunnel_out);
     }

@@ -33,7 +33,7 @@ fn make_box(id: &str, lo: [f64; 3], hi: [f64; 3], mat: &str) -> Block {
 
 fn clean_starter() -> Map {
     let mut map = Map::new();
-    let (h, t) = (1024.0, 64.0);
+    let (h, t) = (3072.0, 64.0);
     let mut floor = make_box(
         "floor",
         [-h - t, -h - t, -t],
@@ -41,7 +41,7 @@ fn clean_starter() -> Map {
         "DEV/DEV_MEASUREGENERIC01B",
     );
     for f in &mut floor.faces {
-        f.lightmap_scale = 32;
+        f.lightmap_scale = 64;
     }
     map.blocks.push(floor);
     for (id, lo, hi) in [

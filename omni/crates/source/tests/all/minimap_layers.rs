@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use omni_map::{Block, DisplacementGrid, Map, Plane};
+use omni_map::{Block, DisplacementGrid, Entity, Map, Plane};
 use omni_source::{compute_minimap_overview, count_tunnel_cells};
 
 const HALF: f64 = 2048.0;
@@ -68,4 +68,58 @@ fn slanted_blocks_are_drawn_in_their_real_shape() {
     let half = tunnel_cells(vec![corner]);
     let share = half as f64 / full as f64;
     assert!((0.45..0.6).contains(&share), "{half} of {full} cells");
+}
+
+fn slab(id: &str, min: [f64; 3], max: [f64; 3], material: &str) -> Block {
+    let (min, max) = (DVec3::from_array(min), DVec3::from_array(max));
+    Block::from_aabb(id, min, max, material).expect("block")
+}
+
+#[test]
+fn the_roof_of_a_map_that_is_one_building_is_lifted() {
+    let mut map = Map::default();
+    let mut add = |id: &str, low: f64, high: f64| {
+        let block = slab(id, [-HALF, -HALF, low], [HALF, HALF, high], "concrete/a");
+        map.blocks.push(block);
+    };
+    add("floor", 0.0, 16.0);
+    add("ceiling", 256.0, 272.0);
+    add("roof", 512.0, 528.0);
+    let overview = compute_minimap_overview(&map, "emp_house_a1");
+    assert_eq!(count_tunnel_cells(&map, &overview), 0);
+}
+
+#[test]
+fn far_rooms_nobody_plays_in_and_the_outer_box_do_not_shrink_the_map() {
+    let mut map = Map::default();
+    let floor = slab(
+        "floor",
+        [-HALF, -HALF, -16.0],
+        [HALF, HALF, 0.0],
+        "concrete/a",
+    );
+    map.blocks.push(floor);
+    let start = Entity::point("start", "emp_info_player_nf").with_property("origin", "0 0 8");
+    map.entities.push(start);
+    let alone = compute_minimap_overview(&map, "emp_far_a1");
+    let far = [12_000.0, 12_000.0, 0.0];
+    map.blocks
+        .push(slab("room", far, [12_500.0, 12_500.0, 64.0], "concrete/a"));
+    let mut wall = slab(
+        "wall",
+        [-15_000.0; 3],
+        [-14_968.0, 15_000.0, 15_000.0],
+        "TOOLS/TOOLSSKYBOX",
+    );
+    wall.name = Some("outer_box_x_low".to_owned());
+    map.blocks.push(wall);
+    assert_eq!(compute_minimap_overview(&map, "emp_far_a1"), alone);
+    let camera = Entity::point("cam", "emp_info_player_imp");
+    map.entities
+        .push(camera.with_property("origin", "12200 12200 8"));
+    assert_ne!(
+        compute_minimap_overview(&map, "emp_far_a1"),
+        alone,
+        "a team plays there"
+    );
 }

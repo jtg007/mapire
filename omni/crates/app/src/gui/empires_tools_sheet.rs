@@ -1,4 +1,4 @@
-//! Non-modal inline "Empires-Bauraster & Vorlagen" / "Empires Build Grid & Templates" floating
+//! Non-modal inline "Bauplätze & Vorlagen" / "Build Sites & Templates" floating
 //! sheet (`Paket 6.1b`). Zero modal popups, zero banned glyphs, 100% AccessKit labels, fits `1280x720`.
 
 use egui::{
@@ -26,7 +26,7 @@ use crate::gui::theme;
 const SHEET_POS: (f32, f32) = (276.0, 54.0);
 const SHEET_MAX: (f32, f32) = (420.0, 610.0);
 
-/// Renders the non-modal floating "Empires-Bauraster & Vorlagen" sheet when open.
+/// Renders the non-modal floating "Bauplätze & Vorlagen" sheet when open.
 pub fn draw_empires_tools_sheet(
     ctx: &egui::Context,
     panel_rect: Rect,
@@ -72,10 +72,7 @@ fn draw_sheet_body(
     actions: &mut Vec<UiAction>,
 ) {
     let t = |d, e| if de { d } else { e };
-    let title = t(
-        "Empires-Bauraster & Vorlagen",
-        "Empires Build Grid & Templates",
-    );
+    let title = t("Bauplätze & Vorlagen", "Build Sites & Templates");
     Frame::NONE
         .fill(theme::SURFACE_CARD)
         .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
@@ -415,8 +412,16 @@ fn draw_camo_tab(
 
     let m = camo_skin_for_biome(biome);
     let m_lbl = if de { m.label_de() } else { m.label_en() };
+    let b_lbl = crate::gui::studio_53_state::biome_label(
+        biome,
+        if de {
+            crate::gui::i18n::Lang::De
+        } else {
+            crate::gui::i18n::Lang::En
+        },
+    );
     let hint = format!(
-        "{}: {biome:?} -> {m_lbl} ({})",
+        "{}: {b_lbl} -> {m_lbl} ({})",
         t("Aktives Biom", "Active biome"),
         m.as_u8()
     );
@@ -483,6 +488,7 @@ fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> bool {
     let prev = *checked;
     let resp = ui.checkbox(checked, RichText::new(label).size(10.5).color(theme::TEXT));
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *checked, label));
+    let _ = crate::gui::help_tips::with_help_tip(resp, ui, label);
     *checked != prev
 }
 
@@ -500,5 +506,5 @@ pub(crate) fn cta_button(ui: &mut Ui, cw: f32, label: &str, primary: bool) -> eg
             .min_size(vec2(cw, 28.0)),
     );
     r.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    r
+    crate::gui::help_tips::with_help_tip(r, ui, label)
 }

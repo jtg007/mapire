@@ -1,5 +1,5 @@
 //! Paket 6.3b UI state, actions, worker status, and `Ctrl+K` Quick Search integration for the
-//! non-modal "3D-Skybox, Atmosphäre & VIS" studio sheet.
+//! non-modal "Himmel, Wetter & Stimmung" studio sheet.
 
 use std::path::PathBuf;
 
@@ -17,7 +17,7 @@ pub const SEARCH_TOGGLE_WORLD_63B_SHEET_ID: &str = "__omni_63b:toggle_world_shee
 pub const SEARCH_BUILD_SKYBOX_RING_ID: &str = "__omni_63b:build_skybox_ring";
 pub const SEARCH_PLACE_VIS_HELPERS_ID: &str = "__omni_63b:place_vis_helpers";
 
-/// Active tab inside the non-modal "3D-Skybox, Atmosphäre & VIS" floating sheet.
+/// Active tab inside the non-modal "Himmel, Wetter & Stimmung" floating sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum World63bTab {
     #[default]
@@ -147,9 +147,9 @@ pub fn push_63b_search_hits(q: &str, de: bool, hits: &mut Vec<SearchHit>) {
     let entries = [
         (
             if de {
-                "3D-Skybox, Atmosphäre & VIS"
+                "Himmel, Wetter & Stimmung"
             } else {
-                "3D Skybox, Atmosphere & VIS"
+                "Sky, Weather & Mood"
             },
             if de {
                 "Panorama, Ring, detail.vbsp & Wetter"

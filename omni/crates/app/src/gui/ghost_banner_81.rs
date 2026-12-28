@@ -75,7 +75,9 @@ pub(crate) fn draw_ghost_banner(
                         .stroke(Stroke::new(1.0, theme::PLAY_BORDER))
                         .corner_radius(theme::RADIUS_SM)
                         .min_size(egui::vec2(0.0, 22.0));
-                        if ui.add(accept_btn).clicked() {
+                        if crate::gui::help_tips::with_help_tip(ui.add(accept_btn), ui, accept_lbl)
+                            .clicked()
+                        {
                             actions.push(UiAction::Action81(UiAction81::AcceptGhostPreview));
                         }
                         let discard_btn =
@@ -84,7 +86,13 @@ pub(crate) fn draw_ghost_banner(
                                 .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
                                 .corner_radius(theme::RADIUS_SM)
                                 .min_size(egui::vec2(0.0, 22.0));
-                        if ui.add(discard_btn).clicked() {
+                        if crate::gui::help_tips::with_help_tip(
+                            ui.add(discard_btn),
+                            ui,
+                            discard_lbl,
+                        )
+                        .clicked()
+                        {
                             actions.push(UiAction::Action81(UiAction81::DiscardGhostPreview));
                         }
                     });

@@ -7,7 +7,7 @@ use omni_mcp::{
     IpcClientBackend, IpcServer, LocalSessionBackend, McpBackend, default_window_endpoint,
     run_stdio_blocking,
 };
-use omni_session::{Session, SessionError};
+use omni_session::{CompilerTrial, Session, SessionError, rescue_bsp_to_project};
 
 use crate::gui::{GuiLaunchOptions, ViewLookProvider, run_gui};
 
@@ -150,6 +150,37 @@ pub(crate) fn exec_import<WOut: Write>(
         overview.entities,
     )
     .map_err(|err| format!("stdout write error: {err}"))
+}
+
+/// Turns a compiled `.bsp` into a repaired project and says what was repaired and what is left.
+pub(crate) fn exec_rescue<WOut: Write>(
+    bsp: &Path,
+    project_dir: &Path,
+    stdout: &mut WOut,
+) -> Result<(), String> {
+    let (session, outcome) = rescue_bsp_to_project(bsp, project_dir, &Default::default())?;
+    let overview = session.overview();
+    let mut lines = vec![format!(
+        "Restored {} ({} blocks, {} entities)",
+        project_dir.display(),
+        overview.blocks,
+        overview.entities,
+    )];
+    lines.extend(outcome.warnings.iter().map(|w| format!("note: {w}")));
+    let found = outcome.before.findings.iter();
+    lines.extend(found.map(|f| format!("found: {}", f.title_en)));
+    let left = outcome.after.findings.iter();
+    lines.extend(left.map(|f| format!("still open: {}", f.title_en)));
+    lines.push(match outcome.compiler {
+        CompilerTrial::Builds { closed_gaps: 0 } => "The map builds.".to_owned(),
+        CompilerTrial::Builds { closed_gaps } => {
+            format!("The map builds; {closed_gaps} hairline gap(s) between walls are closed.")
+        }
+        CompilerTrial::Leaks => "still open: the map has a hole (leak)".to_owned(),
+        CompilerTrial::Fails => "still open: the compiler stops with an error".to_owned(),
+        CompilerTrial::NotTried => "note: not built, the game was not found".to_owned(),
+    });
+    writeln!(stdout, "{}", lines.join("\n")).map_err(|err| format!("stdout write error: {err}"))
 }
 
 /// Connects to an already-open project owner via `owner.lock` IPC endpoint, or opens `dir` as

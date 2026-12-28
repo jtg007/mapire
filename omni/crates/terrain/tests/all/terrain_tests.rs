@@ -68,7 +68,7 @@ fn build_canonical_scenario() -> (HeightField, Vec<RoadSpline>, Vec<omni_map::En
 
 /// Pinned cross-platform blake3 digest (verified bit-identical on Linux and Windows/Wine).
 const EXPECTED_CANONICAL_DIGEST: &str =
-    "5e3124f5fdc074ea06ff41f1b67b06bc0fe344fc07759d8a452c16b5eb6bc24e";
+    "8bb49a35a1e5f3c37a6bce203743e928cb898ab8c65e80ede437de17448f43fb";
 
 #[test]
 fn deterministic_terrain_erosion_road_and_props_digest_matches_across_runs() {

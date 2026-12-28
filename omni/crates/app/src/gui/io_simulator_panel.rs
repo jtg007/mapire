@@ -144,7 +144,7 @@ pub(crate) fn draw_io_simulator_panel(
             let btn = egui::Button::new(RichText::new(run_lbl).color(theme::CTA_TEXT).strong())
                 .fill(theme::CTA_FILL)
                 .stroke(Stroke::new(1.0, theme::CTA_BORDER));
-            if ui.add(btn).clicked() {
+            if crate::gui::help_tips::with_help_tip(ui.add(btn), ui, run_lbl).clicked() {
                 actions.push(UiAction::Action42b(UiAction42b::RunIoSimulation));
             }
         });
@@ -229,7 +229,7 @@ pub(crate) fn draw_io_simulator_panel(
                     if res.trace.is_empty() {
                         ui.label(
                             RichText::new(if de {
-                                "(Keine Events ausgeloest)"
+                                "(Keine Ereignisse ausgelöst)"
                             } else {
                                 "(No events fired)"
                             })

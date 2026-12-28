@@ -1,6 +1,6 @@
 //! Source 2013 VMF importer converting parsed KeyValues into [`omni_map::Map`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -78,43 +78,15 @@ pub fn import_vmf(text: &str) -> Result<Map, VmfError> {
         ));
     }
 
-    separate_ids(&mut blocks, &mut entities);
-    Ok(Map {
+    let mut map = Map {
         world_properties,
         blocks,
         entities,
         visgroups,
         vmf_extra,
-    })
-}
-
-/// Gives every block and object its own editor ID.
-///
-/// A VMF may number blocks and objects apart, so one number can name a hill and a lamp. The first
-/// owner keeps it; the numbers written back to the VMF stay as they were.
-fn separate_ids(blocks: &mut [Block], entities: &mut [Entity]) {
-    let mut taken: HashSet<String> = HashSet::new();
-    let mut claim = |id: &mut String, kind: char| {
-        let mut n = 1;
-        let mut free = id.clone();
-        while !taken.insert(free.clone()) {
-            free = match n {
-                1 => format!("{kind}-{id}"),
-                _ => format!("{kind}-{id}-{n}"),
-            };
-            n += 1;
-        }
-        *id = free;
     };
-    for block in blocks {
-        claim(&mut block.id, 'b');
-    }
-    for entity in entities {
-        for block in &mut entity.blocks {
-            claim(&mut block.id, 'b');
-        }
-        claim(&mut entity.id, 'e');
-    }
+    map.separate_duplicate_ids();
+    Ok(map)
 }
 
 /// Read a UTF-8 VMF file from disk and import it into an [`omni_map::Map`].

@@ -19,7 +19,6 @@ const SP_ONLY_CLASSES: &[&str] = &[
     "info_node_air_hint",
     "info_node_climb",
     "point_viewcontrol",
-    "env_projectedtexture",
 ];
 
 const REQUIRED_EMPIRES_BASE: &[(&str, usize)] = &[
@@ -36,6 +35,18 @@ const REQUIRED_EMPIRES_BASE: &[(&str, usize)] = &[
     ("emp_resource_point_prop", 2),
     ("emp_info_player_imp", 4),
     ("emp_info_player_nf", 4),
+];
+
+/// Maps for soldiers alone, such as the official `con_` maps, have none of these.
+const ONLY_WITH_COMMANDER: &[&str] = &[
+    "emp_imp_commander",
+    "emp_nf_commander",
+    "emp_building_imp_barracks",
+    "emp_building_nf_barracks",
+    "emp_building_imp_refinery",
+    "emp_building_nf_refinery",
+    "emp_resource_point",
+    "emp_resource_point_prop",
 ];
 
 /// Run atmosphere/fog, required Empires entities, MP performance, and prop checks.
@@ -298,8 +309,17 @@ fn check_required_empires_entities(
         })
     };
 
+    // Teams on foot that fight for flags need no commander and nothing to build.
+    let has = |cls: &str| counts.contains_key(cls);
+    let is_on_foot = has("emp_cap_point")
+        && has("emp_info_player_nf")
+        && has("emp_info_player_imp")
+        && !counts
+            .keys()
+            .any(|c| ONLY_WITH_COMMANDER.contains(&c.as_str()));
+
     for &(cls, min_req) in REQUIRED_EMPIRES_BASE {
-        if spawns_at_barracks(cls) {
+        if spawns_at_barracks(cls) || is_on_foot && ONLY_WITH_COMMANDER.contains(&cls) {
             continue;
         }
         let actual = counts.get(cls).copied().unwrap_or(0);
@@ -352,12 +372,19 @@ fn check_required_empires_entities(
 fn check_mp_and_sp_entities(map: &Map, findings: &mut Vec<CheckFinding>) {
     let mut phys_mp = Vec::new();
     let mut sp_only = Vec::new();
+    // Walking NPCs (the Empires build still has them) find their way over info_node only.
+    let has_npcs = map.entities.iter().any(|ent| {
+        let cls = ent.classname.trim().to_ascii_lowercase();
+        cls == "generic_actor" || cls.starts_with("npc_")
+    });
 
     for ent in &map.entities {
         let cls = ent.classname.trim().to_ascii_lowercase();
         if cls == "prop_physics_multiplayer" {
             phys_mp.push(ent.id.clone());
-        } else if SP_ONLY_CLASSES.contains(&cls.as_str()) {
+        } else if SP_ONLY_CLASSES.contains(&cls.as_str())
+            && !(has_npcs && cls.starts_with("info_node"))
+        {
             sp_only.push(ent.id.clone());
         }
     }
@@ -385,11 +412,11 @@ fn check_mp_and_sp_entities(map: &Map, findings: &mut Vec<CheckFinding>) {
             category: CheckCategory::EmpiresRules,
             severity: Severity::Warning,
             message_en: format!(
-                "{} singleplayer-only entity/entities (info_node / point_viewcontrol / env_projectedtexture) do not belong in Empires MP.",
+                "{} singleplayer-only entity/entities (info_node without NPCs / point_viewcontrol) do not belong in Empires MP.",
                 sp_only.len()
             ),
             message_de: format!(
-                "{} Einzelspieler-Objekt(e) (info_node / point_viewcontrol / env_projectedtexture) gehören nicht in Empires-MP-Karten.",
+                "{} Einzelspieler-Objekt(e) (info_node ohne NPCs / point_viewcontrol) gehören nicht in Empires-MP-Karten.",
                 sp_only.len()
             ),
             target_ids: sp_only,

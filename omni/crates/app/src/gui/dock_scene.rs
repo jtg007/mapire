@@ -110,7 +110,7 @@ pub fn draw_scene_tab_body(
                 fg,
             );
         }
-        if resp.clicked() {
+        if crate::gui::help_tips::with_help_tip(resp, ui, lbl).clicked() {
             actions.push(act);
         }
     }
@@ -119,10 +119,8 @@ pub fn draw_scene_tab_body(
         Lang::De => "Entity-Bericht",
         Lang::En => "Entity Report",
     };
-    if ui
-        .add_sized([full_w, 22.0], egui::Button::new(report_lbl))
-        .clicked()
-    {
+    let rep_btn = ui.add_sized([full_w, 22.0], egui::Button::new(report_lbl));
+    if crate::gui::help_tips::with_help_tip(rep_btn, ui, report_lbl).clicked() {
         actions.push(UiAction::ToggleEntityReport);
     }
     ui.add_space(4.0);

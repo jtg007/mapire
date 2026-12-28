@@ -194,14 +194,7 @@ pub(crate) fn draw_prop_picker_body(
         } else {
             "omni_dock_skin"
         };
-        skin_stepper_capsule(
-            ui,
-            skin_salt,
-            &mut state.active_prop_skin,
-            max_skins,
-            skin_w,
-            de,
-        );
+        skin_stepper_capsule(ui, skin_salt, session, state, max_skins, skin_w);
     });
     ui.add_space(5.0);
 
@@ -211,7 +204,13 @@ pub(crate) fn draw_prop_picker_body(
         false,
         MAX_PICKER_ROWS,
     );
-    let footer_reserve = if shelf_grid { 0.0 } else { 46.0 };
+    let footer_reserve = if shelf_grid {
+        0.0
+    } else if state.prop_auto_companions {
+        118.0
+    } else {
+        92.0
+    };
     let list_h = (ui.available_height() - footer_reserve).max(40.0);
 
     let scroll_id = if shelf_grid {
@@ -260,7 +259,9 @@ pub(crate) fn draw_prop_picker_body(
     });
 
     if !shelf_grid {
-        ui.add_space(5.0);
+        ui.add_space(4.0);
+        crate::gui::prop_companions_ui::draw_prop_companion_picker_strip(ui, state);
+        ui.add_space(4.0);
         draw_selected_prop_footer(ui, state, session, inspected.as_ref());
     }
 }

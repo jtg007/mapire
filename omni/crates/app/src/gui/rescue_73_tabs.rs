@@ -1,13 +1,12 @@
-//! Tabs 1 & 2 (`BSP & Rescue` and `Smart Rebase`) for [`crate::gui::rescue_73_sheet`].
-//! Tab 3 lives in [`crate::gui::rescue_73_nav_tab`]. Zero modal popups, zero banned glyphs.
+//! Tab 2 (`Smart Rebase`) for [`crate::gui::rescue_73_sheet`]. Tab 1 lives in
+//! [`crate::gui::rescue_73_map_tab`], tab 3 in [`crate::gui::rescue_73_nav_tab`]. Zero modal popups, zero banned glyphs.
 
 use egui::{DragValue, RichText, Ui};
-use omni_session::{BspRescueSeverity, RebasePlan, Session, map_full_bounds, preview_smart_rebase};
+use omni_session::{RebasePlan, Session, map_full_bounds, preview_smart_rebase};
 
 use crate::gui::chrome::UiAction;
 use crate::gui::landscape_sheet::caption;
 use crate::gui::release_sheet::{drag_f64_field, telemetry_pill};
-use crate::gui::rescue_73_sheet::short_file_label;
 use crate::gui::studio_73_state::{
     DEFAULT_REBASE_LIMIT_HU, RebaseModeChoice, Rescue73State, UiAction73,
 };
@@ -24,176 +23,6 @@ struct RebasePreviewKey {
     keep_z: bool,
     limit_bits: u64,
     delta_bits: [u64; 3],
-}
-
-pub(crate) fn draw_bsp_rescue_tab(
-    ui: &mut Ui,
-    st: &mut Rescue73State,
-    cw: f32,
-    de: bool,
-    actions: &mut Vec<UiAction>,
-) {
-    let t = |d, e| if de { d } else { e };
-    let busy = st.is_busy();
-
-    caption(ui, t("BSP -> VMF DEKOMPILIERER", "BSP -> VMF DECOMPILER"));
-    let bsp_txt = short_file_label(
-        st.bsp_path.as_deref(),
-        t("Keine .bsp gewählt", "No .bsp selected"),
-    );
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let pw = (cw - 80.0).max(120.0);
-        telemetry_pill(
-            ui,
-            pw,
-            &bsp_txt,
-            theme::TEXT,
-            theme::SURFACE_INPUT,
-            theme::BORDER_INPUT,
-        );
-        if action_btn(ui, 74.0, ".bsp...", !busy, false).clicked() {
-            actions.push(UiAction::Action73(UiAction73::BrowseBspFile));
-        }
-    });
-    let half = ((cw - 8.0) * 0.5).max(110.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        ui.vertical(|ui| {
-            ui.set_width(half);
-            checkbox(
-                ui,
-                &mut st.decompile_opts.include_displacements,
-                "Displacements",
-            );
-            checkbox(ui, &mut st.decompile_opts.include_overlays, "Overlays");
-        });
-        ui.vertical(|ui| {
-            ui.set_width(half);
-            checkbox(ui, &mut st.decompile_opts.include_static_props, "Props");
-            checkbox(ui, &mut st.decompile_opts.extract_pakfile_assets, "Pakfile");
-        });
-    });
-    let can_decompile = !busy && st.bsp_path.is_some();
-    if action_btn(
-        ui,
-        cw,
-        t(
-            "BSP -> VMF dekompilieren & öffnen",
-            "Decompile & Open BSP -> VMF",
-        ),
-        can_decompile,
-        true,
-    )
-    .clicked()
-    {
-        actions.push(UiAction::Action73(UiAction73::DecompileAndOpenBsp));
-    }
-    if let Some(ref ds) = st.last_decompile_stats {
-        let txt = format!(
-            "Brushes: {} | Disp: {} | Ent: {} | Props: {}",
-            ds.world_brushes + ds.detail_brushes + ds.entity_brushes,
-            ds.displacements,
-            ds.entities,
-            ds.static_props
-        );
-        telemetry_pill(
-            ui,
-            cw,
-            &txt,
-            theme::SUCCESS_TEXT,
-            theme::SUCCESS_BG,
-            theme::SUCCESS_BORDER,
-        );
-    }
-
-    ui.add_space(4.0);
-    caption(ui, t("1-KLICK BSP-RESCUE", "1-CLICK BSP RESCUE"));
-    let finding_count = st
-        .rescue_report
-        .as_ref()
-        .map_or(0, |rep| rep.findings.len());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let btn_w = ((cw - 6.0) * 0.5).max(110.0);
-        if action_btn(ui, btn_w, t("Analysieren", "Analyze"), !busy, false).clicked() {
-            actions.push(UiAction::Action73(UiAction73::AnalyzeBspRescue));
-        }
-        if action_btn(
-            ui,
-            btn_w,
-            t("1-Klick BSP-Rescue", "1-Click BSP Rescue"),
-            finding_count > 0 && !busy,
-            true,
-        )
-        .clicked()
-        {
-            actions.push(UiAction::Action73(UiAction73::ApplyBspRescue));
-        }
-    });
-    if let Some(ref rep) = st.rescue_report {
-        if rep.findings.is_empty() {
-            telemetry_pill(
-                ui,
-                cw,
-                t("0 Befunde - Karte ist sauber", "0 findings - map is clean"),
-                theme::SUCCESS_TEXT,
-                theme::SUCCESS_BG,
-                theme::SUCCESS_BORDER,
-            );
-        } else {
-            for f in &rep.findings {
-                let (bg, br, fg, tag) = match f.severity {
-                    BspRescueSeverity::Error => (
-                        theme::ERROR_BG,
-                        theme::ERROR_BORDER,
-                        theme::ERROR_TEXT,
-                        "ERR",
-                    ),
-                    BspRescueSeverity::Warning => {
-                        (theme::WARN_BG, theme::WARN_BORDER, theme::WARN_TEXT, "WARN")
-                    }
-                };
-                let title = if de { &f.title_de } else { &f.title_en };
-                let detail = if de { &f.detail_de } else { &f.detail_en };
-                pill_box(ui, cw, bg, br, 3, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("[{tag} x{}] {title}", f.count))
-                                .size(10.0)
-                                .color(fg)
-                                .strong(),
-                        )
-                        .wrap(),
-                    );
-                    ui.add(egui::Label::new(RichText::new(detail).size(9.5).color(fg)).wrap());
-                });
-            }
-        }
-    }
-
-    caption(ui, t("REPARATUR-OPTIONEN", "REPAIR OPTIONS"));
-    let o = &mut st.rescue_options;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        ui.vertical(|ui| {
-            ui.set_width(half);
-            checkbox(ui, &mut o.downsample_power4, "Power-4 -> Power-3");
-            checkbox(ui, &mut o.fix_rockcliff_skin0, "rockcliff Skin 0 -> 2");
-            checkbox(ui, &mut o.fix_fog_farz, "Fog farz >= 49152");
-            checkbox(ui, &mut o.unstick_spawns, "Spawns +8 HU");
-        });
-        ui.vertical(|ui| {
-            ui.set_width(half);
-            checkbox(
-                ui,
-                &mut o.fix_banned_props,
-                t("Verbotene Props", "Banned props"),
-            );
-            checkbox(ui, &mut o.prune_micro_brushes, "Micro-Brushes");
-            checkbox(ui, &mut o.sync_sky_camera_fog, "sky_camera 1:1");
-        });
-    });
 }
 
 pub(crate) fn draw_smart_rebase_tab(

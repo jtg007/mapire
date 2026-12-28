@@ -3,18 +3,23 @@
 //! Strictly depends only on `omni-map` (+ `glam`, `serde`, `serde_json`) with zero `std::fs`.
 
 pub mod atmo_vis_checks;
+mod base_room;
 pub mod battlefield_checks;
 mod build_grid_checks;
-pub mod edicts;
+pub mod common_mistakes;
+mod edicts;
 pub mod empires;
 pub mod empires_fgd_traps;
+pub mod fgd_ghosts;
 pub mod fgd_schema;
 pub mod model;
 pub mod mprefab_checks;
 mod opt_checks;
 pub mod overlay_checks;
 pub mod prop_bake_checks;
-pub mod spawn_stuck;
+mod prop_solidity;
+mod shadow_direction;
+mod spawn_stuck;
 pub mod symmetry_economy_checks;
 mod terrain_light;
 mod vehicle_passages;
@@ -62,6 +67,7 @@ pub fn run_all_checks_with_context(
     empires::check_empires_rules_with_context(map, config, ctx, &mut findings);
     empires_fgd_traps::check_empires_fgd_traps(map, &mut findings);
     build_grid_checks::check_build_grid_and_camo(map, ctx, &mut findings);
+    base_room::check_base_room(map, ctx, &mut findings);
     fgd_schema::check_fgd_schema_and_dynamic_lights(map, ctx, &mut findings);
     vis_and_leaks::check_vis_and_leaks(map, config, &mut findings);
     voxel_and_portals::check_voxel_and_portals(map, &mut findings);
@@ -70,12 +76,15 @@ pub fn run_all_checks_with_context(
     vehicles_and_balance::check_vehicles_and_balance(map, &mut findings);
     water_and_roads::check_water_and_roads(map, &mut findings);
     terrain_light::check_terrain_too_steep_for_light(map, &mut findings);
+    common_mistakes::check_common_mistakes(map, &mut findings);
+    shadow_direction::check_shadow_direction(map, &mut findings);
     overlay_checks::check_overlay_surfaces(map, &mut findings);
     findings.extend(atmo_vis_checks::check_atmo_vis_63b(map));
     battlefield_checks::check_battlefield(map, &mut findings);
     opt_checks::check_map_optimization(map, ctx, &mut findings);
     findings.extend(mprefab_checks::check_mprefab_rules(map));
     findings.extend(prop_bake_checks::check_prop_bake_rules(map));
+    prop_solidity::check_mixed_solidity(map, &mut findings);
 
     let overall = findings
         .iter()

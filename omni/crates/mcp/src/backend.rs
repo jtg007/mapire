@@ -3,12 +3,13 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use omni_session::{
     CheckFocus, EmpiresSimScenario, FindMode, LookProvider, Session, audit_io_logic_offlock,
-    is_pure_chalk_commands_json, run_checks_offlock, simulate_io_offlock,
+    run_checks_offlock, simulate_io_offlock,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::backend_file::{IpcClientBackend, execute_file_op};
+use crate::agent_steps::{AgentStep, AgentSteps};
+use crate::backend_file::{IpcClientBackend, execute_file_op, rescue_old_map};
 use crate::backend_format::{MAX_CHECK_JSON_CHARS, compact_check_json, compact_play_json};
 use crate::backend_format_81::{
     enforce_json_cap, format_focused_check, format_raycast_find_offlock,
@@ -16,7 +17,11 @@ use crate::backend_format_81::{
 };
 use crate::error::McpBridgeError;
 use crate::ghost_preview::AgentGhostPreview;
+use crate::new_findings::KnownFindings;
 use crate::protocol::{FileOp, ToolRequest};
+
+/// Room for one `find` result when the caller sets `limit`.
+const MAX_FIND_ITEM_CHARS: usize = 170;
 
 /// Synchronization gate allowing the UI (Paket 2.8) to hold incoming mutating MCP commands
 /// until an active mouse drag or interactive gesture finishes.
@@ -96,6 +101,8 @@ pub struct LocalSessionBackend {
     pub(crate) ghost_preview: Mutex<Option<AgentGhostPreview>>,
     pub(crate) next_preview_id: AtomicU64,
     pub(crate) activity: Mutex<ActivityState>,
+    pub(crate) steps: AgentSteps,
+    pub(crate) findings: KnownFindings,
 }
 
 impl LocalSessionBackend {
@@ -114,6 +121,8 @@ impl LocalSessionBackend {
             ghost_preview: Mutex::new(None),
             next_preview_id: AtomicU64::new(0),
             activity: Mutex::new(ActivityState::default()),
+            steps: AgentSteps::default(),
+            findings: KnownFindings::default(),
         }
     }
 
@@ -181,6 +190,11 @@ impl LocalSessionBackend {
         }
     }
 
+    /// Finished steps since the last call.
+    pub fn take_agent_steps(&self) -> Vec<AgentStep> {
+        self.steps.take()
+    }
+
     pub fn undo_last_agent_step(&self) -> Result<bool, McpBridgeError> {
         let mut act = self.activity.lock().unwrap_or_else(|e| e.into_inner());
         let Some(expected_depth) = act.last_agent_undo_depth else {
@@ -205,6 +219,14 @@ impl LocalSessionBackend {
     }
 
     fn end_activity(&self, tool_name: &str, summary: String, agent_undo_depth: Option<usize>) {
+        let failed = summary.starts_with("Error: ");
+        if failed || tool_name != "apply" {
+            self.steps.push(AgentStep {
+                tool: tool_name.to_owned(),
+                failed,
+                ..AgentStep::default()
+            });
+        }
         let mut act = self.activity.lock().unwrap_or_else(|e| e.into_inner());
         act.active_tool = None;
         act.last_tool = Some(tool_name.to_owned());
@@ -309,7 +331,9 @@ impl LocalSessionBackend {
                             Value::String(format!("... and {} more", result.more)),
                         );
                     }
-                    enforce_json_cap(&mut val, MAX_CHECK_JSON_CHARS);
+                    // Who asks for a longer list gets it; the default answer stays short.
+                    let cap = query.limit.unwrap_or(0) * MAX_FIND_ITEM_CHARS;
+                    enforce_json_cap(&mut val, cap.max(MAX_CHECK_JSON_CHARS));
                     Ok((val, summary, None))
                 }
             },
@@ -330,16 +354,40 @@ impl LocalSessionBackend {
             }
             ToolRequest::Apply { commands } => self.execute_apply(commands, false),
             ToolRequest::ApplyPreview { commands } => self.execute_apply(commands, true),
-            ToolRequest::File { op, path, starter } => {
-                let val = {
+            ToolRequest::File {
+                op,
+                path,
+                starter,
+                terrain,
+            } => {
+                let run = || {
                     let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
-                    execute_file_op(&mut guard, op, path.as_deref(), starter.as_deref())?
+                    let (path, starter) = (path.as_deref(), starter.as_deref());
+                    execute_file_op(&mut guard, op, path, starter, terrain.as_ref())
+                };
+                let val = if op == FileOp::Rescue {
+                    // Takes seconds, so the open map stays usable until the new one is ready.
+                    let (rescued, val) = rescue_old_map(path.as_deref())?;
+                    let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+                    let (endpoint, is_headless) = guard.owner_ipc();
+                    *guard = rescued;
+                    let _ = guard.set_owner_ipc_endpoint(endpoint, is_headless);
+                    val
+                } else if op == FileOp::ImportHeightmap {
+                    self.with_new_findings(run)?
+                } else {
+                    run()?
                 };
                 if matches!(
                     op,
-                    FileOp::New | FileOp::NewEmpires | FileOp::Open | FileOp::ImportVmf
+                    FileOp::New
+                        | FileOp::NewEmpires
+                        | FileOp::Open
+                        | FileOp::ImportVmf
+                        | FileOp::Rescue
                 ) {
                     let _ = self.discard_ghost_preview();
+                    self.findings.forget();
                 }
                 Ok((val, format!("file({op:?})"), None))
             }
@@ -436,6 +484,7 @@ impl LocalSessionBackend {
                     let (applied_fix, undo_depth) = if auto_fix {
                         let fx =
                             guard.apply_suggested_fixes_with_grid(eff_players, eff_grid, None)?;
+                        self.findings.forget();
                         let depth = (fx.commands_run > 0).then_some(fx.undo_depth);
                         (Some(fx), depth)
                     } else {
@@ -520,33 +569,5 @@ impl LocalSessionBackend {
                 Ok((val, "Handed over to GUI window".to_owned(), None))
             }
         }
-    }
-
-    fn execute_apply(
-        &self,
-        commands: Value,
-        preview: bool,
-    ) -> Result<(Value, String, Option<usize>), McpBridgeError> {
-        let stage = (preview || self.is_preview_mode()) && !is_pure_chalk_commands_json(&commands);
-        if stage {
-            let staged = self.stage_ghost_preview(commands)?;
-            let summary = format!("preview #{} ({})", staged.preview_id, staged.summary);
-            let val = serde_json::to_value(staged)
-                .map_err(|e| McpBridgeError::Protocol(format!("serialize preview: {e}")))?;
-            return Ok((val, summary, None));
-        }
-        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
-        let applied = guard.apply_json(&commands)?;
-        let prev_undo = guard.history().undo_len();
-        let summary = format!(
-            "+{} ~{} -{}",
-            applied.created_ids.len(),
-            applied.modified_ids.len(),
-            applied.deleted_ids.len()
-        );
-        let undo_depth = (!is_pure_chalk_commands_json(&commands)).then_some(prev_undo);
-        let val = serde_json::to_value(applied)
-            .map_err(|e| McpBridgeError::Protocol(format!("serialize apply: {e}")))?;
-        Ok((val, summary, undo_depth))
     }
 }

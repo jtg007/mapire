@@ -377,8 +377,8 @@ fn tie_popover_guardian_structural_grid_and_rest_chrome_kittest() {
         .query_all_by_role(egui::accesskit::Role::Button)
         .collect();
     assert_eq!(mref.borrow().fixed_rest_controls, EXPECTED_REST_CONTROLS);
-    // 8 pre-existing Build-tab catalog/palette buttons + 1 Paket 5.2 "Insert Landscape" card.
-    assert_eq!(btns.len(), EXPECTED_REST_CONTROLS + 9);
+    // The Build tab only adds its four Empires building blocks.
+    assert_eq!(btns.len(), EXPECTED_REST_CONTROLS + 4);
 }
 
 #[test]

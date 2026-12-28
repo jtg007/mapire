@@ -11,7 +11,7 @@ use crate::gui::dock_cards::dock_eyebrow;
 use crate::gui::i18n::{Lang, UiStrings};
 use crate::gui::state::EditorUiState;
 use crate::gui::studio_63b_state::UiAction63b;
-use crate::gui::studio_controls::studio_search_bar;
+use crate::gui::studio_controls::{studio_search_bar, truncate_to_width};
 use crate::gui::theme;
 
 const WELL_BG: Color32 = Color32::from_rgb(0x16, 0x18, 0x1E);
@@ -52,15 +52,19 @@ pub fn draw_world_skybox_picker(
             {
                 actions.push(UiAction::Action63b(UiAction63b::OpenCustomSkyboxEditor));
             }
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(format!("{}", skies.len()))
-                    .size(9.5)
-                    .color(theme::TEXT_MUTED),
-            );
         });
     });
     ui.add_space(2.0);
+
+    // One row with the sky of this map. The long list only shows up when it is wanted.
+    let open = state.skybox_list_open;
+    if current_sky_row(ui, &active_sky, open, de).clicked() {
+        state.skybox_list_open = !open;
+    }
+    if !state.skybox_list_open {
+        return;
+    }
+    ui.add_space(4.0);
 
     studio_search_bar(
         ui,
@@ -113,6 +117,49 @@ pub fn draw_world_skybox_picker(
                     }
                 });
         });
+}
+
+fn current_sky_row(ui: &mut Ui, sky: &str, open: bool, de: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    let label = if de { "Himmel wählen" } else { "Choose Sky" };
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, label));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let (bg, border) = if resp.hovered() {
+            (theme::SURFACE_HOVER, theme::BORDER_STRONG)
+        } else {
+            (WELL_BG, WELL_BORDER)
+        };
+        let stroke = Stroke::new(1.0, border);
+        p.rect(rect, 6.0, bg, stroke, egui::StrokeKind::Inside);
+        p.circle_filled(
+            pos2(rect.left() + 12.0, rect.center().y),
+            4.0,
+            skybox_swatch_meta(sky).0,
+        );
+        let font = FontId::proportional(11.5);
+        p.text(
+            pos2(rect.left() + 22.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            truncate_to_width(p, sky, &font, (rect.width() - 46.0).max(40.0)),
+            font,
+            theme::TEXT_TITLE,
+        );
+        fold_arrow(p, pos2(rect.right() - 13.0, rect.center().y), open);
+    }
+    resp.on_hover_text(label)
+}
+
+/// Small painted arrow: down while folded out, otherwise to the right.
+pub(crate) fn fold_arrow(p: &egui::Painter, c: egui::Pos2, open: bool) {
+    let arrow = if open {
+        [vec2(-5.0, -2.5), vec2(0.0, 2.5), vec2(5.0, -2.5)]
+    } else {
+        [vec2(-2.5, -5.0), vec2(2.5, 0.0), vec2(-2.5, 5.0)]
+    };
+    let line = Stroke::new(1.6, theme::TEXT_MUTED);
+    p.line_segment([c + arrow[0], c + arrow[1]], line);
+    p.line_segment([c + arrow[1], c + arrow[2]], line);
 }
 
 fn custom_skybox_pill_btn(ui: &mut Ui, label: &str, active: bool) -> egui::Response {

@@ -63,7 +63,12 @@ pub(crate) fn filter_chip_grid_with_tooltips<T: Copy + PartialEq>(
                         picked = Some(cat);
                         ui.ctx().request_repaint();
                     }
-                    if let Some(tip) = tooltip_fn(cat) {
+                    if let Some(tip) = tooltip_fn(cat).or_else(|| {
+                        crate::gui::help_tips::control_help_tooltip(
+                            lbl,
+                            crate::gui::help_tips::ui_help_lang(ui),
+                        )
+                    }) {
                         let _ = resp.on_hover_text(tip);
                     }
                 }
@@ -121,7 +126,12 @@ pub(crate) fn filter_chip_grid_with_tooltips<T: Copy + PartialEq>(
                 picked = Some(cat);
                 ui.ctx().request_repaint();
             }
-            if let Some(tip) = tooltip_fn(cat) {
+            if let Some(tip) = tooltip_fn(cat).or_else(|| {
+                crate::gui::help_tips::control_help_tooltip(
+                    lbl,
+                    crate::gui::help_tips::ui_help_lang(ui),
+                )
+            }) {
                 let _ = resp.on_hover_text(tip);
             }
         }

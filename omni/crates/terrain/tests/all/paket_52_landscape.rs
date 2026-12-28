@@ -14,27 +14,27 @@ use omni_terrain::{
 const EXPECTED_ARCHETYPE_HASHES: [(LandscapeArchetype, &str); 6] = [
     (
         LandscapeArchetype::Canyon,
-        "b3391e35aa8f696088798b3c3cc72665d41fd80f0f799015a5d92d75e8097b11",
+        "af7a3d0201a66faf6aa530125aa1cc5b0b0da91099ab48f74df7271fa1eee45b",
     ),
     (
         LandscapeArchetype::Coast,
-        "8f3b0ffb5ea50f0259472f2ea1800b7cb27edf145ba3c8c317ec790ccc3a4952",
+        "236cc984629a4989225f0b2a67522eb90110f09dcaa7a2a2ffebddc6fd275a8b",
     ),
     (
         LandscapeArchetype::Islands,
-        "1f5aa03ee05f7cc5c1b8eb06f6ca8ee91ac3996c40e5f04b722405059dc8a7bf",
+        "6eb1e4048b455dcc9083c1248d9af7413e6aae242af83069153df3056a1623c0",
     ),
     (
         LandscapeArchetype::Highlands,
-        "d604ff53203ca93ca64e9009dfbbd4af40a86e7957f12e4292c455f7a334de15",
+        "87fdb135bbcd7ca098fe4ddf277ccf400b747107e7b3ddad0a64ced7f1574dbd",
     ),
     (
         LandscapeArchetype::Mesa,
-        "d0e151183f4cdfdb07d31aac4084d3452fd84348d6c9578176e28bb00db74c2c",
+        "5c8240fb544ed81e2acbc61d7548cba658322c97b7a042208053aa8dde0e6231",
     ),
     (
         LandscapeArchetype::MountainFortress,
-        "e538aa2e885081e003ea6421426d4e7e85fbc34457e7a3d375094be67732ab8a",
+        "541af8aa2f3d9293dadf5b841dc906403e4cf83978681034cc7487d4f75c2834",
     ),
 ];
 

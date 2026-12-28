@@ -308,9 +308,14 @@ fn playtest_invariants_de_en_shortcuts_optics_and_ctrl_k() {
         h.run_steps(2);
         assert_invariants(&h, "rest");
 
-        // Verify Welt dock card optics checkboxes & live sync to ViewLookProvider.
-        h.state_mut().0.ui_state.dock_tab = DockTab::World;
-        h.run_steps(2);
+        // The display menu above the 3D view holds the optics, in sync with ViewLookProvider.
+        h.get_by_label(if lang == Lang::De {
+            "Textur"
+        } else {
+            "Textured"
+        })
+        .click();
+        h.run_steps(3);
         assert!(h.query_by_label(sun_lbl).is_some(), "missing `{sun_lbl}`");
         assert!(
             h.query_by_label(light_lbl).is_some(),

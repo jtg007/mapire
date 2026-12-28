@@ -210,7 +210,10 @@ async fn token_budget_and_five_call_room_with_real_vbsp_seal() {
     assert!(!is_err, "apply failed: {apply_val}");
     assert_eq!(apply_val["created_ids"].as_array().map(Vec::len), Some(7));
     assert_eq!(apply_val["undo_depth"], json!(1));
-    assert!(apply_val["selection"].is_array());
+    assert!(
+        apply_val.get("selection").is_none(),
+        "an empty selection costs tokens and is left out"
+    );
     let apply_chars = serde_json::to_string(&apply_val).unwrap().len();
     assert!(
         apply_chars <= 1_680,
@@ -349,7 +352,7 @@ async fn atomic_rollback_find_truncation_and_non_destructive_vmf_guard() {
     assert_eq!(found["items"].as_array().map(Vec::len), Some(2));
     assert_eq!(found["more"], json!(4));
     assert_eq!(found["note"], json!("... and 4 more"));
-    assert!(found["selection"].is_array());
+    assert!(found.get("selection").is_none());
 
     // Non-destructive VMF rule via MCP `file` tool.
     let (_, is_err, _) = client

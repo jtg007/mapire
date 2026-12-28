@@ -44,6 +44,7 @@ mod exec_recipes_gate;
 mod exec_secret_portal;
 mod exec_secret_weapons;
 mod exec_shape;
+mod exec_shape_terrain;
 mod exec_symmetry_62;
 mod exec_symmetry_62_part;
 mod exec_vertex;
@@ -82,6 +83,8 @@ mod tests_motion;
 #[cfg(test)]
 mod tests_secret_weapons;
 #[cfg(test)]
+mod tests_shape_terrain;
+#[cfg(test)]
 mod tests_world_dressing;
 #[cfg(test)]
 mod tests_zones_sym_62;
@@ -101,6 +104,7 @@ pub use exec_commander_switch::{
     CommanderSwitchLinks, default_press_input, plan_commander_switch_links,
 };
 pub use exec_entity_ops::{DynamicLightConversionPreview, preview_dynamic_light_conversion};
+pub use exec_shape_terrain::ShapeTerrainSpec;
 pub use history::{ApplyOutcome, History};
 pub use ids::{canonical_map_hash, canonical_map_json};
 pub use omni_map::{

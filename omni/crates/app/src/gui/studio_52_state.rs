@@ -45,6 +45,8 @@ pub struct LandscapeGenState {
     pub synthesize_textures: bool,
     pub custom_heightmap: Option<CustomHeightmapGrid>,
     pub custom_heightmap_name: Option<String>,
+    /// How strongly water and falling rock shape a loaded picture, 0..=1.
+    pub heightmap_weather: f64,
     pub last_pockets: Vec<ResolvedPocket>,
 }
 
@@ -70,6 +72,7 @@ impl Default for LandscapeGenState {
             synthesize_textures: false,
             custom_heightmap: None,
             custom_heightmap_name: None,
+            heightmap_weather: 0.5,
             last_pockets: Vec::new(),
         }
     }
@@ -112,12 +115,13 @@ impl LandscapeGenState {
             amplitude_hu,
             self.seed,
         );
-        let corridors = if self.add_corridors {
+        // A picture already shows where the land is flat; nothing is carved into it.
+        let corridors = if self.add_corridors && self.custom_heightmap.is_none() {
             network.corridors()
         } else {
             Vec::new()
         };
-        let pockets = if self.add_pockets {
+        let pockets = if self.add_pockets && self.custom_heightmap.is_none() {
             network.pockets()
         } else {
             Vec::new()
@@ -178,6 +182,9 @@ pub enum UiAction52 {
     InsertLandscape,
     PickCustomHeightmap,
     ClearCustomHeightmap,
+    /// Bring the terrain of the map to the loaded picture instead of adding a landscape.
+    ReshapeTerrain,
+    ExportHeightmap,
     StitchTerrainToStructures,
 }
 

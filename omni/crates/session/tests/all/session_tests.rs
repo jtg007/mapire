@@ -379,3 +379,70 @@ fn opening_a_missing_project_leaves_no_folder_behind() {
     assert!(Session::open(&dir).is_err());
     assert!(!dir.exists());
 }
+
+#[test]
+fn opening_legacy_project_with_colliding_block_and_entity_ids_separates_them() {
+    let tmp = TempDir::new("legacy_dup_ids");
+    let proj_dir = tmp.path().join("legacy.mapire");
+
+    let mut sess = Session::new_in(&proj_dir).expect("create project");
+    let sum = sess
+        .apply_json(&json!([
+            {"cmd": "block", "name": "ground", "origin": [0, 0, -64], "size": [512, 512, 64], "material": "DEV/DEV_MEASUREGENERIC01B"},
+            {"cmd": "object", "name": "lamp", "classname": "prop_static", "origin": [128, 128, 0], "properties": {"model": "models/props_c17/lamppost03a_on.mdl"}}
+        ]))
+        .expect("create ground and lamp");
+    let orig_block_id = sum.created_ids[0].clone();
+    let orig_lamp_id = sum.created_ids[1].clone();
+    sess.save().expect("save baseline");
+    drop(sess);
+
+    // Simulate a legacy pre-dedup VMF import where both the world block and lamppost share id "184".
+    let blocks_path = proj_dir.join("blocks.jsonl");
+    let objects_path = proj_dir.join("objects.jsonl");
+    let mut blk_val: serde_json::Value = serde_json::from_str(
+        fs::read_to_string(&blocks_path)
+            .expect("read blocks.jsonl")
+            .trim(),
+    )
+    .expect("parse block json");
+    blk_val["id"] = json!("184");
+    blk_val["vmf_solid_id"] = json!(184);
+    fs::write(&blocks_path, format!("{blk_val}\n")).expect("rewrite blocks.jsonl");
+
+    let mut obj_val: serde_json::Value = serde_json::from_str(
+        fs::read_to_string(&objects_path)
+            .expect("read objects.jsonl")
+            .trim(),
+    )
+    .expect("parse object json");
+    obj_val["id"] = json!("184");
+    obj_val["vmf_entity_id"] = json!(184);
+    fs::write(&objects_path, format!("{obj_val}\n")).expect("rewrite objects.jsonl");
+    let _ = (orig_block_id, orig_lamp_id);
+
+    let mut reopened = Session::open(&proj_dir).expect("open legacy project");
+    assert!(!reopened.map().has_duplicate_ids());
+    assert_eq!(reopened.map().blocks[0].id, "184");
+    assert_eq!(reopened.map().entities[0].id, "e-184");
+    assert_eq!(reopened.map().entities[0].vmf_entity_id, Some(184));
+
+    // Selecting and moving the separated lamppost must move the lamppost (not the ground block).
+    reopened
+        .apply(&[Command::Move {
+            target: "e-184".to_owned(),
+            delta: Some([32.0, 0.0, 0.0]),
+            to: None,
+            texture_lock: false,
+        }])
+        .expect("move separated lamppost cleanly");
+    assert_eq!(
+        reopened.map().entities[0].origin(),
+        Some(glam::DVec3::new(160.0, 128.0, 0.0))
+    );
+    assert_eq!(
+        reopened.map().blocks[0].bounds().unwrap().min.x,
+        0.0,
+        "world block 184 must stay unmoved when lamppost e-184 moves"
+    );
+}

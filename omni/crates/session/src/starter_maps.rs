@@ -9,7 +9,7 @@ use glam::{DVec2, DVec3};
 use omni_map::{
     BOUNDARY_CLIMB_HU, BoundaryWallSpec, DEFAULT_WATER_MATERIAL, EmpiresCamoSkin, HillArea, Map,
     TERRAIN_SEAL_NAME, WaterVolumeSpec, build_boundary_wall, build_hill_limits, build_water_volume,
-    ensure_face_side_ids, plan_hill_blockers, play_height, track_overlays,
+    ensure_face_side_ids, plan_hill_blockers, plan_hill_limits, play_height, track_overlays,
 };
 use omni_source::{
     BASE_PAD_RADIUS_HU, NODE_PAD_RADIUS_HU, StarterLayout, StarterNode, StarterShell, StarterTeam,
@@ -157,6 +157,14 @@ pub fn build_starter_map(opts: &StarterOptions) -> Result<Map, SessionError> {
     }
     if let Some(sky) = opts.sky.or(opts.ground.matching_sky()) {
         apply_atmosphere_preset(&mut map, sky, None);
+    }
+    // The map check measures the finished ground. Ask it as well, so that no new map starts with
+    // hills that only commanders can use.
+    let limits = plan_hill_limits(&map);
+    if limits.no_build.is_some() {
+        map.blocks.extend(limits.clip);
+        map.entities.extend(limits.no_build);
+        ensure_face_side_ids(&mut map.blocks, &mut map.entities);
     }
     Ok(map)
 }

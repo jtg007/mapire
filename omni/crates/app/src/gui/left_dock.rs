@@ -153,7 +153,7 @@ pub fn draw_left_dock(
                             draw_measure_dock_panel(ui, state, readout);
                         });
                 } else if is_creation_build {
-                    // Paket 3.2c: Prefabs & Terrain stay 1-click reachable in ALL tools without
+                    // Paket 3.2c: Prefabs stay 1-click reachable in ALL tools without
                     // expanding the permanent rest-chrome budget.
                     let primary_lbl = match state.tool {
                         ToolKind::Block => s.dock_sub_materials,
@@ -315,6 +315,7 @@ fn draw_tool_tile_strip(
                 Sense::click(),
             );
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+            let resp = crate::gui::help_tips::with_help_tip(resp, ui, label);
             paint_tool_tile(
                 ui,
                 rect,
@@ -337,8 +338,8 @@ fn draw_tool_tile_strip(
     let (z_row, _) = ui.allocate_exact_size(vec2(full_w, 21.0), Sense::hover());
     metrics.fixed_rest_controls += 1;
     let z_lbl = match state.lang {
-        crate::gui::i18n::Lang::De => "Zonen (13 Empires-/Bot-Zonen)",
-        crate::gui::i18n::Lang::En => "Zones (13 Empires/Bot Zones)",
+        crate::gui::i18n::Lang::De => "Zonen",
+        crate::gui::i18n::Lang::En => "Zones",
     };
     let z_resp = ui.interact(
         z_row,
@@ -346,6 +347,7 @@ fn draw_tool_tile_strip(
         Sense::click(),
     );
     z_resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, z_lbl));
+    let z_resp = crate::gui::help_tips::with_help_tip(z_resp, ui, z_lbl);
     paint_tool_tile(
         ui,
         z_row,

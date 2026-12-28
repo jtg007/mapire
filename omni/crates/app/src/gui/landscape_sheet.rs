@@ -117,6 +117,11 @@ fn draw_sheet_body(
                     {
                         ls.open = false;
                     }
+                    // Here it is always in sight and takes no line from the settings below.
+                    let label = "Heightmap (PNG/PGM)...";
+                    if mini_btn(ui, label, label, vec2(160.0, 22.0)).clicked() {
+                        actions.push(UiAction::Action52(UiAction52::PickCustomHeightmap));
+                    }
                 });
             });
             let scroll_h = (max_h - 86.0).max(140.0);
@@ -132,6 +137,10 @@ fn draw_sheet_body(
                     draw_archetype_grid(ui, &mut ls.archetype, lang, iw);
                     draw_seed_and_size_rows(ui, ls, has_floor, de, iw);
                     caption(ui, pick(de, "FORM & EROSION", "SHAPE & EROSION"));
+                    draw_heightmap_row(ui, ls, de, iw, actions);
+                    if has_disps {
+                        draw_terrain_picture_row(ui, ls.custom_heightmap.is_some(), de, actions);
+                    }
                     slider_row(
                         ui,
                         pick(de, "Höhe", "Height"),
@@ -140,9 +149,17 @@ fn draw_sheet_body(
                         " HU",
                         iw,
                     );
-                    let mut drops = ls.erosion_droplets as f64;
-                    if slider_row(ui, "Erosion", &mut drops, 0.0..=6000.0, "", iw) {
-                        ls.erosion_droplets = (drops.round() as usize).min(6000);
+                    if ls.custom_heightmap.is_some() {
+                        let mut percent = ls.heightmap_weather * 100.0;
+                        let label = pick(de, "Verwitterung", "Weathering");
+                        if slider_row(ui, label, &mut percent, 0.0..=100.0, " %", iw) {
+                            ls.heightmap_weather = (percent / 100.0).clamp(0.0, 1.0);
+                        }
+                    } else {
+                        let mut drops = ls.erosion_droplets as f64;
+                        if slider_row(ui, "Erosion", &mut drops, 0.0..=6000.0, "", iw) {
+                            ls.erosion_droplets = (drops.round() as usize).min(6000);
+                        }
                     }
                     slider_row(
                         ui,
@@ -166,8 +183,6 @@ fn draw_sheet_body(
                         choosing,
                         de,
                     );
-                    ui.add_space(2.0);
-                    draw_heightmap_row(ui, ls, de, iw, actions);
                 });
             ui.add_space(2.0);
             draw_footer(ui, has_disps, de, cw, actions);
@@ -279,10 +294,13 @@ fn draw_checkboxes(ui: &mut Ui, ls: &mut LandscapeGenState, de: bool) {
         ui.spacing_mut().item_spacing.x = 10.0;
         let cliffs = pick(de, "Klippen-Überhänge", "Cliff Overhangs");
         checkbox(ui, &mut ls.cliff_overhangs, cliffs);
-        let ramps = pick(de, "Rampen & Korridore", "Ramps & Corridors");
-        checkbox(ui, &mut ls.add_corridors, ramps);
-        let pockets = pick(de, "Prefab-Pockets", "Prefab Pockets");
-        checkbox(ui, &mut ls.add_pockets, pockets);
+        // A loaded picture keeps its own shape.
+        if ls.custom_heightmap.is_none() {
+            let ramps = pick(de, "Rampen & Korridore", "Ramps & Corridors");
+            checkbox(ui, &mut ls.add_corridors, ramps);
+            let pockets = pick(de, "Prefab-Pockets", "Prefab Pockets");
+            checkbox(ui, &mut ls.add_pockets, pockets);
+        }
     });
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -293,49 +311,54 @@ fn draw_checkboxes(ui: &mut Ui, ls: &mut LandscapeGenState, de: bool) {
     });
 }
 
+/// Name of the loaded picture with the button that takes it away.
 fn draw_heightmap_row(
     ui: &mut Ui,
-    ls: &mut LandscapeGenState,
+    ls: &LandscapeGenState,
     de: bool,
     cw: f32,
     actions: &mut Vec<UiAction>,
 ) {
+    let Some(name) = ls.custom_heightmap_name.as_deref() else {
+        return;
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let pick_lbl = "Heightmap (PNG/PGM)...";
-        if mini_btn(ui, pick_lbl, pick_lbl, vec2(160.0, 24.0)).clicked() {
-            actions.push(UiAction::Action52(UiAction52::PickCustomHeightmap));
+        let font = FontId::monospace(10.0);
+        let short = truncate_to_width(ui.painter(), name, &font, (cw - 48.0).max(48.0));
+        Frame::NONE
+            .fill(CHIP_ACTIVE_BG)
+            .stroke(Stroke::new(1.0, CHIP_ACTIVE_BORDER))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                let text = RichText::new(short).monospace().size(10.0);
+                ui.label(text.color(CHIP_ACTIVE_TEXT));
+            });
+        let clr = pick(de, "Heightmap entfernen", "Clear heightmap");
+        if mini_btn(ui, "X", clr, vec2(22.0, 22.0)).clicked() {
+            actions.push(UiAction::Action52(UiAction52::ClearCustomHeightmap));
         }
-        if let Some(name) = ls.custom_heightmap_name.as_deref() {
-            let font = FontId::monospace(10.0);
-            let short = truncate_to_width(ui.painter(), name, &font, (cw - 208.0).max(48.0));
-            Frame::NONE
-                .fill(CHIP_ACTIVE_BG)
-                .stroke(Stroke::new(1.0, CHIP_ACTIVE_BORDER))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(6, 3))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(short)
-                            .monospace()
-                            .size(10.0)
-                            .color(CHIP_ACTIVE_TEXT),
-                    );
-                });
-            let clr = pick(de, "Heightmap entfernen", "Clear heightmap");
-            if mini_btn(ui, "X", clr, vec2(22.0, 22.0)).clicked() {
-                actions.push(UiAction::Action52(UiAction52::ClearCustomHeightmap));
-            }
-        } else {
-            ui.label(
-                RichText::new(pick(
-                    de,
-                    "Prozeduraler Archetyp aktiv",
-                    "Using procedural archetype",
-                ))
-                .size(10.0)
-                .color(theme::TEXT_SUBTLE),
+    });
+}
+
+/// Shape the terrain that is there after the loaded picture, or save it as one.
+fn draw_terrain_picture_row(ui: &mut Ui, loaded: bool, de: bool, actions: &mut Vec<UiAction>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if loaded {
+            let label = pick(
+                de,
+                "Vorhandenes Gelände umformen",
+                "Reshape existing terrain",
             );
+            if mini_btn(ui, label, label, vec2(184.0, 24.0)).clicked() {
+                actions.push(UiAction::Action52(UiAction52::ReshapeTerrain));
+            }
+        }
+        let label = pick(de, "Gelände als Bild...", "Terrain as picture...");
+        if mini_btn(ui, label, label, vec2(136.0, 24.0)).clicked() {
+            actions.push(UiAction::Action52(UiAction52::ExportHeightmap));
         }
     });
 }
@@ -356,8 +379,8 @@ fn draw_footer(ui: &mut Ui, has_disps: bool, de: bool, cw: f32, actions: &mut Ve
         } else {
             pick(
                 de,
-                "Zuerst Terrain-Displacements in die Karte einfügen.",
-                "Insert terrain displacements into the map first.",
+                "Zuerst ein Hügel-Gelände oder eine Landschaft in die Karte einfügen.",
+                "Insert hill terrain or a landscape into the map first.",
             )
         };
         let (fill, border, fg) = if has_disps {
@@ -398,6 +421,7 @@ fn draw_footer(ui: &mut Ui, has_disps: bool, de: bool, cw: f32, actions: &mut Ve
             .min_size(vec2(pri_w, 30.0)),
         );
         ir.widget_info(|| WidgetInfo::labeled(Role::Button, true, il));
+        let ir = crate::gui::help_tips::with_help_tip(ir, ui, il);
         if ir.clicked() {
             actions.push(UiAction::Action52(UiAction52::InsertLandscape));
         }
@@ -413,7 +437,7 @@ pub(crate) fn mini_btn(ui: &mut Ui, text: &str, a11y: &str, size: egui::Vec2) ->
             .min_size(size),
     );
     r.widget_info(|| WidgetInfo::labeled(Role::Button, true, a11y));
-    r
+    crate::gui::help_tips::with_help_tip(r, ui, a11y)
 }
 
 pub(crate) fn chip(
@@ -454,7 +478,7 @@ pub(crate) fn chip(
         let txt = truncate_to_width(p, label, &font, (rect.width() - 8.0).max(20.0));
         p.text(rect.center(), Align2::CENTER_CENTER, txt, font, fg);
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }
 
 pub(crate) fn slider_row(
@@ -470,6 +494,7 @@ pub(crate) fn slider_row(
         ui.spacing_mut().item_spacing.y = 0.0;
         let lbl = ui.horizontal(|ui| {
             let l = ui.label(RichText::new(label).size(10.5).color(theme::TEXT_MUTED));
+            let l = crate::gui::help_tips::with_help_tip(l, ui, label);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{:.0}{suffix}", *val))
@@ -485,6 +510,7 @@ pub(crate) fn slider_row(
             .add(egui::Slider::new(val, range).show_value(false).step_by(1.0))
             .labelled_by(lbl.inner.id);
         resp.widget_info(|| WidgetInfo::labeled(Role::Slider, true, label));
+        let resp = crate::gui::help_tips::with_help_tip(resp, ui, label);
         changed = resp.changed();
     });
     changed
@@ -492,8 +518,9 @@ pub(crate) fn slider_row(
 
 fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) {
     let v = *checked;
-    ui.checkbox(checked, RichText::new(label).size(10.0).color(theme::TEXT))
-        .widget_info(|| WidgetInfo::selected(Role::CheckBox, true, v, label));
+    let r = ui.checkbox(checked, RichText::new(label).size(10.0).color(theme::TEXT));
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, v, label));
+    crate::gui::help_tips::with_help_tip(r, ui, label);
 }
 
 pub(crate) fn caption(ui: &mut Ui, title: &str) {

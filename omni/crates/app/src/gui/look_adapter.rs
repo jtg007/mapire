@@ -404,6 +404,62 @@ pub fn compute_map_bounds(map: &Map) -> Aabb {
     }
 }
 
+/// Computes a comfortable initial 3D editor camera `(eye, target)` for large maps
+/// (`horizontal extent > 3500 HU`) so opening an outdoor map starts close to the playable center
+/// instead of tens of thousands of HU away in outer space. Returns `None` for compact rooms/maps
+/// where `Camera::frame_bounds` is already close-up.
+pub fn large_map_editor_start_pose(map: &Map, bounds: &Aabb) -> Option<(DVec3, DVec3)> {
+    const LARGE_MAP_THRESHOLD_HU: f64 = 3_500.0;
+    let size = bounds.size();
+    let horiz = size.x.max(size.y);
+    if !horiz.is_finite() || horiz <= LARGE_MAP_THRESHOLD_HU {
+        return None;
+    }
+    let c = bounds.center();
+    let playable_disps = playable_disp_ids(map);
+    let center_ground_z = if playable_disps.is_empty() {
+        None
+    } else {
+        sample_displacement_height_at(&map.blocks, c.x, c.y, Some(&playable_disps))
+    }
+    .unwrap_or_else(|| bounds.min.z + (size.z * 0.25).min(256.0));
+    let target = DVec3::new(c.x, c.y, center_ground_z + 128.0);
+    let dist = (horiz * 0.16).clamp(1_600.0, 3_600.0);
+    let yaw_sc = glam::DVec2::from_angle(40.0_f64.to_radians());
+    let pitch_sc = glam::DVec2::from_angle((-24.0_f64).to_radians());
+    let dir = DVec3::new(yaw_sc.x * pitch_sc.x, yaw_sc.y * pitch_sc.x, pitch_sc.y).normalize();
+    let mut eye = target - dir * dist;
+    if !playable_disps.is_empty()
+        && let Some(eye_gz) =
+            sample_displacement_height_at(&map.blocks, eye.x, eye.y, Some(&playable_disps))
+    {
+        eye.z = eye.z.max(eye_gz + 384.0);
+    }
+    Some((eye, target))
+}
+
+/// Picks an initial RMB fly speed scaled to map extent (`640 HU/s` for compact rooms up to
+/// `3072 HU/s` for large outdoor maps, rounded to clean `64 HU/s` steps).
+pub fn recommended_fly_speed_for_bounds(bounds: &Aabb) -> f64 {
+    let span = bounds.size().x.max(bounds.size().y);
+    let base = crate::gui::studio_43a_state::DEFAULT_FLY_SPEED_HU_S;
+    if !span.is_finite() || span <= 2_048.0 {
+        base
+    } else {
+        (((span * 0.12) / 64.0).round() * 64.0).clamp(base, 3_072.0)
+    }
+}
+
+/// Shortest Euclidean distance from `point` to the surface of `bounds` (`0.0` when inside).
+pub fn distance_to_aabb(point: DVec3, bounds: &Aabb) -> f64 {
+    if !point.is_finite() || !bounds.min.is_finite() || !bounds.max.is_finite() {
+        return 0.0;
+    }
+    let lo = bounds.min.min(bounds.max);
+    let hi = bounds.min.max(bounds.max);
+    point.distance(point.clamp(lo, hi))
+}
+
 fn default_contact_focus(map: &Map, bounds: &Aabb) -> Option<[f64; 3]> {
     let c = bounds.center();
     let playable_disps = playable_disp_ids(map);

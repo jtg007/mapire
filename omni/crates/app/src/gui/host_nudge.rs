@@ -78,16 +78,21 @@ fn nudge_commands(session: &Session, ui: &EditorUiState, delta: DVec3) -> Vec<Co
             moves,
         }];
     }
-    session
-        .selection()
-        .into_iter()
-        .map(|target| Command::Move {
-            target,
-            delta: Some(delta.to_array()),
-            to: None,
-            texture_lock: true,
-        })
-        .collect()
+    let hidden = crate::gui::studio_42b_state::effective_hidden_ids(session, &ui.studio_42b);
+    crate::gui::prop_companions::expand_targets_with_companions(
+        session,
+        &hidden,
+        &session.selection(),
+        ui.link_prop_companions,
+    )
+    .into_iter()
+    .map(|target| Command::Move {
+        target,
+        delta: Some(delta.to_array()),
+        to: None,
+        texture_lock: true,
+    })
+    .collect()
 }
 
 impl StudioHost {

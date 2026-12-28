@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 use omni_map::Map;
@@ -32,6 +33,7 @@ use crate::exec_secret_weapons::{exec_setup_portal_pair, exec_setup_skybox_sync}
 use crate::exec_shape::{
     exec_deform_block, exec_duplicate, exec_extrude_face, exec_fit_texture, exec_flip, exec_rotate,
 };
+use crate::exec_shape_terrain::exec_shape_terrain;
 use crate::exec_world_63b::exec_world_63b;
 use crate::exec_world_dressing::exec_world_dressing_cmd;
 use crate::exec_zones_sym_62::exec_zones_sym_62;
@@ -43,11 +45,13 @@ pub(crate) struct ExecContext<'a> {
     pub used_ids: &'a mut BTreeSet<String>,
     pub seq: u64,
     pub outcome: &'a mut ApplyOutcome,
+    /// Hash of the map for new ids, taken once per batch: hashing a big map takes 20 ms.
+    pub id_hash: &'a OnceCell<blake3::Hash>,
 }
 
 impl ExecContext<'_> {
     pub(crate) fn map_hash(&self) -> blake3::Hash {
-        canonical_map_hash(self.map)
+        *self.id_hash.get_or_init(|| canonical_map_hash(self.map))
     }
 
     pub(crate) fn next_id_with_hash(
@@ -68,7 +72,7 @@ impl ExecContext<'_> {
     }
 
     pub(crate) fn next_id(&mut self, prefix: char, cmd_bytes: &[u8], sub_index: u32) -> String {
-        let map_hash = canonical_map_hash(self.map);
+        let map_hash = self.map_hash();
         self.next_id_with_hash(prefix, &map_hash, cmd_bytes, sub_index)
     }
 }
@@ -377,6 +381,7 @@ pub(crate) fn execute_single(ctx: &mut ExecContext<'_>, cmd: &Command) -> Result
         | Command::SealDisplacementBacksides { .. }
         | Command::DowngradeDisplacementPower { .. }
         | Command::StitchTerrainToStructures { .. } => exec_displacement_cmd(ctx, &cmd_bytes, cmd),
+        Command::ShapeTerrain(spec) => exec_shape_terrain(ctx, &cmd_bytes, spec),
         Command::GradeRoadSpline { .. }
         | Command::SprayProps { .. }
         | Command::ApplyBatchPropFades { .. }

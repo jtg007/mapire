@@ -204,7 +204,7 @@ pub(crate) fn draw_zones_dock_panel(
                 .min_size(vec2(bw, 26.0)),
             );
             fbtn.widget_info(|| WidgetInfo::labeled(Role::Button, pts >= 3, finish_lbl));
-            if fbtn.clicked() {
+            if crate::gui::help_tips::with_help_tip(fbtn, ui, finish_lbl).clicked() {
                 actions.push(UiAction::Action62(UiAction62::FinishZonePolygon));
             }
             let cancel_lbl = t("Abbrechen", "Cancel");
@@ -217,7 +217,7 @@ pub(crate) fn draw_zones_dock_panel(
                     .min_size(vec2((cw - bw - 4.0).max(bw), 26.0)),
             );
             cbtn.widget_info(|| WidgetInfo::labeled(Role::Button, pts > 0, cancel_lbl));
-            if cbtn.clicked() {
+            if crate::gui::help_tips::with_help_tip(cbtn, ui, cancel_lbl).clicked() {
                 actions.push(UiAction::Action62(UiAction62::CancelZonePolygon));
             }
         });
@@ -238,7 +238,7 @@ pub(crate) fn draw_zones_dock_panel(
         .min_size(vec2(cw, 24.0)),
     );
     pbtn.widget_info(|| WidgetInfo::labeled(Role::Button, true, place_lbl));
-    if pbtn.clicked() {
+    if crate::gui::help_tips::with_help_tip(pbtn, ui, place_lbl).clicked() {
         actions.push(UiAction::Action62(UiAction62::PlaceZoneActive));
     }
 
@@ -303,5 +303,5 @@ fn zone_type_row(
             fg,
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }

@@ -13,7 +13,7 @@ use crate::gui::file_dialogs::{
     suggest_export_vmf_name, suggest_project_filename,
 };
 use crate::gui::i18n::Lang;
-use crate::gui::look_adapter::compute_map_bounds;
+use crate::gui::look_adapter::{compute_map_bounds, large_map_editor_start_pose};
 use crate::gui::workspace_host::StudioHost;
 
 impl StudioHost {
@@ -79,6 +79,7 @@ impl StudioHost {
                 }
                 FileDialogKind::SaveProjectAs { .. } => self.save_project_to_path(path),
                 FileDialogKind::ExportVmf { .. } => self.export_vmf_to_path(path),
+                FileDialogKind::ExportHeightmap => self.export_heightmap_to_path(&path),
             },
             DialogOutcome::HeightmapLoaded { path, result } => {
                 let name = path
@@ -170,6 +171,7 @@ impl StudioHost {
             Ok(new_sess) => {
                 self.cancel_active_interaction();
                 let bounds = compute_map_bounds(new_sess.map());
+                let start_pose = large_map_editor_start_pose(new_sess.map(), &bounds);
                 {
                     let sess_arc = self.backend().session();
                     let mut guard = sess_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,7 +179,7 @@ impl StudioHost {
                     self.sync_doc_identity_from(&new_sess);
                     *guard = new_sess;
                 }
-                self.cameras.frame_all(&bounds);
+                self.apply_editor_map_framing(&bounds, start_pose);
                 self.reset_session_ui_state();
                 self.queue_project_synth_materials();
                 let (verb, remember_target) = match (&target, de) {
@@ -527,4 +529,54 @@ fn dir_is_non_empty(dir: &Path) -> bool {
         .ok()
         .and_then(|mut it| it.next())
         .is_some()
+}
+
+pub(crate) fn doc_identity(sess: &Session) -> (Option<PathBuf>, Option<PathBuf>) {
+    (
+        sess.project_dir().map(Path::to_path_buf),
+        sess.source_vmf().map(Path::to_path_buf),
+    )
+}
+
+impl crate::gui::workspace_host::StudioHost {
+    pub(crate) fn sync_doc_identity_from(&mut self, sess: &Session) {
+        self.last_doc_identity = doc_identity(sess);
+        self.last_session_revision = sess.revision();
+    }
+
+    pub(crate) fn sync_revision_from(&mut self, sess: &Session) {
+        self.last_session_revision = sess.revision();
+    }
+
+    pub fn request_close_window(&mut self) -> bool {
+        if self.ui_state.pending_discard
+            == Some(crate::gui::state::PendingDiscardAction::CloseWindow)
+        {
+            self.ui_state.pending_discard = None;
+            return true;
+        }
+        if self.has_unsaved_user_edits() {
+            self.ui_state.pending_discard =
+                Some(crate::gui::state::PendingDiscardAction::CloseWindow);
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn request_immediate_window_exit(&mut self) {
+        self.pending_window_exit = true;
+    }
+
+    pub(crate) fn take_pending_window_exit(&mut self) -> bool {
+        std::mem::take(&mut self.pending_window_exit)
+    }
+
+    pub(crate) fn schedule_asset_cache_reset(&mut self) {
+        self.uploaded_materials.clear();
+        self.pending_blend_uploads.clear();
+        self.attempted_models.clear();
+        self.last_assets_sync_version = 0;
+        self.pending_cache_reset = true;
+        self.reset_43b_asset_cache();
+    }
 }

@@ -9,13 +9,13 @@ use crate::gui::tools_drag_cage::{
 pub(crate) use crate::gui::tools_drag_gizmo::{
     pick_active_gizmo, try_begin_face_extrude, try_begin_gizmo_drag,
 };
+use crate::gui::tools_drag_subobj::handle_select_click;
 use crate::gui::tools_draw_box::{commit_draw_box_drag, preview_draw_box_bounds};
-pub(crate) use crate::gui::tools_helpers::{
-    all_visible_ids, hit_is_selected, selected_face_handle,
-};
 use crate::gui::tools_helpers::{
-    commit_translation, eval_extrude_delta, eval_gizmo_move_delta, selection_reference_point,
+    PropGroundFollow, build_prop_ground_follow, commit_translation, eval_extrude_delta,
+    eval_gizmo_move_delta, hit_selected_point, selection_reference_point,
 };
+pub(crate) use crate::gui::tools_helpers::{all_visible_ids, selected_face_handle};
 
 /// Active interactive mouse drag state held by `ToolController`.
 #[derive(Debug, Clone)]
@@ -23,6 +23,7 @@ pub(crate) enum ActiveDrag {
     MoveSelection {
         start_norm: [f64; 2],
         ref_point: DVec3,
+        ground_follow: Option<PropGroundFollow>,
     },
     GizmoMove {
         handle: GizmoHandle,
@@ -119,11 +120,18 @@ pub(crate) fn update_drag_preview(
         ActiveDrag::MoveSelection {
             start_norm,
             ref_point,
+            ground_follow,
         } => {
-            let next = camera
-                .drag_delta(*start_norm, norm, aspect, *ref_point)
-                .map(|raw| if ctrl { raw } else { snap_to_grid(raw, grid) })
-                .filter(|d| d.length_squared() >= 1e-6);
+            let next = eval_free_move_delta(
+                camera,
+                *start_norm,
+                norm,
+                aspect,
+                *ref_point,
+                grid,
+                ctrl,
+                ground_follow.as_ref(),
+            );
             if preview.move_preview_delta != next {
                 preview.move_preview_delta = next;
                 return true;
@@ -200,6 +208,8 @@ pub(crate) fn commit_active_drag(
     camera: &Camera,
     norm: [f64; 2],
     aspect: f64,
+    pane_h_px: f64,
+    gizmo_scale_hu: f64,
     shift: bool,
     ctrl: bool,
 ) -> Result<bool, String> {
@@ -208,16 +218,30 @@ pub(crate) fn commit_active_drag(
         ActiveDrag::MoveSelection {
             start_norm,
             ref_point,
+            ground_follow,
         } => {
-            let Some(raw_delta) = camera.drag_delta(start_norm, norm, aspect, ref_point) else {
+            let Some(delta) = eval_free_move_delta(
+                camera,
+                start_norm,
+                norm,
+                aspect,
+                ref_point,
+                grid,
+                ctrl,
+                ground_follow.as_ref(),
+            ) else {
                 return Ok(false);
             };
-            let delta = if ctrl {
-                raw_delta
-            } else {
-                snap_to_grid(raw_delta, grid)
-            };
-            commit_translation(session, delta, shift, ui_state.face_edit.texture_lock)
+            let hidden =
+                crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
+            commit_translation(
+                session,
+                &hidden,
+                delta,
+                shift,
+                ui_state.face_edit.texture_lock,
+                ui_state.link_prop_companions,
+            )
         }
         ActiveDrag::GizmoMove {
             handle,
@@ -238,7 +262,16 @@ pub(crate) fn commit_active_drag(
             ) else {
                 return Ok(false);
             };
-            commit_translation(session, delta, shift, ui_state.face_edit.texture_lock)
+            let hidden =
+                crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
+            commit_translation(
+                session,
+                &hidden,
+                delta,
+                shift,
+                ui_state.face_edit.texture_lock,
+                ui_state.link_prop_companions,
+            )
         }
         ActiveDrag::DrawBox {
             start_world,
@@ -294,7 +327,19 @@ pub(crate) fn commit_active_drag(
             ..
         } => {
             if (norm[0] - start_norm[0]).abs() < 0.004 && (norm[1] - start_norm[1]).abs() < 0.004 {
-                return Ok(false);
+                // Treat tiny pointer jitter during a click as a normal point click instead of
+                // silently swallowing the selection attempt.
+                handle_select_click(
+                    session,
+                    ui_state,
+                    camera,
+                    start_norm,
+                    aspect,
+                    pane_h_px,
+                    gizmo_scale_hu,
+                    additive || shift,
+                )?;
+                return Ok(true);
             }
             let hidden =
                 crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
@@ -409,18 +454,17 @@ pub(crate) fn begin_select_drag(
         return (extrude, None);
     }
     let hidden = crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
-    if viewport_marquee
-        && !shift
-        && !hit_is_selected(
-            session,
-            &hidden,
-            camera,
-            norm,
-            aspect,
-            ui_state.show_tool_brushes,
-            ui_state.studio_43a.z_cutaway_max,
-        )
-    {
+    let selected_hit = hit_selected_point(
+        session,
+        &hidden,
+        camera,
+        norm,
+        aspect,
+        pane_h_px,
+        ui_state.show_tool_brushes,
+        ui_state.studio_43a.z_cutaway_max,
+    );
+    if viewport_marquee && !shift && selected_hit.is_none() {
         return (
             ActiveDrag::Marquee {
                 view_kind: camera.kind,
@@ -431,12 +475,38 @@ pub(crate) fn begin_select_drag(
             None,
         );
     }
-    let ref_point = selection_reference_point(session).unwrap_or(DVec3::ZERO);
+    let ref_point = selected_hit
+        .or_else(|| selection_reference_point(session))
+        .unwrap_or(DVec3::ZERO);
+    let ground_follow = build_prop_ground_follow(session, &hidden, camera);
     (
         ActiveDrag::MoveSelection {
             start_norm: norm,
             ref_point,
+            ground_follow,
         },
         None,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_free_move_delta(
+    camera: &Camera,
+    start_norm: [f64; 2],
+    norm: [f64; 2],
+    aspect: f64,
+    ref_point: DVec3,
+    grid: f64,
+    ctrl: bool,
+    ground_follow: Option<&PropGroundFollow>,
+) -> Option<DVec3> {
+    let raw = camera.drag_delta(start_norm, norm, aspect, ref_point)?;
+    if !raw.is_finite() || raw.length() > 16_384.0 {
+        return None;
+    }
+    let mut delta = if ctrl { raw } else { snap_to_grid(raw, grid) };
+    if let Some(gf) = ground_follow {
+        delta.z = gf.delta_z(delta.x, delta.y);
+    }
+    (delta.length_squared() >= 1e-6).then_some(delta)
 }

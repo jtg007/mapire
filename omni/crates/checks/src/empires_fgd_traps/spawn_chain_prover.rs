@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use omni_map::{Entity, Map};
 
 use super::{parse_int, push_empires_finding};
+use crate::SuggestedFix;
 use crate::empires::prop_ci;
 use crate::model::{CheckFinding, Severity};
 
@@ -139,6 +140,20 @@ pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut 
     }
     if !without_players.is_empty() {
         let n = without_players.len();
+        // The repair must not overwrite numbers that the author has set.
+        let nobody = |key: &str| {
+            caps.iter()
+                .filter(|c| without_players.contains(&c.ent.id))
+                .all(|c| parse_int(c.ent, key).unwrap_or(0) < 1)
+        };
+        let keys = ["playersRequiredNF", "playersRequiredImp"];
+        let fix = keys
+            .iter()
+            .all(|k| nobody(k))
+            .then(|| SuggestedFix::SetEntityProperties {
+                entity_ids: without_players.clone(),
+                properties: keys.map(|k| (k.to_owned(), "1".to_owned())).to_vec(),
+            });
         push_empires_finding(
             findings,
             "cap_point_without_players",
@@ -150,7 +165,7 @@ pub(crate) fn check_cap_point_integrity_and_deadlocks(map: &Map, findings: &mut 
                 "{n} `emp_cap_point`-Entität(en) fehlt `playersRequiredNF` oder `playersRequiredImp` (mindestens 1). Das Spiel hält dann immer ein Team für anwesend: Die Flagge bleibt umkämpft und feuert zweimal je Sekunde `OnNeutral`."
             ),
             without_players,
-            None,
+            fix,
         );
     }
     if caps.len() <= MAX_PROVER_CAP_POINTS && !spawns.is_empty() {

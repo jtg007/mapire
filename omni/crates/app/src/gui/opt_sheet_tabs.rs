@@ -338,9 +338,12 @@ pub(crate) fn drag_usize(
     ui.horizontal(|ui| {
         ui.set_width(w);
         let l = ui.label(RichText::new(lbl).size(10.0).color(theme::TEXT_MUTED));
+        let l = crate::gui::help_tips::with_help_tip(l, ui, lbl);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(DragValue::new(v).range(r).speed(1.0))
+            let resp = ui
+                .add(DragValue::new(v).range(r).speed(1.0))
                 .labelled_by(l.id);
+            let _ = crate::gui::help_tips::with_help_tip(resp, ui, lbl);
         });
     });
 }
@@ -355,9 +358,12 @@ pub(crate) fn drag_u32(
     ui.horizontal(|ui| {
         ui.set_width(w);
         let l = ui.label(RichText::new(lbl).size(10.0).color(theme::TEXT_MUTED));
+        let l = crate::gui::help_tips::with_help_tip(l, ui, lbl);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(DragValue::new(v).range(r).speed(16.0))
+            let resp = ui
+                .add(DragValue::new(v).range(r).speed(16.0))
                 .labelled_by(l.id);
+            let _ = crate::gui::help_tips::with_help_tip(resp, ui, lbl);
         });
     });
 }

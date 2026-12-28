@@ -1,5 +1,5 @@
 //! Paket 3.2c Acceptance Suite: Beginner Onboarding, Self-Explanatory Block Presets,
-//! Always-Reachable Prefabs & Terrain, Building-First Material Catalog, Full DE/EN Localization,
+//! Always-Reachable Prefabs, Building-First Material Catalog, Full DE/EN Localization,
 //! and Cross-Platform OS Locale Detection.
 
 use std::sync::Arc;
@@ -158,7 +158,7 @@ fn empty_map_welcome_card_calm_guardian_and_practice_room_work() {
 
 #[test]
 fn block_tool_presets_hint_and_always_reachable_prefabs_terrain_work() {
-    // 1. UI: Block (B) exposes 1-line hint, 4 shape presets, AND 1-click "Vorlagen & Gelände" toggle
+    // 1. UI: Block (B) exposes 1-line hint, 4 shape presets, AND 1-click "Vorlagen" toggle
     // while remaining inside Block (B) or Entity (E) tool.
     let mut populated = Session::new_in_memory();
     populated
@@ -187,7 +187,7 @@ fn block_tool_presets_hint_and_always_reachable_prefabs_terrain_work() {
     assert!(harness.query_by_label("Wand").is_some());
     assert!(harness.query_by_label("Boden").is_some());
     assert!(harness.query_by_label("Raum").is_some());
-    assert!(harness.query_by_label("Vorlagen & Gelände").is_some());
+    assert!(harness.query_by_label("Vorlagen").is_some());
 
     harness.get_by_label("Wand").click();
     harness.run_steps(2);
@@ -206,22 +206,22 @@ fn block_tool_presets_hint_and_always_reachable_prefabs_terrain_work() {
     );
     assert_eq!(harness.state().ui_state.block_height_hu, 160);
 
-    // Switch Build sub-tab to "Vorlagen & Gelände" WITHOUT leaving Block (B) tool!
-    harness.get_by_label("Vorlagen & Gelände").click();
+    // Switch Build sub-tab to "Vorlagen" WITHOUT leaving Block (B) tool!
+    harness.get_by_label("Vorlagen").click();
     harness.run_steps(2);
     assert_eq!(harness.state().ui_state.tool, ToolKind::Block);
     assert!(harness.state().ui_state.show_build_prefabs);
     assert!(harness.query_by_label("Dichte Hütte").is_some());
-    assert!(harness.query_by_label("Alpengelände + Straße").is_some());
+    assert!(harness.query_by_label("Formen & Bau-Rezepte").is_some());
 
-    // Switch to Entity (E) -> also exposes "Vorlagen & Gelände" directly!
+    // Switch to Entity (E) -> also exposes "Vorlagen" directly!
     harness.state_mut().ui_state.activate_tool(ToolKind::Entity);
     harness.run_steps(2);
     assert!(!harness.state().ui_state.show_build_prefabs);
-    harness.get_by_label("Vorlagen & Gelände").click();
+    harness.get_by_label("Vorlagen").click();
     harness.run_steps(2);
     assert_eq!(harness.state().ui_state.tool, ToolKind::Entity);
-    assert!(harness.query_by_label("Alpengelände + Straße").is_some());
+    assert!(harness.query_by_label("Formen & Bau-Rezepte").is_some());
 
     // 2. Real 3D mouse drags for Wall, Floor, Room & Block presets produce exact expected geometry!
     let mut sess = Session::new_in_memory();
@@ -545,7 +545,7 @@ fn german_ui_has_zero_english_leftovers_and_locale_detection_works() {
         "Transform",
         "Apply to 1 selected",
         "Flip X",
-        "Prefabs & Terrain",
+        "Prefabs",
         "Agent · Paused",
     ] {
         assert!(
@@ -557,7 +557,7 @@ fn german_ui_has_zero_english_leftovers_and_locale_detection_works() {
         "Projekt",
         "Hilfsblöcke",
         "Spezial / Tools",
-        "Vorlagen & Gelände",
+        "Vorlagen",
         "Bauen",
         "Welt",
         "Position & Größe",

@@ -52,6 +52,7 @@ fn pause_undo_last_agent_step_new_empires_and_look_provider() {
             op: FileOp::NewEmpires,
             path: None,
             starter: None,
+            terrain: None,
         })
         .expect("file(new_empires)");
     assert!(created["blocks"].as_u64().unwrap_or(0) >= 6);

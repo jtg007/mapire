@@ -7,13 +7,14 @@ use crate::csg::block_has_displacement;
 use crate::disp_stitch::collect_disp_snaps;
 use crate::disp_water::is_water_material;
 use crate::empires_build_geom::{
-    SAT_EPS, aabb_overlaps, brush_hits_aabb, convex_planes_hit_aabb, get_prop_ci,
+    SAT_EPS, aabb_overlaps, brush_hits_aabb, convex_planes_hit_aabb, get_prop_ci, index_building,
     index_static_prop, obb_hits_aabb, point_in_convex_xy, ray_vs_convex_brush, ray_vs_disp,
     ray_vs_prop, sample_patch_barycentric,
 };
 use crate::empires_rules::CheckContext;
 use crate::geometry::{Aabb, ReconstructedBlock};
 use crate::model::{Block, Map};
+use crate::playtest_bvh_build::NON_SOLID_ALONE;
 use crate::walk_through::is_walk_through_brush_entity;
 
 const IGNORED_BRUSH_ENTITIES: &[&str] = &[
@@ -86,11 +87,28 @@ pub(crate) struct IndexedDisp {
 }
 
 pub(crate) struct IndexedProp {
+    pub entity_id: String,
     pub bounds: Aabb,
     pub center: DVec3,
     pub axes: [DVec3; 3],
     pub half_extents: DVec3,
     pub phy_hulls: Vec<IndexedPhyHull>,
+}
+
+impl IndexedProp {
+    pub(crate) fn hits(&self, query: Aabb) -> bool {
+        if !aabb_overlaps(self.bounds, query) {
+            return false;
+        }
+        let (bc, bh) = (query.center(), query.size() * 0.5);
+        if self.phy_hulls.is_empty() {
+            obb_hits_aabb(self.center, self.axes, self.half_extents, bc, bh)
+        } else {
+            self.phy_hulls.iter().any(|h| {
+                aabb_overlaps(h.bounds, query) && convex_planes_hit_aabb(&h.outward_planes, bc, bh)
+            })
+        }
+    }
 }
 
 pub(crate) struct IndexedPhyHull {
@@ -105,6 +123,7 @@ pub(crate) struct BuildScene {
     pub disp_patches: Vec<IndexedDisp>,
     pub water_aabbs: Vec<Aabb>,
     pub solid_props: Vec<IndexedProp>,
+    pub buildings: Vec<IndexedProp>,
     pub resource_nodes: Vec<DVec2>,
     pub existing_refineries: Vec<DVec2>,
 }
@@ -118,6 +137,7 @@ impl BuildScene {
             disp_patches: Vec::new(),
             water_aabbs: Vec::new(),
             solid_props: Vec::new(),
+            buildings: Vec::new(),
             resource_nodes: Vec::new(),
             existing_refineries: Vec::new(),
         };
@@ -173,10 +193,13 @@ impl BuildScene {
                 {
                     scene.resource_nodes.push(o.truncate());
                 }
-            } else if (cls == "emp_building_imp_refinery" || cls == "emp_building_nf_refinery")
-                && let Some(o) = ent.origin()
-            {
-                scene.existing_refineries.push(o.truncate());
+            } else if let Some(building) = index_building(ent, &cls) {
+                if cls.ends_with("_refinery")
+                    && let Some(o) = ent.origin()
+                {
+                    scene.existing_refineries.push(o.truncate());
+                }
+                scene.buildings.push(building);
             }
         }
         scene
@@ -268,6 +291,48 @@ impl BuildScene {
         best
     }
 
+    /// The highest displacement ground inside an upright square around `at`.
+    pub(crate) fn highest_disp_z(&self, at: DVec2, radius: f64) -> f64 {
+        const EDGE_STEPS: usize = 24;
+        let (lo, hi) = (at - DVec2::splat(radius), at + DVec2::splat(radius));
+        let mut top = f64::NEG_INFINITY;
+        for patch in &self.disp_patches {
+            if patch.max_xy.x < lo.x
+                || patch.min_xy.x > hi.x
+                || patch.max_xy.y < lo.y
+                || patch.min_xy.y > hi.y
+            {
+                continue;
+            }
+            for p in &patch.positions {
+                if p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y {
+                    top = top.max(p.z);
+                }
+            }
+            // Between two points the ground is straight, so only the outline is left to look at.
+            for i in 0..=EDGE_STEPS {
+                let t = -radius + 2.0 * radius * i as f64 / EDGE_STEPS as f64;
+                for off in [
+                    DVec2::new(t, -radius),
+                    DVec2::new(t, radius),
+                    DVec2::new(-radius, t),
+                    DVec2::new(radius, t),
+                ] {
+                    let p = at + off;
+                    if p.x >= patch.min_xy.x
+                        && p.x <= patch.max_xy.x
+                        && p.y >= patch.min_xy.y
+                        && p.y <= patch.max_xy.y
+                        && let Some((z, _)) = sample_patch_barycentric(patch, p, f64::INFINITY)
+                    {
+                        top = top.max(z);
+                    }
+                }
+            }
+        }
+        top
+    }
+
     pub(crate) fn water_surface_at(&self, x: f64, y: f64) -> Option<f64> {
         self.water_aabbs
             .iter()
@@ -326,20 +391,34 @@ impl BuildScene {
     }
 
     pub(crate) fn any_prop_hits(&self, query: Aabb) -> bool {
-        let (bc, bh) = (query.center(), query.size() * 0.5);
-        self.solid_props.iter().any(|prop| {
-            if !aabb_overlaps(prop.bounds, query) {
-                return false;
-            }
-            if prop.phy_hulls.is_empty() {
-                obb_hits_aabb(prop.center, prop.axes, prop.half_extents, bc, bh)
-            } else {
-                prop.phy_hulls.iter().any(|h| {
-                    aabb_overlaps(h.bounds, query)
-                        && convex_planes_hit_aabb(&h.outward_planes, bc, bh)
-                })
-            }
+        self.solid_props.iter().any(|prop| prop.hits(query))
+    }
+
+    pub(crate) fn any_building_hits(&self, query: Aabb) -> bool {
+        self.buildings.iter().any(|building| building.hits(query))
+    }
+
+    pub(crate) fn building_at(&self, p: DVec2) -> bool {
+        self.buildings.iter().any(|b| {
+            p.x >= b.bounds.min.x
+                && p.x <= b.bounds.max.x
+                && p.y >= b.bounds.min.y
+                && p.y <= b.bounds.max.y
         })
+    }
+
+    /// The props that alone keep a building out, or `None` if walls or buildings do so too.
+    pub(crate) fn movable_blockers(&self, query: Aabb) -> Option<Vec<String>> {
+        if self.any_building_hits(query) || Self::any_brush_hits(&self.solid_brushes, query, None) {
+            return None;
+        }
+        let ids: Vec<String> = self
+            .solid_props
+            .iter()
+            .filter(|prop| prop.hits(query))
+            .map(|prop| prop.entity_id.clone())
+            .collect();
+        (!ids.is_empty()).then_some(ids)
     }
 
     pub(crate) fn ray_cast_distance(&self, origin: DVec3, dir: DVec3, max_dist: f64) -> f64 {
@@ -390,15 +469,21 @@ fn classify_brush_faces(blk: &Block) -> BrushRole {
         return BrushRole::Ignored;
     }
     let (mut has_clip, mut has_water, mut has_non_solid_tool) = (false, false, false);
+    let mut is_shown = false;
     for f in &blk.faces {
         has_water |= is_water_material(&f.material);
         let base = mat_base(&f.material);
         if base == "toolsclip" || base == "toolsblockbullets" {
             has_clip = true;
+        } else if NON_SOLID_ALONE.contains(&base.as_str()) {
+            continue;
         } else if NON_SOLID_TOOLS.contains(&base.as_str()) {
             has_non_solid_tool = true;
+        } else {
+            is_shown = true;
         }
     }
+    has_non_solid_tool |= !is_shown;
     if has_clip {
         BrushRole::ClipBlocker
     } else if has_water {

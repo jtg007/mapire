@@ -14,7 +14,7 @@ use omni_view::{
 };
 
 use crate::gui::gizmo_overlay_2d::GIZMO_SCREEN_PX;
-use crate::gui::host_models::collect_entity_model_bounds;
+use crate::gui::host_models::{collect_entity_model_bounds, collect_entity_model_pick_bvhs};
 use crate::gui::state::{EditMode, EditorUiState, ToolKind};
 use crate::gui::tools_drag::pick_active_gizmo;
 use crate::gui::tools_drag_cage::{CageDrag, CagePickCtx};
@@ -404,11 +404,13 @@ pub(crate) fn handle_select_click(
     }
 
     let model_bounds = collect_entity_model_bounds(session.map());
+    let model_bvhs = collect_entity_model_pick_bvhs(session.map());
     let hidden = crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
-    let mut picker = ScenePicker::build_with_options(
+    let mut picker = ScenePicker::build_with_model_meshes(
         session.map(),
         &hidden,
         &model_bounds,
+        &model_bvhs,
         ui_state.show_tool_brushes,
     );
     if ui_state.edit_mode != EditMode::Face {
@@ -418,9 +420,40 @@ pub(crate) fn handle_select_click(
             &ui_state.surface_images.decal_sizes,
         );
     }
-    if let Some(detailed) =
-        picker.pick_detailed_with_cutaway(ray, ui_state.studio_43a.z_cutaway_max)
-    {
+    let exact = picker.pick_detailed_with_cutaway(ray, ui_state.studio_43a.z_cutaway_max);
+    // Thin props (lamppost poles, flagpoles, floodlights) can be only 3–5 px wide on screen.
+    // When the exact center ray missed all point entities (e.g. grazed past a lamppost pole onto
+    // snow terrain or sky), check a tight 4 px / 8 px screen-space halo for any point entity
+    // strictly closer than the background surface hit.
+    let halo_hit = if matches!(
+        exact.as_ref().map(|d| (&d.hit, &d.brush_block_id)),
+        Some((PickHit::Entity { .. }, None))
+    ) {
+        None
+    } else {
+        let max_t = exact
+            .as_ref()
+            .map_or(240_000.0, |d| (d.hit.distance() - 0.5).max(0.0));
+        pick_thin_entity_halo(
+            &picker,
+            camera,
+            norm,
+            aspect,
+            pane_h_px,
+            max_t,
+            ui_state.studio_43a.z_cutaway_max,
+        )
+    };
+    let chosen = halo_hit
+        .map(|hit| omni_view::DetailedPickHit {
+            hit,
+            brush_block_id: None,
+            brush_face_index: None,
+            surface_normal: None,
+        })
+        .or(exact);
+
+    if let Some(detailed) = chosen {
         let (hit_id, sub_block_id, face_opt) = match detailed.hit {
             PickHit::BlockFace {
                 block_id,
@@ -468,4 +501,49 @@ pub(crate) fn handle_select_click(
     } else {
         Ok(session.selection().into_iter().next())
     }
+}
+
+/// Probes a tight 4 px / 8 px screen-space ring around `norm` for thin point entities (lampposts,
+/// flagpoles, floodlights, small sprites) strictly in front of `max_dist`.
+pub(crate) fn pick_thin_entity_halo(
+    picker: &ScenePicker,
+    camera: &Camera,
+    norm: [f64; 2],
+    aspect: f64,
+    pane_h_px: f64,
+    max_dist: f64,
+    z_cutaway_max: Option<f64>,
+) -> Option<PickHit> {
+    if max_dist <= 0.0 || !pane_h_px.is_finite() || pane_h_px < 64.0 {
+        return None;
+    }
+    let safe_aspect = aspect.max(0.1);
+    let pane_w_px = pane_h_px * safe_aspect;
+    const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    const DIRS: [[f64; 2]; 8] = [
+        [1.0, 0.0],
+        [-1.0, 0.0],
+        [0.0, 1.0],
+        [0.0, -1.0],
+        [D, D],
+        [-D, D],
+        [D, -D],
+        [-D, -D],
+    ];
+    for radius_px in [4.0, 8.0] {
+        let mut best: Option<PickHit> = None;
+        for [dx, dy] in DIRS {
+            let nx = (norm[0] + dx * radius_px / pane_w_px).clamp(0.0, 1.0);
+            let ny = (norm[1] + dy * radius_px / pane_h_px).clamp(0.0, 1.0);
+            let r = camera.screen_ray(nx, ny, safe_aspect);
+            let cap = best.as_ref().map_or(max_dist, |h| h.distance());
+            if let Some(hit) = picker.pick_point_entity_with_cutaway(r, cap, z_cutaway_max) {
+                best = Some(hit);
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    None
 }

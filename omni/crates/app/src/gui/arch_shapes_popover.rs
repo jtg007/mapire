@@ -202,14 +202,13 @@ fn draw_shapes_tab(
                 &mut state.arch_segments,
                 4..=12,
             );
-            ui.checkbox(
-                &mut state.arch_seal_collar,
-                if de {
-                    "16-HU VIS-Kragen (NODRAW)"
-                } else {
-                    "16-HU VIS collar (NODRAW)"
-                },
-            );
+            let sc_lbl = if de {
+                "16-HU VIS-Kragen (NODRAW)"
+            } else {
+                "16-HU VIS collar (NODRAW)"
+            };
+            let sc_cb = ui.checkbox(&mut state.arch_seal_collar, sc_lbl);
+            crate::gui::help_tips::with_help_tip(sc_cb, ui, sc_lbl);
         }
         2 => {
             dim_row(ui, "Radius", &mut state.arch_width_hu, 16.0..=1024.0, " HU");
@@ -289,14 +288,13 @@ fn draw_shapes_tab(
                 &mut state.arch_segments,
                 2..=64,
             );
-            ui.checkbox(
-                &mut state.arch_auto_player_clip,
-                if de {
-                    "Auto-PlayerClip Rampe"
-                } else {
-                    "Auto-PlayerClip ramp"
-                },
-            );
+            let pc_lbl = if de {
+                "Auto-PlayerClip Rampe"
+            } else {
+                "Auto-PlayerClip ramp"
+            };
+            let pc_cb = ui.checkbox(&mut state.arch_auto_player_clip, pc_lbl);
+            crate::gui::help_tips::with_help_tip(pc_cb, ui, pc_lbl);
         }
     }
 
@@ -307,14 +305,13 @@ fn draw_shapes_tab(
         -180.0..=180.0,
         "°",
     );
-    ui.checkbox(
-        &mut state.arch_tie_detail,
-        if de {
-            "An func_detail binden (VIS-Kragen/Clip bleiben Welt)"
-        } else {
-            "Tie to func_detail (collar/clip stay world)"
-        },
-    );
+    let td_lbl = if de {
+        "An func_detail binden (VIS-Kragen/Clip bleiben Welt)"
+    } else {
+        "Tie to func_detail (collar/clip stay world)"
+    };
+    let td_cb = ui.checkbox(&mut state.arch_tie_detail, td_lbl);
+    crate::gui::help_tips::with_help_tip(td_cb, ui, td_lbl);
 
     if ui
         .add(primary_insert_btn(
@@ -382,9 +379,10 @@ fn draw_recipes_tab(
         ),
     ];
 
-    for (kind, label, _) in recipes {
+    for (kind, label, desc) in recipes {
         if ui
             .selectable_label(state.recipe_kind == kind, label)
+            .on_hover_text(desc)
             .clicked()
             && state.recipe_kind != kind
         {
@@ -497,23 +495,39 @@ fn dim_row(
     suffix: &str,
 ) {
     ui.horizontal(|ui| {
-        let lbl = ui.add_sized(
-            vec2(142.0, 20.0),
-            egui::Label::new(RichText::new(label).size(11.0).color(theme::TEXT_MUTED)),
+        let lbl = crate::gui::help_tips::with_help_tip(
+            ui.add_sized(
+                vec2(142.0, 20.0),
+                egui::Label::new(RichText::new(label).size(11.0).color(theme::TEXT_MUTED)),
+            ),
+            ui,
+            label,
         );
-        ui.add(DragValue::new(val).range(range).speed(4.0).suffix(suffix))
-            .labelled_by(lbl.id);
+        crate::gui::help_tips::with_help_tip(
+            ui.add(DragValue::new(val).range(range).speed(4.0).suffix(suffix)),
+            ui,
+            label,
+        )
+        .labelled_by(lbl.id);
     });
 }
 
 fn u32_row(ui: &mut Ui, label: &str, val: &mut u32, range: std::ops::RangeInclusive<u32>) {
     ui.horizontal(|ui| {
-        let lbl = ui.add_sized(
-            vec2(142.0, 20.0),
-            egui::Label::new(RichText::new(label).size(11.0).color(theme::TEXT_MUTED)),
+        let lbl = crate::gui::help_tips::with_help_tip(
+            ui.add_sized(
+                vec2(142.0, 20.0),
+                egui::Label::new(RichText::new(label).size(11.0).color(theme::TEXT_MUTED)),
+            ),
+            ui,
+            label,
         );
-        ui.add(DragValue::new(val).range(range).speed(0.5))
-            .labelled_by(lbl.id);
+        crate::gui::help_tips::with_help_tip(
+            ui.add(DragValue::new(val).range(range).speed(0.5)),
+            ui,
+            label,
+        )
+        .labelled_by(lbl.id);
     });
 }
 

@@ -20,7 +20,7 @@ use crate::gui::theme;
 const SHEET_POS: (f32, f32) = (276.0, 54.0);
 const SHEET_MAX: (f32, f32) = (432.0, 612.0);
 
-/// Draws the non-modal floating "Symmetrie, Ökonomie & Taktik" sheet when open.
+/// Draws the non-modal floating "Fairness prüfen" sheet when open.
 pub fn draw_tactics_sym_sheet(
     ctx: &egui::Context,
     panel_rect: Rect,
@@ -81,13 +81,10 @@ fn draw_sheet_body(
             ui.spacing_mut().item_spacing.y = 3.5;
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(t(
-                        "Symmetrie, Ökonomie & Taktik",
-                        "Symmetry, Economy & Tactics",
-                    ))
-                    .size(13.0)
-                    .color(theme::TEXT_TITLE)
-                    .strong(),
+                    RichText::new(t("Fairness prüfen", "Check Fairness"))
+                        .size(13.0)
+                        .color(theme::TEXT_TITLE)
+                        .strong(),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if mini_btn(ui, "X", t("Schließen", "Close"), vec2(24.0, 22.0)).clicked() {
@@ -457,13 +454,17 @@ fn draw_sight_walk_badges(
     );
     let (veh, inf, ok) = match walk {
         Some(w) => (
-            format!("Fzg {:.0}%", w.vehicle_reachable_pct),
+            format!("{} {:.0}%", t("Fzg", "Veh"), w.vehicle_reachable_pct),
             format!("Inf {:.0}%", w.infantry_reachable_pct),
             w.bases_connected_vehicles && w.bases_connected_infantry,
         ),
         None => ("--".to_owned(), "--".to_owned(), false),
     };
     let (bg, br, fg) = status_palette(ok);
+    let walk_tip = t(
+        "Prüft, ob beide Team-Basen für Fahrzeuge (Fzg) und Soldaten (Inf) über befahrbare Wege miteinander verbunden sind.",
+        "Checks whether both team bases are connected via passable routes for vehicles (Veh) and infantry (Inf).",
+    );
     pill_box(ui, cw, bg, br, 4, |ui| {
         ui.horizontal(|ui| {
             let lbl = if ok {
@@ -471,14 +472,16 @@ fn draw_sight_walk_badges(
             } else {
                 t("Getrennt", "Split")
             };
-            ui.label(RichText::new(lbl).size(10.5).color(fg).strong());
+            ui.label(RichText::new(lbl).size(10.5).color(fg).strong())
+                .on_hover_text(walk_tip);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{veh} | {inf}"))
                         .monospace()
                         .size(10.0)
                         .color(fg),
-                );
+                )
+                .on_hover_text(walk_tip);
             });
         });
     });

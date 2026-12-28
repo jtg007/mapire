@@ -128,6 +128,16 @@ fn check_skybox_3d_fog_mismatch(map: &Map, findings: &mut Vec<CheckFinding>) {
 }
 
 fn check_detail_sprite_budget_risk(map: &Map, findings: &mut Vec<CheckFinding>) {
+    // The amounts below are those of the game's list, not of one a map brings along.
+    let mut world = map.world_properties.iter();
+    let own_list = world.any(|(key, list)| {
+        let list = list.trim().to_ascii_lowercase();
+        key.eq_ignore_ascii_case("detailvbsp")
+            && !matches!(list.as_str(), "" | "detail.vbsp" | "detail_omni.vbsp")
+    });
+    if own_list {
+        return;
+    }
     let (mut total, mut ids) = (0.0_f64, Vec::new());
     for blk in map
         .blocks

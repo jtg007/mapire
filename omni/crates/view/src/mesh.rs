@@ -219,6 +219,14 @@ impl SceneMeshBuilder {
         let single_face_mode = selection.selected_faces.len() == 1
             && selection.selected_blocks.is_empty()
             && selection.selected_entities.is_empty();
+        let preview_move = if single_face_mode {
+            DVec3::ZERO
+        } else {
+            overlays
+                .move_preview_delta
+                .filter(|d| d.is_finite())
+                .unwrap_or(DVec3::ZERO)
+        };
         let mut bmin = DVec3::splat(f64::INFINITY);
         let mut bmax = DVec3::splat(f64::NEG_INFINITY);
         let mut has_bounds = false;
@@ -230,9 +238,15 @@ impl SceneMeshBuilder {
                 continue;
             }
             let block_selected = selection.selected_blocks.contains(&block.id);
+            let block_offset = if block_selected {
+                preview_move
+            } else {
+                DVec3::ZERO
+            };
             append_block_geometry(
                 block,
                 block_selected,
+                block_offset,
                 None,
                 &selection.selected_faces,
                 &overlays.disp_overrides,
@@ -272,21 +286,31 @@ impl SceneMeshBuilder {
             }
             let accent = entity_color(&entity.classname);
             if entity.is_brush_entity() {
+                // `func_detail` is static visual detail geometry (trim, stairs, faceted rocks);
+                // keep it visually clean like worldspawn unless selected or in Wireframe mode.
+                let is_visual_detail = entity.classname.eq_ignore_ascii_case("func_detail");
                 let outline = if ent_selected {
                     [0.361, 0.612, 0.902, 1.0]
                 } else {
                     accent
                 };
-                let entity_outline = (!playtest_active).then_some(outline);
+                let entity_outline =
+                    (!playtest_active && (ent_selected || !is_visual_detail)).then_some(outline);
                 for block in &entity.blocks {
                     if selection.hidden_ids.contains(&block.id) {
                         continue;
                     }
                     let block_selected =
                         ent_selected || selection.selected_blocks.contains(&block.id);
+                    let block_offset = if block_selected {
+                        preview_move
+                    } else {
+                        DVec3::ZERO
+                    };
                     append_block_geometry(
                         block,
                         block_selected,
+                        block_offset,
                         entity_outline,
                         &selection.selected_faces,
                         &overlays.disp_overrides,
@@ -316,11 +340,16 @@ impl SceneMeshBuilder {
                 }
             } else if let Some(origin) = entity.origin() {
                 let angles = parse_source_angles(&entity.properties);
+                let draw_origin = if ent_selected {
+                    origin + preview_move
+                } else {
+                    origin
+                };
                 let model_key = entity_model_lookup_key(entity);
                 if let Some(asset) = models.get(&model_key) {
                     model_instances.push(build_model_placement(
                         &asset.key,
-                        origin,
+                        draw_origin,
                         angles,
                         asset.bounds_min,
                         asset.bounds_max,
@@ -328,7 +357,7 @@ impl SceneMeshBuilder {
                     ));
                     append_instanced_entity_overlays(
                         asset,
-                        origin,
+                        draw_origin,
                         angles,
                         ent_selected,
                         include_wireframe,
@@ -340,13 +369,13 @@ impl SceneMeshBuilder {
                     );
                 } else {
                     let (lmin, lmax) = entity_local_bounds(&entity.classname);
-                    let wbb = rotated_bounds_aabb(origin, lmin, lmax, angles);
+                    let wbb = rotated_bounds_aabb(draw_origin, lmin, lmax, angles);
                     bmin = bmin.min(wbb.min);
                     bmax = bmax.max(wbb.max);
                     has_bounds = true;
                     let yaw = entity_facing_yaw(&entity.classname, &entity.properties);
                     append_point_entity_icon(
-                        origin,
+                        draw_origin,
                         lmin,
                         lmax,
                         angles,
@@ -560,24 +589,4 @@ pub use crate::entity_bounds::{
     compute_selection_bounds, compute_selection_bounds_with_model_bounds,
     compute_selection_bounds_with_models,
 };
-
-fn entity_facing_yaw(classname: &str, props: &BTreeMap<String, String>) -> Option<f64> {
-    let low = classname.to_ascii_lowercase();
-    let directional = low.contains("commander")
-        || low.contains("player")
-        || low.starts_with("emp_building_")
-        || low.starts_with("prop_")
-        || low == "light_spot"
-        || low.contains("turret");
-    if !directional {
-        return None;
-    }
-    let yaw = props
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("angles"))
-        .and_then(|(_, raw)| raw.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0);
-    Some(yaw)
-}
+use crate::mesh_block::entity_facing_yaw;

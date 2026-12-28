@@ -89,10 +89,14 @@ fn draw_sheet_body(
             ui.spacing_mut().item_spacing.y = 4.5;
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Minimap, Config & Release")
-                        .size(13.0)
-                        .color(theme::TEXT_TITLE)
-                        .strong(),
+                    RichText::new(if de {
+                        "Minimap & Veröffentlichen"
+                    } else {
+                        "Minimap & Publish"
+                    })
+                    .size(13.0)
+                    .color(theme::TEXT_TITLE)
+                    .strong(),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if mini_btn(ui, "X", t("Schließen", "Close"), vec2(24.0, 22.0)).clicked() {
@@ -195,12 +199,14 @@ pub(crate) fn drag_f64_field(
     ui.horizontal(|ui| {
         ui.set_width(w);
         let lbl = ui.label(RichText::new(label).size(10.0).color(theme::TEXT_MUTED));
+        let lbl = crate::gui::help_tips::with_help_tip(lbl, ui, label);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let dv = DragValue::new(val)
                 .range(range)
                 .speed(step * 0.2)
                 .max_decimals(2);
-            ui.add(dv).labelled_by(lbl.id);
+            let r = ui.add(dv).labelled_by(lbl.id);
+            let _ = crate::gui::help_tips::with_help_tip(r, ui, label);
         });
     });
 }
@@ -215,15 +221,21 @@ pub(crate) fn drag_u32_field(
     ui.horizontal(|ui| {
         ui.set_width(w);
         let lbl = ui.label(RichText::new(label).size(10.0).color(theme::TEXT_MUTED));
+        let lbl = crate::gui::help_tips::with_help_tip(lbl, ui, label);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(DragValue::new(val).range(range).speed(1.0))
+            let r = ui
+                .add(DragValue::new(val).range(range).speed(1.0))
                 .labelled_by(lbl.id);
+            let _ = crate::gui::help_tips::with_help_tip(r, ui, label);
         });
     });
 }
 
 pub(crate) fn labeled_text_input(ui: &mut Ui, cw: f32, label: &str, buf: &mut String) {
     let lbl = ui.label(RichText::new(label).size(10.0).color(theme::TEXT_MUTED));
-    ui.add(TextEdit::singleline(buf).desired_width(cw))
+    let lbl = crate::gui::help_tips::with_help_tip(lbl, ui, label);
+    let r = ui
+        .add(TextEdit::singleline(buf).desired_width(cw))
         .labelled_by(lbl.id);
+    let _ = crate::gui::help_tips::with_help_tip(r, ui, label);
 }

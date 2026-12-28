@@ -19,7 +19,9 @@ use crate::cli_secret::{
     parse_check_args, parse_compile_args, parse_look_args, parse_secret_asset_args,
 };
 use crate::cli_secret_exec::{exec_check, exec_compile, exec_look, exec_secret_asset};
-use crate::commands::{exec_edit, exec_export, exec_import, exec_mcp, exec_run, exec_status};
+use crate::commands::{
+    exec_edit, exec_export, exec_import, exec_mcp, exec_rescue, exec_run, exec_status,
+};
 use crate::gui::{GuiLaunchOptions, Lang};
 
 pub const APP_NAME: &str = "mapire";
@@ -42,6 +44,10 @@ pub enum CliAction {
     Export {
         project_dir: PathBuf,
         out_vmf: PathBuf,
+    },
+    Rescue {
+        bsp: PathBuf,
+        project_dir: PathBuf,
     },
     Import {
         vmf: PathBuf,
@@ -77,6 +83,7 @@ pub fn usage_string() -> &'static str {
      mapire-cli status <project.mapire> [--json]\n  \
      mapire-cli export <project.mapire> <out.vmf>\n  \
      mapire-cli import <map.vmf> <project.mapire>\n  \
+     mapire-cli rescue <map.bsp|addon.gma|game.wad#MAP01> <project.mapire>    (restores and repairs a compiled map, also of other Source games, Half-Life, Quake, Doom and Duke Nukem 3D)\n  \
      mapire-cli secret-asset <project.mapire> <lut|shader|waterlod-minimap> <spec.json>\n  \
      mapire-cli check <project.mapire> [--focus all|rules|terrain|tactics|economy|io|rescue|optimization] [--players 64] [--sim-target <name>] [--sim-output <out>] [--json]\n  \
      mapire-cli compile <project.mapire> [--profile vbsp_only|fast|final_ldr_hdr|cordon_only] [--no-deploy] [--keep-ground] [--json]\n  \
@@ -115,6 +122,7 @@ where
         Some("status") => parse_status_args(&items[1..]),
         Some("export") => parse_export_args(&items[1..]),
         Some("import") => parse_import_args(&items[1..]),
+        Some("rescue") => parse_rescue_args(&items[1..]),
         Some("secret-asset") => parse_secret_asset_args(&items[1..]),
         Some("check") => parse_check_args(&items[1..]),
         Some("compile") => parse_compile_args(&items[1..]),
@@ -214,6 +222,19 @@ fn parse_import_args(rest: &[OsString]) -> CliAction {
         },
         _ => CliAction::UnknownArgument(
             "expected `<map.vmf> <project.mapire>` after `import`".to_string(),
+        ),
+    }
+}
+
+fn parse_rescue_args(rest: &[OsString]) -> CliAction {
+    match rest {
+        [bsp, project_dir] => CliAction::Rescue {
+            bsp: PathBuf::from(bsp),
+            project_dir: PathBuf::from(project_dir),
+        },
+        _ => CliAction::UnknownArgument(
+            "expected `<map.bsp|addon.gma|game.wad#MAP01> <project.mapire>` after `rescue`"
+                .to_string(),
         ),
     }
 }
@@ -417,6 +438,13 @@ where
             project_dir,
             out_vmf,
         } => match exec_export(&project_dir, &out_vmf, stdout) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        CliAction::Rescue { bsp, project_dir } => match exec_rescue(&bsp, &project_dir, stdout) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 let _ = writeln!(stderr, "Error: {err}");

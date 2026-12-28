@@ -26,6 +26,8 @@ use crate::gui::workspace_host::{StudioHost, open_initial_session_with_handover}
 
 const EXTERNAL_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Smooth camera flight and glow while the agent builds.
+const AGENT_POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 const fn is_fly_key(code: KeyCode) -> bool {
     use KeyCode::*;
@@ -168,11 +170,19 @@ impl OmniWindowApp {
             f64::from(i32::from(self.fly_keys.contains(&p)) - i32::from(self.fly_keys.contains(&n)))
         };
         use KeyCode as K;
-        self.host.fly_camera(
+        let speed_mult = if self.modifiers.shift_key() {
+            3.0
+        } else if self.modifiers.alt_key() {
+            0.3
+        } else {
+            1.0
+        };
+        self.host.fly_camera_scaled(
             axis(K::KeyW, K::KeyS),
             axis(K::KeyD, K::KeyA),
             axis(K::KeyE, K::KeyQ),
             dt,
+            speed_mult,
         );
     }
 
@@ -393,7 +403,8 @@ impl ApplicationHandler for OmniWindowApp {
                         self.host.adjust_z_cutaway(steps);
                     }
                 } else {
-                    self.host.zoom_camera(steps);
+                    self.host
+                        .zoom_camera_scaled(steps, self.modifiers.shift_key());
                 }
                 gpu.window.request_redraw();
             }
@@ -516,13 +527,15 @@ impl ApplicationHandler for OmniWindowApp {
             requested = true;
         }
         let bg_active = self.host.has_pending_background_work();
-        let poll_interval = if bg_active {
+        let poll_interval = if self.host.is_showing_agent_work() {
+            AGENT_POLL_INTERVAL
+        } else if bg_active {
             BACKGROUND_POLL_INTERVAL
         } else {
             EXTERNAL_POLL_INTERVAL
         };
         if bg_active {
-            self.next_external_poll = self.next_external_poll.min(now + BACKGROUND_POLL_INTERVAL);
+            self.next_external_poll = self.next_external_poll.min(now + poll_interval);
         }
         if now >= self.next_external_poll {
             self.next_external_poll = now + poll_interval;

@@ -280,7 +280,7 @@ fn draw_body(
             .min_size(vec2(cw - left, 32.0)),
         );
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-        create = resp.clicked();
+        create = crate::gui::help_tips::with_help_tip(resp, ui, label).clicked();
     });
     if create {
         actions.push(st.create_action());
@@ -453,7 +453,7 @@ fn ground_tile(
             );
         }
     }
-    resp.clicked()
+    resp.on_hover_text(format!("{title} - {sub}")).clicked()
 }
 
 #[cfg(test)]

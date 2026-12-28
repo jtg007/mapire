@@ -36,9 +36,9 @@ const TOO_SHORT: RiverProblem = (
     "River: The line is too short. Hold the mouse button and drag a longer line.",
 );
 const NO_TERRAIN: RiverProblem = (
-    "Fluss: Dieser Boden lässt sich nicht formen. Wähle ihn aus und klicke auf „Auswahl -> \
-     Displacement“, oder füge eine Landschaft ein.",
-    "River: This ground cannot be shaped. Select it and click \"Selection -> Displacement\", or \
+    "Fluss: Dieser Boden lässt sich nicht formen. Wähle ihn aus und klicke auf „Block in \
+     Gelände umwandeln“, oder füge eine Landschaft ein.",
+    "River: This ground cannot be shaped. Select it and click \"Turn Block into Terrain\", or \
      insert a landscape.",
 );
 

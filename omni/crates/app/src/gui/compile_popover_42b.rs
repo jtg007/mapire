@@ -2,7 +2,7 @@
 //! overlay controls embedded inside `compile_popover.rs` (`BAUPLAN.md` Paket 4.2b).
 
 use egui::{CornerRadius, Frame, Margin, RichText, Role, Stroke, Ui, WidgetInfo};
-use omni_session::{CompileDeltaKind, Session};
+use omni_session::{CompileDeltaKind, PlaySummary, Session};
 
 use crate::gui::chrome::UiAction;
 use crate::gui::i18n::Lang;
@@ -82,7 +82,7 @@ pub(crate) fn draw_compile_popover_42b_section(
             .stroke(Stroke::new(1.0, theme::SUCCESS));
         let resp = ui.add(hp_btn);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, hp_lbl));
-        if resp.clicked() {
+        if crate::gui::help_tips::with_help_tip(resp, ui, hp_lbl).clicked() {
             actions.push(UiAction::Action42b(UiAction42b::HotpatchEntities));
         }
     }
@@ -92,7 +92,7 @@ pub(crate) fn draw_compile_popover_42b_section(
     ui.horizontal_wrapped(|ui| {
         let cb = ui.checkbox(&mut cordon_active, "Cordon-Box");
         cb.widget_info(|| WidgetInfo::labeled(Role::CheckBox, true, "Cordon-Box"));
-        if cb.changed() {
+        if crate::gui::help_tips::with_help_tip(cb, ui, "Cordon-Box").changed() {
             actions.push(UiAction::Action42b(UiAction42b::SetCordonActive(
                 cordon_active,
             )));
@@ -124,7 +124,7 @@ pub(crate) fn draw_compile_popover_42b_section(
         ));
         let resp = ui.add(btn);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, edit_lbl));
-        if resp.clicked() {
+        if crate::gui::help_tips::with_help_tip(resp, ui, edit_lbl).clicked() {
             actions.push(UiAction::Action42b(UiAction42b::ToggleCordonEditMode));
         }
     });
@@ -138,6 +138,7 @@ pub(crate) fn draw_compile_popover_42b_section(
     ui.horizontal_wrapped(|ui| {
         let cb = ui.checkbox(&mut state.studio_42b.show_portals, portal_lbl);
         cb.widget_info(|| WidgetInfo::labeled(Role::CheckBox, true, portal_lbl));
+        crate::gui::help_tips::with_help_tip(cb, ui, portal_lbl);
         if let Some(prt) = session.last_portals() {
             ui.label(
                 RichText::new(format!(
@@ -152,8 +153,98 @@ pub(crate) fn draw_compile_popover_42b_section(
         let load_lbl = if de { "Neu laden" } else { "Reload .prt" };
         let resp = ui.small_button(load_lbl);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, load_lbl));
-        if resp.clicked() {
+        if crate::gui::help_tips::with_help_tip(resp, ui, load_lbl).clicked() {
             actions.push(UiAction::Action42b(UiAction42b::LoadPortalsFile));
         }
     });
+}
+
+pub(crate) fn draw_telemetry_card(ui: &mut Ui, summary: &PlaySummary, de: bool) {
+    let (badge, col) = if summary.cancelled {
+        (if de { "ABGEBROCHEN" } else { "CANCELLED" }, theme::WARN)
+    } else if summary.leaked {
+        (if de { "LECK" } else { "LEAKED" }, theme::ERROR_TEXT)
+    } else if summary.success {
+        ("OK", theme::SUCCESS)
+    } else {
+        (if de { "FEHLER" } else { "FAILED" }, theme::ERROR_TEXT)
+    };
+
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(badge).size(11.0).color(col).strong());
+        ui.label(
+            RichText::new(format!(
+                "· {} · Pakfile: {} ({:.1} KB)",
+                profile_display_label(&summary.profile, de),
+                summary.packed_assets.len(),
+                summary.pakfile_bytes as f64 / 1024.0
+            ))
+            .size(10.5)
+            .color(theme::TEXT_MUTED),
+        );
+    });
+
+    if !summary.missing_assets.is_empty() {
+        let msg = if de {
+            format!("{} fehlende Custom-Assets", summary.missing_assets.len())
+        } else {
+            format!("{} missing custom asset(s)", summary.missing_assets.len())
+        };
+        ui.label(RichText::new(msg).size(10.5).color(theme::WARN));
+    }
+
+    if let Some(tel) = &summary.telemetry {
+        ui.label(
+            RichText::new(&tel.headline)
+                .size(10.5)
+                .monospace()
+                .color(theme::TEXT),
+        );
+        if let Some(budget) = &tel.bsp_budget {
+            let mut top = budget.usages.clone();
+            top.sort_by(|a, b| b.share.total_cmp(&a.share));
+            let line: Vec<String> = top
+                .iter()
+                .take(4)
+                .map(|u| {
+                    format!(
+                        "{}: {}/{} ({:.0}%)",
+                        u.name,
+                        u.used,
+                        u.limit,
+                        u.share * 100.0
+                    )
+                })
+                .collect();
+            let peak_col = if !budget.over_limit().is_empty() {
+                theme::ERROR_TEXT
+            } else if top.first().is_some_and(|u| u.share > 0.80) {
+                theme::WARN
+            } else {
+                theme::TEXT_MUTED
+            };
+            ui.label(RichText::new(line.join(" · ")).size(10.0).color(peak_col));
+            crate::gui::compile_popover_lighting::draw_lightmap_telemetry_line(ui, budget, de);
+        }
+        for warn in tel.warnings.iter().take(2) {
+            ui.label(
+                RichText::new(format!("! {warn}"))
+                    .size(10.0)
+                    .color(theme::WARN),
+            );
+        }
+    }
+}
+
+fn profile_display_label(raw: &str, de: bool) -> &str {
+    match (raw, de) {
+        ("vbsp_only", true) => "Nur VBSP",
+        ("vbsp_only", false) => "VBSP Only",
+        ("fast", true) => "Schnell",
+        ("fast", false) => "Fast",
+        ("final_ldr_hdr", _) => "Final LDR+HDR",
+        ("cordon_only", true) => "Nur Cordon",
+        ("cordon_only", false) => "Cordon Only",
+        _ => raw,
+    }
 }

@@ -22,7 +22,8 @@ use crate::bsp_rescue_checks::{
 use crate::csg::block_has_displacement;
 use crate::disp_qhull::downgrade_power4_blocks_to_3;
 use crate::empires_rules::{
-    PhyModelHulls, ROCKCLIFF_SAFE_SKIN, check_banned_static_prop, is_rockcliff_cluster_skin0,
+    PhyModelHulls, ROCKCLIFF_LOOKALIKE_SKIN, check_banned_static_prop,
+    healthy_twin_of_banned_model, is_rockcliff_cluster_skin0,
 };
 use crate::model::{Block, Map};
 
@@ -49,6 +50,7 @@ pub struct BspRescueFinding {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BspRescueOptions {
     pub downsample_power4: bool,
     pub fix_banned_props: bool,
@@ -57,6 +59,21 @@ pub struct BspRescueOptions {
     pub fix_fog_farz: bool,
     pub sync_sky_camera_fog: bool,
     pub unstick_spawns: bool,
+}
+
+impl BspRescueOptions {
+    /// Repairs nothing but what the finding `code` is about.
+    pub fn only(code: &str) -> Self {
+        Self {
+            downsample_power4: code == "power4_displacements",
+            fix_banned_props: code == "banned_props",
+            fix_rockcliff_skin0: code == "rockcliff_skin0",
+            prune_micro_brushes: matches!(code, "micro_brushes" | "degenerate_faces"),
+            fix_fog_farz: code == "unsafe_farz",
+            sync_sky_camera_fog: code == "sky_camera_fog_mismatch",
+            unstick_spawns: code == "stuck_spawns",
+        }
+    }
 }
 
 impl Default for BspRescueOptions {
@@ -91,6 +108,9 @@ pub struct BspRescueReport {
 pub struct BspRescueResult {
     pub applied: bool,
     pub power4_downsampled: usize,
+    /// Banned props that now show their healthy twin at the same place.
+    #[serde(default)]
+    pub banned_props_replaced: usize,
     pub banned_props_removed: usize,
     pub rockcliff_skin0_fixed: usize,
     pub micro_brushes_pruned: usize,
@@ -132,8 +152,10 @@ pub fn analyze_bsp_rescue(
             n,
             format!("{n} gesperrte(s) Prop(s)"),
             format!("{n} banned prop(s)"),
-            format!("{n} gesperrte(s) Empires-prop_static entfernen."),
-            format!("Remove {n} banned Empires prop_static entity/entities."),
+            format!(
+                "{n} gesperrte(s) Empires-prop_static durch ein ähnliches Modell ersetzen oder entfernen."
+            ),
+            format!("Replace {n} banned Empires prop_static with a similar model or remove them."),
         );
     }
     if !rockcliff_skin0_ids.is_empty() {
@@ -145,9 +167,9 @@ pub fn analyze_bsp_rescue(
             n,
             format!("{n} Rockcliff Skin 0"),
             format!("{n} rockcliff skin 0"),
-            format!("{n} rockcliff_cluster*-Prop(s) auf Skin {ROCKCLIFF_SAFE_SKIN} setzen."),
+            format!("{n} rockcliff_cluster*-Prop(s) auf Skin {ROCKCLIFF_LOOKALIKE_SKIN} setzen."),
             format!(
-                "Switch {n} rockcliff_cluster* prop(s) from skin 0 to skin {ROCKCLIFF_SAFE_SKIN}."
+                "Switch {n} rockcliff_cluster* prop(s) from skin 0 to skin {ROCKCLIFF_LOOKALIKE_SKIN}."
             ),
         );
     }
@@ -261,6 +283,7 @@ pub fn apply_bsp_rescue_with_spawn_origins(
 ) -> BspRescueResult {
     let mut parts = Vec::new();
     let (mut power4_downsampled, mut banned_props_removed) = (0usize, 0usize);
+    let mut banned_props_replaced = 0usize;
     let (mut rockcliff_skin0_fixed, mut micro_brushes_pruned, mut degenerate_faces_cleaned) =
         (0usize, 0usize, 0usize);
     let (mut farz_set_hu, mut sky_camera_fog_synced) = (None, false);
@@ -279,8 +302,21 @@ pub fn apply_bsp_rescue_with_spawn_origins(
         let (banned_ids, rock_ids) = scan_static_props(map);
         if opts.fix_banned_props && !banned_ids.is_empty() {
             let banned: BTreeSet<&str> = banned_ids.iter().map(String::as_str).collect();
+            for ent in &mut map.entities {
+                if banned.contains(ent.id.as_str())
+                    && let Some(twin) =
+                        prop_ci(&ent.properties, "model").and_then(healthy_twin_of_banned_model)
+                {
+                    set_prop_ci(&mut ent.properties, "model", &twin);
+                    banned_props_replaced += 1;
+                }
+            }
+            if banned_props_replaced > 0 {
+                parts.push(format!("Replaced banned props ({banned_props_replaced})"));
+            }
+            let banned: BTreeSet<String> = scan_static_props(map).0.into_iter().collect();
             let before = map.entities.len();
-            map.entities.retain(|e| !banned.contains(e.id.as_str()));
+            map.entities.retain(|e| !banned.contains(&e.id));
             banned_props_removed = before - map.entities.len();
             if banned_props_removed > 0 {
                 parts.push(format!("Removed banned props ({banned_props_removed})"));
@@ -288,7 +324,7 @@ pub fn apply_bsp_rescue_with_spawn_origins(
         }
         if opts.fix_rockcliff_skin0 && !rock_ids.is_empty() {
             let rock: BTreeSet<&str> = rock_ids.iter().map(String::as_str).collect();
-            let skin = ROCKCLIFF_SAFE_SKIN.to_string();
+            let skin = ROCKCLIFF_LOOKALIKE_SKIN.to_string();
             for ent in map
                 .entities
                 .iter_mut()
@@ -369,6 +405,7 @@ pub fn apply_bsp_rescue_with_spawn_origins(
     BspRescueResult {
         applied: !parts.is_empty(),
         power4_downsampled,
+        banned_props_replaced,
         banned_props_removed,
         rockcliff_skin0_fixed,
         micro_brushes_pruned,
@@ -424,7 +461,7 @@ fn scan_static_props(map: &Map) -> (Vec<String>, Vec<String>) {
         let skin = prop_ci(&ent.properties, "skin")
             .and_then(|s| s.parse::<i32>().ok())
             .unwrap_or(0);
-        if check_banned_static_prop(model, ROCKCLIFF_SAFE_SKIN).is_some() {
+        if check_banned_static_prop(model, ROCKCLIFF_LOOKALIKE_SKIN).is_some() {
             banned.push(ent.id.clone());
         } else if is_rockcliff_cluster_skin0(model, skin) {
             rock.push(ent.id.clone());

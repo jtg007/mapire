@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+flate2 = { workspace = true }
 glam = { workspace = true }
 omni-map = { path = "../map" }
 serde = { workspace = true }

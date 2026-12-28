@@ -122,6 +122,8 @@ pub struct AssetCatalog {
     pub(crate) skybox_cache: Mutex<BTreeMap<String, Option<DecodedSkybox>>>,
     /// Last known answer of `projected_ground_notes`, for checks that must not read files.
     pub(crate) ground_notes: Mutex<BTreeMap<String, Option<String>>>,
+    /// Last answer of `missing_assets`, for the same checks.
+    pub(crate) missing_notes: Mutex<Vec<omni_map::MissingAsset>>,
 }
 
 impl AssetCatalog {
@@ -226,6 +228,7 @@ impl AssetCatalog {
             thumb_cache: Mutex::new(BTreeMap::new()),
             skybox_cache: Mutex::new(BTreeMap::new()),
             ground_notes: Mutex::new(BTreeMap::new()),
+            missing_notes: Mutex::new(Vec::new()),
         }
     }
 

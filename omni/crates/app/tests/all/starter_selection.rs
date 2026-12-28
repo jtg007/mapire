@@ -138,6 +138,7 @@ fn command_line_and_agents_can_choose_too() {
         op: FileOp::NewEmpires,
         path: None,
         starter: Some(starter.to_owned()),
+        terrain: None,
     };
     let flat = backend.execute(file("flat")).expect("flat");
     let hills = backend.execute(file("highlands:small")).expect("highlands");

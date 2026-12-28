@@ -15,7 +15,7 @@ pub const SEARCH_TOGGLE_TACTICS_SHEET_ID: &str = "__omni_62:toggle_tactics_sheet
 pub const SEARCH_APPLY_SYMMETRY_ID: &str = "__omni_62:apply_symmetry";
 pub const SEARCH_TOGGLE_MINIMAP_ID: &str = "__omni_62:toggle_minimap";
 
-/// Active tab inside the non-modal Symmetry, Economy & Tactics floating sheet.
+/// Active tab inside the non-modal Check Fairness floating sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Studio62Tab {
     #[default]
@@ -246,9 +246,9 @@ pub fn push_62_search_hits(q: &str, de: bool, hits: &mut Vec<SearchHit>) {
         ),
         (
             if de {
-                "Symmetrie, Ökonomie & Taktik"
+                "Fairness prüfen"
             } else {
-                "Symmetry, Economy & Tactics"
+                "Check Fairness"
             },
             if de {
                 "Balance, Artillerie, Rush, Seeds"

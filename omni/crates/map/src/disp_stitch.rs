@@ -349,6 +349,28 @@ pub fn sample_displacement_height_at(
     sample_disp_height_normal(blocks, x, y, filter_ids).map(|(z, _)| z)
 }
 
+/// Whether `pt` surely lies outside of everything the displacements of `block` reach, told by its
+/// side planes alone. Rebuilding every tile for every question would take seconds on big maps.
+fn is_beside(block: &Block, pt: DVec2) -> bool {
+    let sides = block.faces.iter().map(|f| &f.plane);
+    let sides = sides.filter(|p| p.normal.z.abs() < 1e-6);
+    let gaps = sides.map(|p| p.normal.truncate().dot(pt) - p.distance);
+    let outside = gaps.fold(0.0, f64::max);
+    if outside <= 1.0 {
+        return false;
+    }
+    let reach = block.faces.iter().filter_map(|f| f.displacement.as_ref());
+    let reach = reach.flat_map(|d| {
+        let moved = d.normals.iter().zip(&d.distances).zip(&d.offsets);
+        moved.map(|((n, dist), o)| {
+            let side = DVec2::new(n[0] * dist + o[0], n[1] * dist + o[1]);
+            side.length() + d.elevation.abs()
+        })
+    });
+    let farthest = reach.fold(0.0, f64::max);
+    outside > farthest + 1.0
+}
+
 /// Fast AABB-pruned barycentric `(max Z, outward unit normal)` query across displacement grids.
 pub(crate) fn sample_disp_height_normal(
     blocks: &[Block],
@@ -364,6 +386,7 @@ pub(crate) fn sample_disp_height_normal(
     for block in blocks {
         if filter_ids.is_some_and(|ids| !ids.contains(&block.id))
             || !block.faces.iter().any(|f| f.displacement.is_some())
+            || is_beside(block, pt)
         {
             continue;
         }

@@ -1,11 +1,12 @@
 //! Building blocks of [`crate::pick::ScenePicker`]: triangle owners, entity boxes and ray tests.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use glam::{DMat3, DVec3};
 use omni_map::{Block, Entity, is_hidden_helper};
 
-use crate::bvh::BvhTriInput;
+use crate::bvh::{BvhTriInput, TriBvh};
 use crate::camera::Ray;
 use crate::displacement::{block_has_displacement, triangulate_displacement_grid};
 use crate::entity_bounds::entity_local_bounds;
@@ -30,7 +31,8 @@ pub(crate) enum TriOwner {
     },
 }
 
-/// Full 3D rotated asymmetric bounding box for point-entity ray picking (pure `f64`).
+/// Full 3D rotated asymmetric bounding box for point-entity ray picking (pure `f64`),
+/// with optional cached local-space [`TriBvh`] for exact mesh picking of StudioMDL props.
 #[derive(Debug, Clone)]
 pub(crate) struct EntityObb {
     pub entity_id: String,
@@ -40,6 +42,7 @@ pub(crate) struct EntityObb {
     pub inv_rot: DMat3,
     pub local_min: DVec3,
     pub local_max: DVec3,
+    pub mesh_bvh: Option<Arc<TriBvh>>,
 }
 
 pub(crate) fn append_block_pick_tris(
@@ -144,6 +147,7 @@ impl EntityObb {
             inv_rot: DMat3::IDENTITY,
             local_min: -half,
             local_max: half,
+            mesh_bvh: None,
         }
     }
 }
@@ -151,6 +155,7 @@ impl EntityObb {
 pub(crate) fn build_point_entity_obb(
     entity: &Entity,
     model_bounds: &BTreeMap<String, ([f32; 3], [f32; 3])>,
+    model_bvhs: &BTreeMap<String, Arc<TriBvh>>,
 ) -> Option<EntityObb> {
     let origin = entity.origin()?;
     let key = entity_model_lookup_key(entity);
@@ -166,15 +171,22 @@ pub(crate) fn build_point_entity_obb(
     let angles = parse_source_angles(&entity.properties);
     let rot = source_angle_matrix(angles[0], angles[1], angles[2]);
     let wbb = rotated_bounds_aabb(origin, local_min, local_max, angles);
+    let mesh_bvh = model_bvhs.get(&key).cloned();
+    let pad = if mesh_bvh.is_some() {
+        DVec3::splat(0.5)
+    } else {
+        DVec3::ZERO
+    };
 
     Some(EntityObb {
         entity_id: entity.id.clone(),
-        world_min: wbb.min,
-        world_max: wbb.max,
+        world_min: wbb.min - pad,
+        world_max: wbb.max + pad,
         origin,
         inv_rot: rot.transpose(),
         local_min,
         local_max,
+        mesh_bvh,
     })
 }
 
@@ -198,8 +210,13 @@ pub(crate) fn pick_obbs_ray(
         }
         let l_origin = obb.inv_rot * (ray.origin - obb.origin);
         let l_dir = obb.inv_rot * ray.dir;
-        let Some((mut t0, mut t1)) =
-            ray_aabb_interval(l_origin, l_dir, obb.local_min, obb.local_max, best_t)
+        let (test_min, test_max) = if obb.mesh_bvh.is_some() {
+            let pad = DVec3::splat(0.25);
+            (obb.local_min - pad, obb.local_max + pad)
+        } else {
+            (obb.local_min, obb.local_max)
+        };
+        let Some((mut t0, mut t1)) = ray_aabb_interval(l_origin, l_dir, test_min, test_max, best_t)
         else {
             continue;
         };
@@ -222,6 +239,24 @@ pub(crate) fn pick_obbs_ray(
                     continue;
                 }
             }
+        }
+
+        if let Some(ref bvh) = obb.mesh_bvh {
+            // Refine against actual 3D model triangles so clicks through empty OBB air (e.g.
+            // beside a pine trunk or upper spire) pass straight through to rocks/props behind.
+            let local_ray = Ray {
+                origin: l_origin,
+                dir: l_dir,
+            };
+            let min_t = (t0 - 0.25).max(1e-4);
+            let max_local_t = (t1 + 0.25).min(best_t);
+            if let Some(hit) = bvh.raycast(local_ray, min_t, max_local_t, None)
+                && hit.distance < best_t
+            {
+                best_t = hit.distance;
+                best_idx = Some(i);
+            }
+            continue;
         }
 
         // Ignore enclosing OBBs when the camera is strictly inside the hull (`t0 <= 1e-6`).

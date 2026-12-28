@@ -66,50 +66,16 @@ pub fn draw_build_tab_body(
         actions.push(UiAction::OpenArchShapesPopover);
     }
 
-    ui.add_space(5.0);
-    dock_eyebrow(ui, s.sec_procedural);
-    ui.add_space(2.0);
-    if visual_studio_card(
-        ui,
-        IconKind::TerrainPeaks,
-        s.card_terrain_title,
-        s.card_terrain_sub,
-        theme::ACCENT,
-        true,
-    )
-    .clicked()
-    {
-        actions.push(UiAction::GenerateAlpineTerrain);
-    }
-    let de = state.lang == crate::gui::i18n::Lang::De;
-    if visual_studio_card(
-        ui,
-        IconKind::TerrainPeaks,
-        if de {
-            "Landschaft einfügen"
-        } else {
-            "Insert Landscape"
-        },
-        if de {
-            "6 Archetypen, Heightmap & Stitching"
-        } else {
-            "6 archetypes, heightmap & stitch"
-        },
-        theme::SUCCESS,
-        false,
-    )
-    .clicked()
-    {
-        actions.push(UiAction::Action52(
-            crate::gui::studio_52_state::UiAction52::ToggleLandscapeSheet,
-        ));
-    }
-
     if state.show_build_prefabs || !session.selection().is_empty() {
         ui.add_space(5.0);
         crate::gui::instance_prefab_ui::draw_user_prefabs_section(ui, state, session, actions);
     }
 
+    // What gets placed next only matters while a placing tool is in hand.
+    if !matches!(state.tool, ToolKind::Block | ToolKind::Entity) {
+        return;
+    }
+    let de = state.lang == crate::gui::i18n::Lang::De;
     ui.add_space(5.0);
     dock_eyebrow(ui, s.sec_palette);
     ui.add_space(2.0);
@@ -122,17 +88,44 @@ pub fn draw_build_tab_body(
     let prop_short = short_basename(prop_base, 18);
     let cls_short = short_basename(&state.active_entity_class, 18);
 
+    let active_mat_full = state.active_material.clone();
+    let active_prop_full = state.active_prop_model.clone();
+    let active_cls_full = state.active_entity_class.clone();
     recessed_well_frame(0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
-        if palette_well_row(ui, s.palette_texture, &mat_short, theme::WARN, true).clicked() {
+        let mat_tip = if de {
+            format!("Aktives Material: {active_mat_full}\nKlick öffnet den Material-Browser (B).")
+        } else {
+            format!("Active material: {active_mat_full}\nClick to open the Material Browser (B).")
+        };
+        if palette_well_row(ui, s.palette_texture, &mat_short, theme::WARN, true)
+            .on_hover_text(mat_tip)
+            .clicked()
+        {
             state.activate_tool(ToolKind::Block);
         }
-        if palette_well_row(ui, "Prop (.mdl)", &prop_short, theme::SUCCESS, true).clicked() {
+        let prop_tip = if de {
+            format!("Aktives 3D-Modell: {active_prop_full}\nKlick öffnet den Modell-Browser (E).")
+        } else {
+            format!("Active 3D prop: {active_prop_full}\nClick to open the Prop Browser (E).")
+        };
+        if palette_well_row(ui, "Prop (.mdl)", &prop_short, theme::SUCCESS, true)
+            .on_hover_text(prop_tip)
+            .clicked()
+        {
             state.placement_kind = PlacementKind::Props;
             state.activate_tool(ToolKind::Entity);
         }
-        if palette_well_row(ui, s.palette_entity, &cls_short, theme::ACCENT, false).clicked() {
+        let cls_tip = if de {
+            format!("Aktive Objektart: {active_cls_full}\nKlick öffnet den Objekt-Browser (E).")
+        } else {
+            format!("Active entity class: {active_cls_full}\nClick to open the Entity Browser (E).")
+        };
+        if palette_well_row(ui, s.palette_entity, &cls_short, theme::ACCENT, false)
+            .on_hover_text(cls_tip)
+            .clicked()
+        {
             state.placement_kind = PlacementKind::Entities;
             state.activate_tool(ToolKind::Entity);
         }
@@ -212,7 +205,15 @@ pub(crate) fn visual_studio_card(
             theme::TEXT_MUTED,
         );
     }
-    resp
+    if let Some(tip) =
+        crate::gui::help_tips::control_help_tooltip(title, crate::gui::help_tips::ui_help_lang(ui))
+    {
+        resp.on_hover_text(tip)
+    } else if subtitle.is_empty() {
+        resp.on_hover_text(title)
+    } else {
+        resp.on_hover_text(format!("{title}\n{subtitle}"))
+    }
 }
 
 fn palette_well_row(

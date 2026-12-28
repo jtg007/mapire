@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use omni_commands::{Command, PositionSpec};
-use omni_map::{Entity, skybox_fade_material_name};
+use omni_map::{Entity, shadow_angles, skybox_fade_material_name};
 use omni_source::{
     CubemapBakePlan, DecodedPanorama, DetailBudgetReport, FOLIAGE_RAD_FILENAME, MaterialLibrary,
     PanoramaAtmosphere, PanoramaConvertOptions, PanoramaConvertResult, Staged63bAssetsReport,
@@ -184,6 +184,7 @@ pub fn apply_panorama_atmosphere_to_session(
 
     let sun_angles = format!("0 {:.1} 0", atmo.sun_yaw_deg);
     let sun_pitch = format!("{:.1}", atmo.sun_pitch_deg);
+    let shadow_direction = shadow_angles(&sun_angles, &sun_pitch);
     let shadow_color = shadow_color_from_ambient(&atmo.ambient_light);
 
     let mut cmds = vec![Command::Set {
@@ -239,7 +240,7 @@ pub fn apply_panorama_atmosphere_to_session(
         "shadow_control",
         anchor,
         BTreeMap::from([
-            ("angles".to_owned(), sun_angles),
+            ("angles".to_owned(), shadow_direction),
             ("color".to_owned(), shadow_color),
             ("distance".to_owned(), "96".to_owned()),
             ("disableallshadows".to_owned(), "0".to_owned()),

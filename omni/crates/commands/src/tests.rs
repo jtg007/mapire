@@ -293,11 +293,11 @@ fn canonical_scenario_is_bit_identical_across_runs_and_platforms() {
     // Pinned golden hashes verified identically on Linux and Windows (Wine).
     assert_eq!(
         json_digest,
-        "c05a1a256d0c7702bf586bd260c2947d941f946240842bdff2eaffc891775a73"
+        "6f34be5791ff25f07d60369cc8f35cbb8eba06cd0fe3f63c57800374795097d6"
     );
     assert_eq!(
         hash_a.to_hex().as_str(),
-        "a875a08a9311a42e343212532263e02ed519f16fe5ddde85df3401e87f8b5989"
+        "5dc404651e223343071d7874f7af47e4bf9dd50c7d88e4faa35e9808a8c181b6"
     );
     // Verify custom Faces variant also works through Block::from_aabb -> faces.
     let raw_block = Block::from_aabb("tmp", DVec3::ZERO, DVec3::splat(32.0), "M").unwrap();

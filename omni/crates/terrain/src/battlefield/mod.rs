@@ -5,7 +5,9 @@ mod carve;
 mod dressing;
 mod finish;
 mod frame;
+mod lanes;
 mod network;
+mod open_ground;
 mod paint;
 mod style;
 
@@ -21,6 +23,7 @@ use carve::Carver;
 pub(crate) use dressing::Gardener;
 use finish::{limit_floor_grades, make_fair, soften_floor};
 use frame::Frame;
+pub(crate) use open_ground::around_of_ground;
 pub use paint::GroundSet;
 pub(crate) use paint::Painter;
 

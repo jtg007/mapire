@@ -465,7 +465,7 @@ pub(crate) fn parse_space_vec3(raw: &str) -> Option<DVec3> {
     v.is_finite().then_some(v)
 }
 
-pub(crate) fn format_origin(v: DVec3) -> String {
+pub fn format_origin(v: DVec3) -> String {
     format!(
         "{} {} {}",
         format_coord(v.x),

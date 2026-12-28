@@ -1,5 +1,5 @@
 //! Secondary sections of the inline `Face-Edit-Sheet` (`Shift+A`):
-//! - 32 Smoothing Groups (4×8 clickable grid) + `Auto-Smooth (<= 45°)` + `Reset (0)`
+//! - 32 Smoothing Groups (4x8 clickable grid) + `Auto-Smooth (<= 45°)` + `Reset (0)`
 //! - Lightmap scale presets (`8 | 16 | 32 | 64`), live Luxel readout, `3D Luxel-Grid` toggle,
 //!   `64p Lightmap-Opt (<= 126)`, and `Verdeckte -> Nodraw`
 //! - `Material Suchen / Ersetzen` (`Find` / `Replace with` + `Exact` checkbox)
@@ -32,7 +32,7 @@ pub(crate) fn draw_face_edit_ext_sections(
     let has_targets = !targets.is_empty();
     let op_targets = selected_brush_target_ids(session);
 
-    draw_smoothing_groups(ui, state, targets, &op_targets, has_targets, actions);
+    draw_smoothing_groups(ui, state, targets, &op_targets, has_targets, de, actions);
     ui.separator();
     draw_lightmap_and_surface_ops(
         ui,
@@ -54,9 +54,15 @@ fn draw_smoothing_groups(
     targets: &[FaceRef],
     op_targets: &[String],
     has_targets: bool,
+    de: bool,
     actions: &mut Vec<UiAction>,
 ) {
     section_eyebrow(ui, "Smoothing Groups (32)");
+    let grp_tip = if de {
+        "Glättungs-Gruppe: Benachbarte Flächen in derselben Nummer (1-32) erhalten einen weichen, runden Lichtübergang statt einer harten Kante."
+    } else {
+        "Smoothing Group: Neighboring faces sharing the same group number (1-32) blend baked lighting smoothly across their seam."
+    };
 
     let cell_w = ((ui.available_width() - 21.0) / 8.0).floor().max(26.0);
     for row in 0..4u32 {
@@ -76,7 +82,11 @@ fn draw_smoothing_groups(
                     .fill(fill)
                     .stroke(Stroke::new(1.0, border))
                     .min_size(vec2(cell_w, 16.0));
-                if ui.add_enabled(has_targets, btn).clicked() {
+                if ui
+                    .add_enabled(has_targets, btn)
+                    .on_hover_text(grp_tip)
+                    .clicked()
+                {
                     let next = state.face_edit.draft_smoothing_groups ^ bit;
                     state.face_edit.draft_smoothing_groups = next;
                     actions.push(UiAction::ApplyFaceEdit(
@@ -93,16 +103,15 @@ fn draw_smoothing_groups(
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if ui.add(compact_btn("Auto-Smooth (<= 45°)", false)).clicked() {
+        let sm_btn = ui.add(compact_btn("Auto-Smooth (<= 45°)", false));
+        if crate::gui::help_tips::with_help_tip(sm_btn, ui, "Auto-Smooth (<= 45°)").clicked() {
             actions.push(UiAction::RunSurfaceOp(SurfaceOpKind::AutoSmooth {
                 targets: op_targets.to_vec(),
                 max_angle_deg: 45.0,
             }));
         }
-        if ui
-            .add_enabled(has_targets, compact_btn("Reset (0)", false))
-            .clicked()
-        {
+        let rst_btn = ui.add_enabled(has_targets, compact_btn("Reset (0)", false));
+        if crate::gui::help_tips::with_help_tip(rst_btn, ui, "Reset (0)").clicked() {
             state.face_edit.draft_smoothing_groups = 0;
             actions.push(UiAction::ApplyFaceEdit(
                 FaceEditPatch {
@@ -147,7 +156,21 @@ fn draw_lightmap_and_surface_ops(
             .fill(fill)
             .stroke(Stroke::new(1.0, border))
             .min_size(vec2(32.0, 21.0));
-            if ui.add_enabled(has_targets, btn).clicked() {
+            let lm_tip = match (lm, de) {
+                (8, true) => "8 HU pro Schattenpixel: Extra scharfe Schatten (gut für kleine Innenräume, vergrößert die .bsp).",
+                (8, false) => "8 HU per shadow pixel: Extra-sharp shadows (good for small interiors, increases .bsp size).",
+                (16, true) => "16 HU pro Schattenpixel: Standard-Schärfe für normale Wände und Böden.",
+                (16, false) => "16 HU per shadow pixel: Standard shadow sharpness for regular walls and floors.",
+                (32, true) => "32 HU pro Schattenpixel: Sparsam und weich — ideal für große Außenmauern, Dächer und Gelände.",
+                (32, false) => "32 HU per shadow pixel: Efficient softer shadows — ideal for large exterior walls, roofs, and terrain.",
+                (_, true) => "64 HU pro Schattenpixel: Maximale Speicher-Ersparnis für riesige, weit entfernte Flächen.",
+                (_, false) => "64 HU per shadow pixel: Maximum memory savings for huge distant surfaces.",
+            };
+            if ui
+                .add_enabled(has_targets, btn)
+                .on_hover_text(lm_tip)
+                .clicked()
+            {
                 state.face_edit.draft_lightmap_scale = lm;
                 actions.push(UiAction::ApplyFaceEdit(
                     FaceEditPatch {
@@ -161,7 +184,7 @@ fn draw_lightmap_and_surface_ops(
         if let Some((lu, lv)) = primary_luxels {
             let over = lu > MAX_SOURCE_LUXELS_PER_FACE || lv > MAX_SOURCE_LUXELS_PER_FACE;
             let col = if over { COL_OVER_LIMIT } else { theme::TEXT };
-            let txt = format!("{lu:.0} × {lv:.0} Luxel");
+            let txt = format!("{lu:.0} x {lv:.0} Luxel");
             ui.add_space(4.0);
             ui.label(
                 RichText::new(txt)
@@ -173,26 +196,22 @@ fn draw_lightmap_and_surface_ops(
         }
     });
 
-    ui.checkbox(&mut state.face_edit.show_luxel_grid, "3D Luxel-Grid");
+    let grid_cb = ui.checkbox(&mut state.face_edit.show_luxel_grid, "3D Luxel-Grid");
+    crate::gui::help_tips::with_help_tip(grid_cb, ui, "3D Luxel-Grid");
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if ui
-            .add(compact_btn("64p Lightmap-Opt (<= 126)", true))
-            .clicked()
+        let opt_btn = ui.add(compact_btn("64p Lightmap-Opt (<= 126)", true));
+        if crate::gui::help_tips::with_help_tip(opt_btn, ui, "64p Lightmap-Opt (<= 126)").clicked()
         {
             actions.push(UiAction::RunSurfaceOp(SurfaceOpKind::OptimizeLightmaps64p));
         }
-        if ui
-            .add(compact_btn(
-                if de {
-                    "Verdeckte -> Nodraw"
-                } else {
-                    "Hidden -> Nodraw"
-                },
-                false,
-            ))
-            .clicked()
-        {
+        let nd_lbl = if de {
+            "Verdeckte -> Nodraw"
+        } else {
+            "Hidden -> Nodraw"
+        };
+        let nd_btn = ui.add(compact_btn(nd_lbl, false));
+        if crate::gui::help_tips::with_help_tip(nd_btn, ui, nd_lbl).clicked() {
             actions.push(UiAction::RunSurfaceOp(SurfaceOpKind::NodrawHiddenFaces {
                 targets: op_targets.to_vec(),
             }));
@@ -216,7 +235,8 @@ fn draw_lightmap_and_surface_ops(
                 if de { "Scharf" } else { "Crisp" },
             ),
         ] {
-            if ui.add(compact_btn(lbl, false)).clicked() {
+            let b = ui.add(compact_btn(lbl, false));
+            if crate::gui::help_tips::with_help_tip(b, ui, lbl).clicked() {
                 actions.push(UiAction::RunSurfaceOp(
                     SurfaceOpKind::OptimizeLightmapsPreset { preset },
                 ));
@@ -254,10 +274,9 @@ fn draw_material_replace(
         );
     });
     ui.horizontal(|ui| {
-        ui.checkbox(
-            &mut state.face_edit.replace_exact,
-            if de { "Exakt" } else { "Exact" },
-        );
+        let ex_lbl = if de { "Exakt" } else { "Exact" };
+        let ex_cb = ui.checkbox(&mut state.face_edit.replace_exact, ex_lbl);
+        crate::gui::help_tips::with_help_tip(ex_cb, ui, ex_lbl);
         let ready = !state.face_edit.replace_find.trim().is_empty()
             && !state.face_edit.replace_with.trim().is_empty();
         if ui

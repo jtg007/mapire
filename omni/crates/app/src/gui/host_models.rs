@@ -2,15 +2,17 @@
 //! for both the live `StudioHost` viewport and headless `ViewLookProvider` captures ("Eine Karte").
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use glam::DVec3;
 use omni_session::{
     Map, SessionBlendMaterial, SessionModelMesh, SessionTexture, SynthesizedTextureSet,
     global_asset_catalog,
 };
 use omni_view::{
-    BlendMaterialUpload, SkyboxUpload, TextureUpload, ViewModelAsset, ViewModelSubmesh,
-    ViewModelVertex, canonical_material_key, entity_model_lookup_key, entity_skin,
-    is_non_solid_tool_material,
+    BlendMaterialUpload, BvhTriInput, SkyboxUpload, TextureUpload, TriBvh, ViewModelAsset,
+    ViewModelSubmesh, ViewModelVertex, canonical_material_key, entity_model_lookup_key,
+    entity_skin, is_non_solid_tool_material,
 };
 
 /// Extracts the normalized lowercase `skyname` from `map.world_properties` (if present).
@@ -122,10 +124,60 @@ pub(crate) fn to_view_model_asset(key: String, mesh: SessionModelMesh) -> ViewMo
     }
 }
 
-/// Resolves cached tight StudioMDL local bounds (`(hull_min, hull_max)`) for all point entities
-/// in `map` that carry a `.mdl` model or FGD `studio(...)`, keyed by [`entity_model_lookup_key`].
-/// Used by `ScenePicker`, `selection_bounds`, Move Gizmo, and HU+Meter HUD so 400-HU trees and
-/// custom props pick and measure identically to their rendered 3D mesh.
+type CachedModelPickEntry = ([f32; 3], [f32; 3], Arc<TriBvh>);
+
+fn is_valid_bounds(mn: [f32; 3], mx: [f32; 3]) -> bool {
+    (0..3).all(|i| mn[i].is_finite() && mx[i].is_finite() && mx[i] > mn[i])
+}
+
+fn cached_model_pick_entry(mdl_path: &str) -> Option<CachedModelPickEntry> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Option<CachedModelPickEntry>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(entry) = guard.get(mdl_path)
+    {
+        return entry.clone();
+    }
+    let built = global_asset_catalog()
+        .load_model_mesh(mdl_path, 0)
+        .and_then(|mesh| {
+            let mut tris = Vec::new();
+            for sub in &mesh.submeshes {
+                let n = sub.vertices.len();
+                for tri in sub.indices.chunks_exact(3) {
+                    let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                    if i0 >= n || i1 >= n || i2 >= n {
+                        continue;
+                    }
+                    tris.push(BvhTriInput {
+                        v0: DVec3::from_array(sub.vertices[i0].position.map(f64::from)),
+                        v1: DVec3::from_array(sub.vertices[i1].position.map(f64::from)),
+                        v2: DVec3::from_array(sub.vertices[i2].position.map(f64::from)),
+                        payload: 0,
+                    });
+                }
+            }
+            (!tris.is_empty() && is_valid_bounds(mesh.bounds_min, mesh.bounds_max)).then(|| {
+                (
+                    mesh.bounds_min,
+                    mesh.bounds_max,
+                    Arc::new(TriBvh::build(&tris)),
+                )
+            })
+        });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(mdl_path.to_owned(), built.clone());
+    }
+    built
+}
+
+/// Resolves cached tight StudioMDL local bounds (`(min, max)`) for all point entities in `map`
+/// that carry a `.mdl` model or FGD `studio(...)`, keyed by [`entity_model_lookup_key`].
+/// Prefers the actual rendered LOD0 vertex bounds (`load_model_mesh`) so picking, gizmos, and
+/// selection cages match rendered 3D geometry even when an MDL header `hull` is rotated/oversized.
 pub(crate) fn collect_entity_model_bounds(map: &Map) -> BTreeMap<String, ([f32; 3], [f32; 3])> {
     let catalog = global_asset_catalog();
     if !catalog.has_live_models() {
@@ -145,15 +197,41 @@ pub(crate) fn collect_entity_model_bounds(map: &Map) -> BTreeMap<String, ([f32; 
         else {
             continue;
         };
-        if let Some(hdr) = catalog.inspect_model(&mdl_path) {
-            let valid = (0..3).all(|i| {
-                hdr.hull_min[i].is_finite()
-                    && hdr.hull_max[i].is_finite()
-                    && hdr.hull_max[i] > hdr.hull_min[i]
-            });
-            if valid {
-                out.insert(key, (hdr.hull_min, hdr.hull_max));
-            }
+        if let Some((mn, mx, _)) = cached_model_pick_entry(&mdl_path) {
+            out.insert(key, (mn, mx));
+        } else if let Some(hdr) = catalog.inspect_model(&mdl_path)
+            && is_valid_bounds(hdr.hull_min, hdr.hull_max)
+        {
+            out.insert(key, (hdr.hull_min, hdr.hull_max));
+        }
+    }
+    out
+}
+
+/// Resolves cached local-space [`TriBvh`] meshes for all StudioMDL point entities in `map`
+/// (keyed like [`collect_entity_model_bounds`]) so picking tests actual tree/prop triangles
+/// instead of blocking clicks through empty bounding-box air.
+pub(crate) fn collect_entity_model_pick_bvhs(map: &Map) -> BTreeMap<String, Arc<TriBvh>> {
+    let catalog = global_asset_catalog();
+    if !catalog.has_live_models() {
+        return BTreeMap::new();
+    }
+    let mut out = BTreeMap::new();
+    for entity in &map.entities {
+        if entity.is_brush_entity() || entity.origin().is_none() {
+            continue;
+        }
+        let key = entity_model_lookup_key(entity);
+        if out.contains_key(&key) {
+            continue;
+        }
+        let Some(mdl_path) =
+            catalog.resolve_entity_model_path(&entity.classname, &entity.properties)
+        else {
+            continue;
+        };
+        if let Some((_, _, bvh)) = cached_model_pick_entry(&mdl_path) {
+            out.insert(key, bvh);
         }
     }
     out

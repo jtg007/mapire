@@ -125,17 +125,14 @@ fn describe_covers_paket_42a_commands_and_entity_io_ports() {
             .unwrap_or_else(|e| panic!("example for `{name}` failed: {e}"));
     }
 
-    let err = parse_commands_json(&json!([{"cmd": "nonexistent_42a_cmd"}]))
-        .expect_err("unknown cmd must fail");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("batch_set"),
-        "err hint missing batch_set: {msg}"
-    );
-    assert!(
-        msg.contains("convert_dynamic_lights"),
-        "err hint missing convert_dynamic_lights: {msg}"
-    );
+    // A slightly wrong name leads to the real command.
+    for name in ["batch_set", "convert_dynamic_lights"] {
+        let typo = &name[..name.len() - 1];
+        let msg = parse_commands_json(&json!([{"cmd": typo}]))
+            .expect_err("misspelled command must fail")
+            .to_string();
+        assert!(msg.contains(name), "no hint to `{name}`: {msg}");
+    }
 
     let session = Session::new_in_memory();
     let cls = session.fgd_class("func_door").expect("func_door FGD class");

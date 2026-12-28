@@ -19,6 +19,7 @@ use crate::gui::theme;
 pub fn draw_props_table(
     ui: &mut Ui,
     id_salt: &str,
+    classname: Option<&str>,
     lang: Lang,
     i42a: &Inspector42aState,
     targets: &[String],
@@ -100,8 +101,8 @@ pub fn draw_props_table(
 
         let clean_label = fgd_prop
             .map(|p| concise_fgd_label(&p.name, &p.display_name, lang))
-            .unwrap_or_else(|| key.clone());
-        let tooltip = build_prop_tooltip(key, fgd_prop);
+            .unwrap_or_else(|| concise_fgd_label(key, "", lang));
+        let tooltip = build_prop_tooltip(classname, key, fgd_prop, lang);
         let placeholder = if is_mixed {
             Some(if de { "<verschieden>" } else { "<mixed>" })
         } else if !is_present && !default_val.is_empty() {
@@ -182,9 +183,9 @@ pub fn draw_props_table(
                     );
                     if rst_resp
                         .on_hover_text(if de {
-                            format!("Auf FGD-Standard zurücksetzen ({key})")
+                            format!("Auf Standardwert zurücksetzen ({key})")
                         } else {
-                            format!("Reset {key} to FGD default")
+                            format!("Reset {key} to default value")
                         })
                         .clicked()
                     {
@@ -213,6 +214,7 @@ pub fn draw_props_table(
                 i42a,
                 &clean_label,
                 key,
+                &tooltip,
                 fgd_prop,
                 &mut buf,
                 committed_val,
@@ -313,12 +315,14 @@ fn draw_add_key_row(
     });
 }
 
-fn build_prop_tooltip(key: &str, fgd_prop: Option<&FgdProperty>) -> String {
-    match fgd_prop {
-        Some(p) if !p.description.is_empty() => {
-            format!("{}  [{key}]\n{}", p.display_name, p.description)
-        }
-        Some(p) if !p.display_name.is_empty() => format!("{}  [{key}]", p.display_name),
-        _ => key.to_owned(),
-    }
+fn build_prop_tooltip(
+    classname: Option<&str>,
+    key: &str,
+    fgd_prop: Option<&FgdProperty>,
+    lang: Lang,
+) -> String {
+    let (disp, desc) = fgd_prop
+        .map(|p| (p.display_name.as_str(), p.description.as_str()))
+        .unwrap_or(("", ""));
+    crate::gui::help_tips::fgd_property_tooltip(classname, key, disp, desc, lang)
 }

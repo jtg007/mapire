@@ -278,10 +278,12 @@ fn write_synth_set_to_project(
 /// and returns a normalized [`CustomHeightmapGrid`] ready for [`LandscapeConfig::custom_heightmap`].
 pub fn load_custom_heightmap_from_path(path: &Path) -> Result<CustomHeightmapGrid, SessionError> {
     let loaded = load_heightmap_file(path).map_err(SessionError::InvalidConfig)?;
+    // Pictures start at the top, which is north on a map; the terrain starts in the south.
+    let rows = loaded.samples_norm.chunks_exact(loaded.width.max(1));
     Ok(CustomHeightmapGrid {
         width: loaded.width,
         height: loaded.height,
-        samples_norm: loaded.samples_norm,
+        samples_norm: rows.rev().flatten().copied().collect(),
     })
 }
 

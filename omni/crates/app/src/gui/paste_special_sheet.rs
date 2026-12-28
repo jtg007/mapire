@@ -95,7 +95,8 @@ pub fn draw_paste_special_sheet(
             } else {
                 "Number targetnames & I/O"
             };
-            ui.checkbox(&mut state.studio_43a.paste_draft.auto_number_names, num_lbl);
+            let num_cb = ui.checkbox(&mut state.studio_43a.paste_draft.auto_number_names, num_lbl);
+            crate::gui::help_tips::with_help_tip(num_cb, ui, num_lbl);
 
             ui.horizontal(|ui| {
                 if !has_sel {
@@ -190,14 +191,13 @@ fn draw_radial_tab(ui: &mut Ui, state: &mut EditorUiState, de: bool, sel_center:
     {
         d.radial_pivot = center;
     }
-    ui.checkbox(
-        &mut d.radial_rotate_items,
-        if de {
-            "Objekte mitdrehen"
-        } else {
-            "Rotate items along ring"
-        },
-    );
+    let rot_lbl = if de {
+        "Objekte mitdrehen"
+    } else {
+        "Rotate items along ring"
+    };
+    let rot_cb = ui.checkbox(&mut d.radial_rotate_items, rot_lbl);
+    crate::gui::help_tips::with_help_tip(rot_cb, ui, rot_lbl);
 }
 
 fn draw_grid_tab(ui: &mut Ui, state: &mut EditorUiState, de: bool) {
@@ -226,14 +226,13 @@ fn draw_spline_tab(ui: &mut Ui, state: &mut EditorUiState, de: bool, sel_center:
         let lbl = ui.label(if de { "Kopien" } else { "Copies" });
         ui.add(egui::DragValue::new(&mut d.spline_count).range(1..=512))
             .labelled_by(lbl.id);
-        ui.checkbox(
-            &mut d.spline_align_tangent,
-            if de {
-                "An Tangente ausrichten"
-            } else {
-                "Align to tangent"
-            },
-        );
+        let tan_lbl = if de {
+            "An Tangente ausrichten"
+        } else {
+            "Align to tangent"
+        };
+        let tan_cb = ui.checkbox(&mut d.spline_align_tangent, tan_lbl);
+        crate::gui::help_tips::with_help_tip(tan_cb, ui, tan_lbl);
     });
 
     let mut remove_idx = None;

@@ -12,7 +12,7 @@ pub const LUMP_ENTITIES: usize = 0;
 pub const LUMP_LIGHTING: usize = 8;
 pub const LUMP_PAKFILE: usize = 40;
 pub const LUMP_LIGHTING_HDR: usize = 53;
-const BSP_HEADER_SIZE: usize = 8 + BSP_LUMP_COUNT * 16 + 4;
+pub(crate) const BSP_HEADER_SIZE: usize = 8 + BSP_LUMP_COUNT * 16 + 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BspLumpDirEntry {
@@ -502,7 +502,7 @@ fn read_u16(d: &[u8], off: usize) -> u16 {
 }
 
 #[inline]
-fn read_u32(d: &[u8], off: usize) -> u32 {
+pub(crate) fn read_u32(d: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([d[off], d[off + 1], d[off + 2], d[off + 3]])
 }
 

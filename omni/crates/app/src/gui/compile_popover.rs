@@ -7,15 +7,13 @@
 
 use egui::{Align, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
 use omni_session::{
-    DisplayModeOption, MAX_LAUNCH_RESOLUTION, MIN_LAUNCH_RESOLUTION, NativeCompileProfile,
-    PlaySummary, Session,
+    DisplayModeOption, MAX_LAUNCH_RESOLUTION, MIN_LAUNCH_RESOLUTION, NativeCompileProfile, Session,
 };
 
-use crate::gui::chrome::UiAction;
-use crate::gui::i18n::Lang;
-use crate::gui::state::EditorUiState;
 use crate::gui::studio_controls::{SegItem, segmented_switch};
-use crate::gui::theme;
+use crate::gui::{
+    chrome::UiAction, help_tips::with_help_tip, i18n::Lang, state::EditorUiState, theme,
+};
 
 const RESOLUTION_PRESETS: &[(&str, Option<(u32, u32)>)] = &[
     ("Auto", None),
@@ -178,6 +176,18 @@ fn draw_compile_popover_body(
     card_w: f32,
     actions: &mut Vec<UiAction>,
 ) {
+    // 0. Try the map right here, without building it.
+    section_label(
+        ui,
+        if de {
+            "SOFORT IM EDITOR TESTEN"
+        } else {
+            "TRY IT RIGHT HERE"
+        },
+    );
+    crate::gui::playtest_72_hud::draw_playtest_start_buttons(ui, de, actions);
+    ui.add_space(4.0);
+
     // 1. Compile Profile 4-way selector
     section_label(ui, l.profile_sec);
     let prof_items = [
@@ -226,8 +236,16 @@ fn draw_compile_popover_body(
 
     ui.add_enabled_ui(!state.compile_running, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut state.compile_auto_pak, l.auto_pak);
-            ui.checkbox(&mut state.compile_launch_after, l.launch_after);
+            with_help_tip(
+                ui.checkbox(&mut state.compile_auto_pak, l.auto_pak),
+                ui,
+                l.auto_pak,
+            );
+            with_help_tip(
+                ui.checkbox(&mut state.compile_launch_after, l.launch_after),
+                ui,
+                l.launch_after,
+            );
         });
 
         // Collapsible Custom Compiler Flags
@@ -304,7 +322,8 @@ fn draw_compile_popover_body(
             };
             for &(lbl, res) in RESOLUTION_PRESETS {
                 let selected = cur_res == res;
-                if ui.selectable_label(selected, lbl).clicked() {
+                let r = ui.selectable_label(selected, lbl);
+                if with_help_tip(r, ui, l.resolution).clicked() {
                     state.launch_options.width = res.map(|(w, _)| w);
                     state.launch_options.height = res.map(|(_, h)| h);
                 }
@@ -332,7 +351,11 @@ fn draw_compile_popover_body(
         }
 
         ui.horizontal(|ui| {
-            ui.checkbox(&mut state.launch_options.prefer_steam, l.prefer_steam);
+            with_help_tip(
+                ui.checkbox(&mut state.launch_options.prefer_steam, l.prefer_steam),
+                ui,
+                l.prefer_steam,
+            );
         });
         draw_flag_input(
             ui,
@@ -371,7 +394,7 @@ fn draw_compile_popover_body(
                 )
                 .fill(theme::ERROR_BG)
                 .stroke(Stroke::new(1.0, theme::ERROR_BORDER));
-                if ui.add(cancel_btn).clicked() {
+                if with_help_tip(ui.add(cancel_btn), ui, l.btn_cancel).clicked() {
                     actions.push(UiAction::CancelCompile);
                 }
             });
@@ -387,13 +410,16 @@ fn draw_compile_popover_body(
                 egui::Button::new(RichText::new(primary_lbl).color(theme::CTA_TEXT).strong())
                     .fill(theme::CTA_FILL)
                     .stroke(Stroke::new(1.0, theme::CTA_BORDER));
-            if ui.add_enabled(inputs_valid, primary_btn).clicked() {
+            if with_help_tip(ui.add_enabled(inputs_valid, primary_btn), ui, primary_lbl).clicked() {
                 actions.push(UiAction::Play);
             }
             if state.compile_launch_after
-                && ui
-                    .add_enabled(inputs_valid, egui::Button::new(l.btn_compile_only))
-                    .clicked()
+                && with_help_tip(
+                    ui.add_enabled(inputs_valid, egui::Button::new(l.btn_compile_only)),
+                    ui,
+                    l.btn_compile_only,
+                )
+                .clicked()
             {
                 actions.push(UiAction::CompileOnly);
             }
@@ -407,7 +433,7 @@ fn draw_compile_popover_body(
     if let Some(summary) = state.last_play_summary.as_ref() {
         ui.separator();
         section_label(ui, l.telemetry_sec);
-        draw_telemetry_card(ui, summary, de);
+        crate::gui::compile_popover_42b::draw_telemetry_card(ui, summary, de);
     }
 
     // 5. Live Streaming Log Tail
@@ -446,94 +472,25 @@ fn draw_compile_popover_body(
         });
 }
 
-fn draw_telemetry_card(ui: &mut Ui, summary: &PlaySummary, de: bool) {
-    let (badge, col) = if summary.cancelled {
-        (if de { "ABGEBROCHEN" } else { "CANCELLED" }, theme::WARN)
-    } else if summary.leaked {
-        (if de { "LECK" } else { "LEAKED" }, theme::ERROR_TEXT)
-    } else if summary.success {
-        ("OK", theme::SUCCESS)
-    } else {
-        (if de { "FEHLER" } else { "FAILED" }, theme::ERROR_TEXT)
-    };
-
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(badge).size(11.0).color(col).strong());
-        ui.label(
-            RichText::new(format!(
-                "· {} · Pakfile: {} ({:.1} KB)",
-                profile_display_label(&summary.profile, de),
-                summary.packed_assets.len(),
-                summary.pakfile_bytes as f64 / 1024.0
-            ))
-            .size(10.5)
-            .color(theme::TEXT_MUTED),
-        );
-    });
-
-    if !summary.missing_assets.is_empty() {
-        let msg = if de {
-            format!("{} fehlende Custom-Assets", summary.missing_assets.len())
-        } else {
-            format!("{} missing custom asset(s)", summary.missing_assets.len())
-        };
-        ui.label(RichText::new(msg).size(10.5).color(theme::WARN));
-    }
-
-    if let Some(tel) = &summary.telemetry {
-        ui.label(
-            RichText::new(&tel.headline)
-                .size(10.5)
-                .monospace()
-                .color(theme::TEXT),
-        );
-        if let Some(budget) = &tel.bsp_budget {
-            let mut top = budget.usages.clone();
-            top.sort_by(|a, b| b.share.total_cmp(&a.share));
-            let line: Vec<String> = top
-                .iter()
-                .take(4)
-                .map(|u| {
-                    format!(
-                        "{}: {}/{} ({:.0}%)",
-                        u.name,
-                        u.used,
-                        u.limit,
-                        u.share * 100.0
-                    )
-                })
-                .collect();
-            let peak_col = if !budget.over_limit().is_empty() {
-                theme::ERROR_TEXT
-            } else if top.first().is_some_and(|u| u.share > 0.80) {
-                theme::WARN
-            } else {
-                theme::TEXT_MUTED
-            };
-            ui.label(RichText::new(line.join(" · ")).size(10.0).color(peak_col));
-            crate::gui::compile_popover_lighting::draw_lightmap_telemetry_line(ui, budget, de);
-        }
-        for warn in tel.warnings.iter().take(2) {
-            ui.label(
-                RichText::new(format!("! {warn}"))
-                    .size(10.0)
-                    .color(theme::WARN),
-            );
-        }
-    }
-}
-
 fn draw_flag_input(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
     ui.horizontal(|ui| {
-        let lbl = ui.add_sized(
-            vec2(76.0, 20.0),
-            egui::Label::new(RichText::new(label).size(10.5).color(theme::TEXT_MUTED)),
+        let lbl = with_help_tip(
+            ui.add_sized(
+                vec2(76.0, 20.0),
+                egui::Label::new(RichText::new(label).size(10.5).color(theme::TEXT_MUTED)),
+            ),
+            ui,
+            label,
         );
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .hint_text(hint)
-                .font(egui::TextStyle::Monospace)
-                .desired_width(ui.available_width()),
+        with_help_tip(
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .hint_text(hint)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(ui.available_width()),
+            ),
+            ui,
+            label,
         )
         .labelled_by(lbl.id);
     });
@@ -556,42 +513,31 @@ fn format_validation_error(err: &str, de: bool) -> String {
     }
 }
 
-fn profile_display_label(raw: &str, de: bool) -> &str {
-    match (raw, de) {
-        ("vbsp_only", true) => "Nur VBSP",
-        ("vbsp_only", false) => "VBSP Only",
-        ("fast", true) => "Schnell",
-        ("fast", false) => "Fast",
-        ("final_ldr_hdr", _) => "Final LDR+HDR",
-        ("cordon_only", true) => "Nur Cordon",
-        ("cordon_only", false) => "Cordon Only",
-        _ => raw,
-    }
-}
-
 fn profile_description(profile: NativeCompileProfile, de: bool) -> &'static str {
     match (profile, de) {
         (NativeCompileProfile::VbspOnly, true) => {
-            "Nur Geometrie & Leck-Prüfung (kein VVIS/VRAD, ~1s)."
+            "Nur Geometrie- & Dichtheits-Test in ~1 Sekunde (ohne Sicht- und Lichtberechnung)."
         }
         (NativeCompileProfile::VbspOnly, false) => {
-            "Geometry & leak check only (skips VVIS/VRAD, ~1s)."
+            "Geometry & watertightness check in ~1s (skips visibility and lighting)."
         }
-        (NativeCompileProfile::Fast, true) => "Schneller Testlauf: VVIS -fast + VRAD -ldr -fast.",
+        (NativeCompileProfile::Fast, true) => {
+            "Schneller Testlauf zum Probespielen (grobe Sicht- und Lichtberechnung)."
+        }
         (NativeCompileProfile::Fast, false) => {
-            "Quick iteration build: VVIS -fast + VRAD -ldr -fast."
+            "Quick playtest build (coarse visibility and fast draft lighting)."
         }
         (NativeCompileProfile::FinalLdrHdr, true) => {
-            "Release: Full VVIS + getrenntes VRAD -ldr & -hdr + AAA-Licht (0 FPS-Kosten)."
+            "Fertige Release-Qualität: Volle Sicht-Optimierung + LDR- & HDR-Licht (kostet im Spiel 0 FPS)."
         }
         (NativeCompileProfile::FinalLdrHdr, false) => {
-            "Release: Full VVIS + separate VRAD -ldr & -hdr + AAA baked lighting (0 FPS cost)."
+            "Release quality: Full visibility optimization + baked LDR & HDR light (0 FPS cost)."
         }
         (NativeCompileProfile::CordonOnly, true) => {
-            "Schneidet die Karte auf den Cordon-Bereich zu, dichtet mit Skybox ab + Fast Compile."
+            "Übersetzt nur den markierten Cordon-Kasten und schließt ihn automatisch dicht ab."
         }
         (NativeCompileProfile::CordonOnly, false) => {
-            "Slices map to the Cordon Box, seals with skybox, and runs Fast compile."
+            "Compiles only the cropped Cordon Box and seals its sides automatically."
         }
     }
 }

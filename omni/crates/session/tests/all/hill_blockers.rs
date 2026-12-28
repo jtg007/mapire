@@ -18,7 +18,7 @@ fn new_landscapes_hide_what_lies_behind_hills() {
         "canyon:medium",
         "mesa:medium",
         "fortress:large",
-        "highlands:small",
+        "highlands:medium",
     ] {
         let session = starter(spec);
         let map = session.map();
@@ -144,7 +144,7 @@ fn new_hills_are_noticed() {
 
 #[test]
 fn nobody_builds_on_hills_that_no_soldier_can_reach() {
-    let session = starter("canyon:medium");
+    let session = starter("canyon:large");
     let is_limit = |e: &omni_session::Entity| e.classname == "emp_comm_restrict";
     let zone = session.map().entities.iter().find(|e| is_limit(e));
     let zone: Vec<_> = zone
@@ -153,8 +153,11 @@ fn nobody_builds_on_hills_that_no_soldier_can_reach() {
         .iter()
         .map(|b| b.bounds().expect("box"))
         .collect();
+    let span = StarterOptions::parse("canyon:large")
+        .expect("spec")
+        .span_hu();
     let area: f64 = zone.iter().map(|b| b.size().x * b.size().y).sum();
-    let share = area / (16384.0 * 16384.0);
+    let share = area / (span * span);
     assert!(
         (0.3..0.7).contains(&share),
         "{share:.2} of the canyon are hills"
@@ -210,7 +213,7 @@ fn nobody_builds_on_hills_that_no_soldier_can_reach() {
 
 #[test]
 fn digging_into_a_hill_leaves_no_invisible_block_in_the_hole() {
-    for spec in ["mesa:small", "highlands:small"] {
+    for spec in ["mesa:small", "highlands:medium"] {
         let mut session = starter(spec);
         let before = session.map().clone();
         let cores = |map: &omni_session::Map| -> Vec<omni_map::Aabb> {

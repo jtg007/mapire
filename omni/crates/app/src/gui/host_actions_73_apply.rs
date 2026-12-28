@@ -11,16 +11,12 @@ use crate::gui::workspace_host::StudioHost;
 impl StudioHost {
     pub(crate) fn apply_73_outcome(&mut self, msg: Task73Outcome) {
         match msg {
-            Task73Outcome::BspDecompiled { bsp_path, result } => match result {
-                Ok((res, new_sess)) => {
-                    self.install_decompiled_session_73(
-                        *new_sess,
-                        bsp_path,
-                        res.output_vmf_path,
-                        res.stats,
-                    );
+            Task73Outcome::BspRescued { bsp_path, result } => match result {
+                Ok(rescued) => {
+                    let (outcome, session) = *rescued;
+                    self.install_rescued_session_73(session, bsp_path, outcome);
                 }
-                Err(e) => self.finish_73_err("DecompileBsp", e),
+                Err(e) => self.finish_73_err("Map Rescue", e),
             },
             Task73Outcome::RescueAnalyzed {
                 start_rev,
@@ -35,8 +31,8 @@ impl StudioHost {
                 st.rescue_report = Some(report);
                 st.rescue_phy_hulls = phy_hulls;
                 self.finish_73_ok(
-                    format!("BSP-Rescue Analyse: {n} Befund(e)"),
-                    format!("BSP Rescue analysis: {n} finding(s)"),
+                    format!("Suche fertig: {n} Schäden gefunden"),
+                    format!("Search done: {n} kind(s) of damage found"),
                 );
             }
             Task73Outcome::RescueApplied {
@@ -70,8 +66,8 @@ impl StudioHost {
                         let remaining = post_report.findings.len();
                         self.ui_state.studio_42b.rescue_73.rescue_report = Some(post_report);
                         self.finish_73_ok(
-                            format!("BSP-Rescue fertig (+{c}, ~{m}, -{d}) | {remaining} offen"),
-                            format!("BSP Rescue done (+{c}, ~{m}, -{d}) | {remaining} remaining"),
+                            format!("Repariert (+{c}, ~{m}, -{d}), {remaining} offen"),
+                            format!("Repaired (+{c}, ~{m}, -{d}), {remaining} left"),
                         );
                     }
                     Err(e) => self.finish_73_err("BSP-Rescue", e),
@@ -132,12 +128,7 @@ impl StudioHost {
     pub(crate) fn apply_picker_73_path(&mut self, kind: Picker73Kind, path: PathBuf) {
         let st = &mut self.ui_state.studio_42b.rescue_73;
         match kind {
-            Picker73Kind::BspFile => {
-                st.bsp_path = Some(path.clone());
-                if st.smoke_bsp_path.is_none() {
-                    st.smoke_bsp_path = Some(path);
-                }
-            }
+            Picker73Kind::BspFile => return self.spawn_rescue_map_73(path, None),
             Picker73Kind::NavFile => {
                 st.nav_path = Some(path);
                 st.nav_report = None;

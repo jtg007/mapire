@@ -153,11 +153,14 @@ fn quoted_patch_vmt_multibyte_utf8_and_lump_overflow_are_safe() {
     let bad_path = tmp.0.join("utf8_test.bsp");
     fs::write(&bad_path, &bad_bsp).expect("write utf8 bsp");
     let _ = decompile_bsp_to_map(&bad_path, &BspDecompileOptions::default()).expect("no panic");
-    // Corrupt lump range overflowing u32 must return Err, never panic.
+    // A lump range overflowing u32 is left out with a warning, never a panic.
     set_lump(&mut bad_bsp, 1, u32::MAX - 4, 20);
     let ov_path = tmp.0.join("overflow_test.bsp");
     fs::write(&ov_path, &bad_bsp).expect("write overflow bsp");
-    assert!(decompile_bsp_to_map(&ov_path, &BspDecompileOptions::default()).is_err());
+    let (map, _, warnings) =
+        decompile_bsp_to_map(&ov_path, &BspDecompileOptions::default()).expect("the rest is there");
+    assert!(map.blocks.is_empty());
+    assert!(!warnings.is_empty());
 }
 
 #[test]

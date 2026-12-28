@@ -41,6 +41,16 @@ impl AssetCatalog {
         })
     }
 
+    /// Sounds and effects in the open project's own game folder.
+    pub(crate) fn project_media(&self) -> Option<AudioVfxLibrary> {
+        let state = self.custom_roots.read().ok()?;
+        let root = state.project_asset_root.as_deref()?;
+        ["sound", "particles", "scripts"]
+            .iter()
+            .any(|dir| root.join(dir).is_dir())
+            .then(|| AudioVfxLibrary::of_folder(root))
+    }
+
     /// Searches indexed sounds (lazily scanned on first call) filtered by optional category.
     pub fn search_sounds(
         &self,
@@ -48,27 +58,36 @@ impl AssetCatalog {
         category: Option<SoundCategory>,
         limit: usize,
     ) -> Vec<SoundEntry> {
-        self.audio_vfx()
-            .search_sounds(query, category, limit)
+        let own = self.project_media();
+        [own.as_ref(), Some(self.audio_vfx())]
             .into_iter()
+            .flatten()
+            .flat_map(|lib| lib.search_sounds(query, category, limit))
+            .take(limit.max(1))
             .cloned()
             .collect()
     }
 
     /// Searches indexed soundscape definitions (lazily scanned on first call).
     pub fn search_soundscapes(&self, query: &str, limit: usize) -> Vec<SoundscapeEntry> {
-        self.audio_vfx()
-            .search_soundscapes(query, limit)
+        let own = self.project_media();
+        [own.as_ref(), Some(self.audio_vfx())]
             .into_iter()
+            .flatten()
+            .flat_map(|lib| lib.search_soundscapes(query, limit))
+            .take(limit.max(1))
             .cloned()
             .collect()
     }
 
     /// Searches indexed `.pcf` particle systems (lazily scanned on first call).
     pub fn search_particles(&self, query: &str, limit: usize) -> Vec<ParticleEntry> {
-        self.audio_vfx()
-            .search_particles(query, limit)
+        let own = self.project_media();
+        [own.as_ref(), Some(self.audio_vfx())]
             .into_iter()
+            .flatten()
+            .flat_map(|lib| lib.search_particles(query, limit))
+            .take(limit.max(1))
             .cloned()
             .collect()
     }

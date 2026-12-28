@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use omni_checks::{
     CheckCategory, CheckConfig, CheckContext, FgdClassSchema, Severity, run_all_checks_with_context,
 };
-use omni_map::{Block, Entity, IoConnection, Map};
+use omni_map::{AssetKind, Block, Entity, IoConnection, Map, MissingAsset};
 
 fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_ascii_lowercase()).collect()
@@ -325,4 +325,30 @@ fn fog_inputs_the_fgd_forgot_are_known() {
         .expect("the invented input is still reported");
     assert!(finding.message_en.contains("SetNonsense"));
     assert!(!finding.message_en.contains("SetMaxDensity"));
+}
+
+#[test]
+fn unknown_classes_and_missing_files_are_named() {
+    let mut map = Map::new();
+    map.entities.push(Entity::point("e-1", "func_tracktrai"));
+    map.entities.push(Entity::point("e-2", "logic_relay"));
+    let mut ctx = sample_ctx();
+    let codes = |ctx: &CheckContext| -> Vec<String> {
+        run_all_checks_with_context(&map, &CheckConfig::default(), ctx)
+            .findings
+            .into_iter()
+            .map(|f| f.code)
+            .collect()
+    };
+    let unknown = "unknown_entity_class".to_owned();
+    assert!(!codes(&ctx).contains(&unknown), "the class list is a part");
+    ctx.knows_all_classes = true;
+    ctx.missing_assets.push(MissingAsset {
+        kind: AssetKind::Model,
+        name: "models/nothing.mdl".to_owned(),
+        used_by: vec!["e-2".to_owned()],
+    });
+    let found = codes(&ctx);
+    assert!(found.contains(&unknown), "{found:?}");
+    assert!(found.contains(&"missing_model".to_owned()), "{found:?}");
 }

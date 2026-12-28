@@ -166,17 +166,17 @@ fn rest_chrome_de_en_zones_tool_and_ctrl_k_invariants() {
     for (lang, z_tile, s1, s2, s3, s4) in [
         (
             Lang::De,
-            "Zonen (13 Empires-/Bot-Zonen)",
+            "Zonen",
             "Zonen-Werkzeug (Z)",
-            "Symmetrie, Ökonomie & Taktik",
+            "Fairness prüfen",
             "Symmetrie anwenden (Fix Sym)",
             "2D-Topografie-Minimap",
         ),
         (
             Lang::En,
-            "Zones (13 Empires/Bot Zones)",
+            "Zones",
             "Zones Tool (Z)",
-            "Symmetry, Economy & Tactics",
+            "Check Fairness",
             "Apply Symmetry (Fix Sym)",
             "2D Topography Minimap",
         ),

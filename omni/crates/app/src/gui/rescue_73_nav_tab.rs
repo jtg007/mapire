@@ -218,10 +218,18 @@ pub(crate) fn draw_nav_server_tab(
         } else {
             (theme::ERROR_BG, theme::ERROR_BORDER, theme::ERROR_TEXT)
         };
-        let lvl = format!("{:?}", rep.level).to_ascii_uppercase();
+        let lvl = match (rep.level, de) {
+            (BotSmokeLevel::BotsActive, true) => "Bots laufen aktiv",
+            (BotSmokeLevel::BotsActive, false) => "Bots active",
+            (BotSmokeLevel::MapLoaded, true) => "Karte geladen",
+            (BotSmokeLevel::MapLoaded, false) => "Map loaded",
+            (_, true) => "Fehlgeschlagen",
+            (_, false) => "Failed",
+        };
+        let prefix = t("Ergebnis", "Result");
         pill_box(ui, cw, bg, br, 4, |ui| {
             ui.label(
-                RichText::new(format!("Verdict: {lvl} ({})", rep.map_name))
+                RichText::new(format!("{prefix}: {lvl} ({})", rep.map_name))
                     .size(10.0)
                     .color(fg)
                     .strong(),

@@ -181,12 +181,13 @@ fn draw_apply_to_selection(
     } else {
         format!("Replace image on {} selected", targets.len())
     };
-    let button = egui::Button::new(RichText::new(label).size(11.0).color(theme::PLAY_TEXT))
+    let button = egui::Button::new(RichText::new(&label).size(11.0).color(theme::PLAY_TEXT))
         .fill(theme::PLAY_BG)
         .stroke(Stroke::new(1.0, theme::PLAY_BORDER))
         .corner_radius(CornerRadius::same(5))
         .min_size(vec2(ui.available_width(), 26.0));
-    if ui.add(button).clicked() {
+    let resp = ui.add(button);
+    if crate::gui::help_tips::with_help_tip(resp, ui, &label).clicked() {
         let commands = targets
             .into_iter()
             .map(|e| {

@@ -10,7 +10,8 @@ use crate::disp_road_bench::slope_deg;
 use crate::disp_water::EMPIRES_TANK_SAFE_FORD_DEPTH_HU;
 use crate::empires_build_scene::BuildScene;
 pub use crate::empires_build_specs::{
-    EmpBuildingKind, EmpBuildingSpec, EmpFaction, emp_building_spec,
+    EmpBuildingKind, EmpBuildingSpec, EmpFaction, PLACEMENT_LIFT_HU, PLACEMENT_MAX_DROP_HU,
+    emp_building_spec,
 };
 use crate::empires_rules::CheckContext;
 use crate::geometry::Aabb;
@@ -22,6 +23,9 @@ use crate::scale_gauges::GaugeClearanceStatus;
 /// Strictly excludes `CONTENTS_PLAYERCLIP (0x10000)`.
 pub const EMPIRES_BUILD_TRACE_MASK: u32 = 0x4600_402B;
 
+/// Ground steeper than this gets the reason "slope" instead of "step". The game itself only looks
+/// at heights.
+const SLOPE_REASON_NORMAL_Z: f64 = 0.94;
 const WATER_SUBMERSION_TOLERANCE_HU: f64 = 0.5;
 const REFINERY_RESOURCE_SNAP_RADIUS_HU: f64 = 280.0;
 const REFINERY_OCCUPIED_RADIUS_HU: f64 = 240.0;
@@ -328,7 +332,7 @@ pub fn evaluate_clearance_at(
     }
 }
 
-fn eval_site_in_scene(
+pub(crate) fn eval_site_in_scene(
     scene: &BuildScene,
     faction: EmpFaction,
     kind: EmpBuildingKind,
@@ -347,10 +351,21 @@ fn eval_site_in_scene(
     if !x.is_finite() || !y.is_finite() {
         return empty;
     }
-    let Some((ground_z, center_n, center_brush_idx)) = scene.sample_surface(x, y, None) else {
+    let Some((center_z, center_n, center_brush_idx)) = scene.sample_surface(x, y, None) else {
         return empty;
     };
     let center_xy = DVec2::new(x, y);
+    // The game finds the spot with a small box, which rests on the highest ground below it.
+    let ground_z = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .into_iter()
+        .filter_map(|(sx, sy)| {
+            scene.sample_surface(
+                x + sx * PLACEMENT_LIFT_HU,
+                y + sy * PLACEMENT_LIFT_HU,
+                Some(center_z + 2.0 * PLACEMENT_LIFT_HU),
+            )
+        })
+        .fold(center_z, |z, (corner_z, _, _)| z.max(corner_z));
     let r = spec.collision_radius_hu;
     let mut min_nz = center_n.z;
     let mut max_drop = 0.0f64;
@@ -386,31 +401,35 @@ fn eval_site_in_scene(
         }
     }
 
-    let z_lo = ground_z + spec.ground_lift_hu;
-    let z_hi = z_lo + spec.collision_height_hu;
+    let highest_z = scene.highest_disp_z(center_xy, r);
+    max_rise = max_rise.max(highest_z - ground_z);
+
+    let footprint_box = footprint(faction, kind, center_xy, ground_z);
     let restrict_box = Aabb {
-        min: DVec3::new(x - r, y - r, ground_z),
-        max: DVec3::new(x + r, y + r, z_hi),
-    };
-    let footprint_box = Aabb {
-        min: DVec3::new(x - r, y - r, z_lo),
-        max: DVec3::new(x + r, y + r, z_hi),
+        min: footprint_box.min.with_z(ground_z),
+        max: footprint_box.max,
     };
 
+    // A refinery stands on its resource point, the game does not look at the ground there.
+    let max_drop_limit = PLACEMENT_MAX_DROP_HU - PLACEMENT_LIFT_HU;
+    let uneven = !spec.requires_resource_node
+        && (max_drop > max_drop_limit + EPS || max_rise > spec.ground_lift_hu + EPS);
     let reason = if BuildScene::any_brush_hits(&scene.comm_restricts, restrict_box, None) {
         BuildBlockReason::CommRestricted
     } else if BuildScene::any_brush_hits(&scene.clip_blockers, footprint_box, None) {
         BuildBlockReason::ClipBlocked
     } else if submerged {
         BuildBlockReason::WaterBlocked
-    } else if min_nz + EPS < spec.min_normal_z {
+    } else if uneven && min_nz + EPS < SLOPE_REASON_NORMAL_Z {
         BuildBlockReason::SlopeTooSteep
-    } else if max_drop > spec.max_ring_drop_hu + EPS {
+    } else if uneven && max_drop > max_drop_limit + EPS {
         BuildBlockReason::RingDropExceeded
-    } else if max_rise > spec.max_ring_rise_hu + EPS {
+    } else if uneven {
         BuildBlockReason::RingRiseExceeded
     } else if BuildScene::any_brush_hits(&scene.solid_brushes, footprint_box, center_brush_idx)
         || scene.any_prop_hits(footprint_box)
+        // A refinery on a taken resource point gets its own, clearer reason below.
+        || (!spec.requires_resource_node && scene.any_building_hits(footprint_box))
     {
         BuildBlockReason::ObstacleBlocked
     } else if spec.requires_resource_node {
@@ -426,6 +445,22 @@ fn eval_site_in_scene(
         max_ring_drop_hu: max_drop,
         max_ring_rise_hu: max_rise,
         reason,
+    }
+}
+
+/// The upright box the game sweeps to find obstacles. It does not turn with the building.
+pub(crate) fn footprint(
+    faction: EmpFaction,
+    kind: EmpBuildingKind,
+    at: DVec2,
+    ground_z: f64,
+) -> Aabb {
+    let spec = emp_building_spec(faction, kind);
+    let low = at.extend(ground_z + spec.ground_lift_hu);
+    let r = spec.collision_radius_hu;
+    Aabb {
+        min: low - DVec3::new(r, r, 0.0),
+        max: low + DVec3::new(r, r, spec.collision_height_hu),
     }
 }
 

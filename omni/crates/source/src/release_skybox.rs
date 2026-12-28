@@ -3,11 +3,13 @@
 use std::collections::HashSet;
 
 use glam::DVec3;
-use omni_map::{Aabb, Map};
+use omni_map::{Aabb, Block, Map};
 
 use crate::vmf::map_geometry_bounds;
 
 const SKYBOX_CLUSTER_GAP_HU: f64 = 256.0;
+/// Farther away than any part of a battlefield from the next.
+const REMOTE_ROOM_HU: f64 = 4096.0;
 const SKYBOX_FALLBACK_DIST_HU: f64 = 2048.0;
 
 pub(crate) struct PlayableGeometryFilter {
@@ -85,19 +87,19 @@ pub(crate) fn compute_playable_bounds_with_filter(
 }
 
 pub(crate) fn classify_playable_geometry(map: &Map) -> PlayableGeometryFilter {
+    let outer_box: HashSet<usize> = (0..map.blocks.len())
+        .filter(|&bi| is_outer_box(&map.blocks[bi]))
+        .collect();
     let empty = PlayableGeometryFilter {
-        excluded_world_blocks: HashSet::new(),
+        excluded_world_blocks: outer_box.clone(),
         excluded_entity_blocks: HashSet::new(),
         skybox_aabbs: Vec::new(),
     };
-    let Some(cam_pos) = map
+    let cam_pos = map
         .entities
         .iter()
         .find(|e| e.classname.eq_ignore_ascii_case("sky_camera"))
-        .and_then(|e| e.origin())
-    else {
-        return empty;
-    };
+        .and_then(|e| e.origin());
 
     enum BlockRef {
         World(usize),
@@ -107,6 +109,9 @@ pub(crate) fn classify_playable_geometry(map: &Map) -> PlayableGeometryFilter {
     let mut refs = Vec::new();
     let mut boxes = Vec::new();
     for (bi, blk) in map.blocks.iter().enumerate() {
+        if outer_box.contains(&bi) {
+            continue;
+        }
         if let Ok(b) = blk.bounds() {
             refs.push(BlockRef::World(bi));
             boxes.push(b);
@@ -184,27 +189,29 @@ pub(crate) fn classify_playable_geometry(map: &Map) -> PlayableGeometryFilter {
     let largest_comp = (0..comp_boxes.len())
         .max_by(|&a, &b| aabb_volume(comp_boxes[a]).total_cmp(&aabb_volume(comp_boxes[b])))
         .unwrap_or(0);
-    let containing = (0..comp_boxes.len())
-        .filter(|&c| point_in_aabb(cam_pos, comp_boxes[c]))
-        .min_by(|&a, &b| aabb_volume(comp_boxes[a]).total_cmp(&aabb_volume(comp_boxes[b])));
-    let sky_comp = containing.or_else(|| {
-        (0..comp_boxes.len())
-            .filter(|&c| c != largest_comp)
-            .map(|c| (c, aabb_point_dist(comp_boxes[c], cam_pos)))
-            .filter(|&(_, d)| d <= SKYBOX_FALLBACK_DIST_HU)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(c, _)| c)
+    let sky_comp = cam_pos.and_then(|cam_pos| {
+        let containing = (0..comp_boxes.len())
+            .filter(|&c| point_in_aabb(cam_pos, comp_boxes[c]))
+            .min_by(|&a, &b| aabb_volume(comp_boxes[a]).total_cmp(&aabb_volume(comp_boxes[b])));
+        containing.or_else(|| {
+            (0..comp_boxes.len())
+                .filter(|&c| c != largest_comp)
+                .map(|c| (c, aabb_point_dist(comp_boxes[c], cam_pos)))
+                .filter(|&(_, d)| d <= SKYBOX_FALLBACK_DIST_HU)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(c, _)| c)
+        })
     });
-    let Some(sky_cid) = sky_comp.filter(|&c| c != largest_comp) else {
-        return empty;
-    };
-    let sky_aabb = comp_boxes[sky_cid];
+    let sky_cid = sky_comp.filter(|&c| c != largest_comp);
+    let sky_aabb = sky_cid.map(|c| comp_boxes[c]);
+    let remote = remote_rooms(map, &comp_boxes, largest_comp);
 
-    let mut excluded_world_blocks = HashSet::new();
+    let mut excluded_world_blocks = outer_box;
     let mut excluded_entity_blocks = HashSet::new();
     for (i, r) in refs.into_iter().enumerate() {
         let cid = comp_map[i];
-        if cid == sky_cid || aabb_contained_in(comp_boxes[cid], sky_aabb) {
+        let in_sky = sky_aabb.is_some_and(|sky| aabb_contained_in(comp_boxes[cid], sky));
+        if in_sky || remote[cid] {
             match r {
                 BlockRef::World(bi) => {
                     excluded_world_blocks.insert(bi);
@@ -218,8 +225,48 @@ pub(crate) fn classify_playable_geometry(map: &Map) -> PlayableGeometryFilter {
     PlayableGeometryFilter {
         excluded_world_blocks,
         excluded_entity_blocks,
-        skybox_aabbs: vec![sky_aabb],
+        skybox_aabbs: sky_aabb.into_iter().collect(),
     }
+}
+
+/// Rooms far away from everything where nobody plays, such as the one a camera shows between
+/// rounds. They would make the rest of the map tiny on the minimap.
+fn remote_rooms(map: &Map, rooms: &[Aabb], largest: usize) -> Vec<bool> {
+    let played: Vec<DVec3> = map
+        .entities
+        .iter()
+        .filter(|e| {
+            let class = e.classname.to_ascii_lowercase();
+            class.starts_with("emp_") || class.starts_with("info_player")
+        })
+        .filter_map(|e| {
+            e.origin()
+                .or_else(|| Some(e.blocks.first()?.bounds().ok()?.min))
+        })
+        .collect();
+    let main = rooms[largest];
+    let area = |a: Aabb| (a.max.x - a.min.x) * (a.max.y - a.min.y);
+    rooms
+        .iter()
+        .map(|&room| {
+            !played.is_empty()
+                && aabb_gap(room, main) > REMOTE_ROOM_HU
+                && area(room) * 4.0 < area(main)
+                && !played
+                    .iter()
+                    .any(|p| aabb_point_dist(room, *p) < REMOTE_ROOM_HU)
+        })
+        .collect()
+}
+
+/// Walls a rescue puts around a map with holes are not part of the map.
+fn is_outer_box(block: &Block) -> bool {
+    let sky = |m: &str| m.to_ascii_lowercase().contains("toolsskybox");
+    block
+        .name
+        .as_deref()
+        .is_some_and(|n| n.starts_with("outer_box_"))
+        && block.faces.iter().all(|f| sky(&f.material))
 }
 
 #[inline]

@@ -219,7 +219,7 @@ fn draw_brand_project_capsule(
             theme::TEXT_MUTED,
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, accessible_label)
 }
 
 fn compact_header_icon_btn(
@@ -262,7 +262,7 @@ fn compact_header_icon_btn(
             col,
         );
     }
-    resp.on_hover_text(tooltip_label)
+    crate::gui::help_tips::with_help_tip(resp, ui, tooltip_label)
 }
 
 fn draw_command_bar_pill(
@@ -323,7 +323,7 @@ fn draw_command_bar_pill(
             theme::TEXT_SUBTLE,
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, placeholder)
 }
 
 use egui::CornerRadius;
@@ -423,18 +423,33 @@ fn draw_play_pill(ui: &mut Ui, label: &str, state: &EditorUiState) -> egui::Resp
             );
         }
     }
-    resp
+    let tip = if running {
+        match state.lang {
+            Lang::De => "Laufende Karten-Übersetzung sofort sauber abbrechen.",
+            Lang::En => "Cleanly stop the currently running map compile.",
+        }
+    } else {
+        match state.lang {
+            Lang::De => {
+                "Karte übersetzen und zum Testen in Empires starten (F9). Rechts daneben wählst du schnelle Test- oder volle Licht-Profile."
+            }
+            Lang::En => {
+                "Compile the map and launch it in Empires to test (F9). Click the arrow next to it for fast test or full lighting profiles."
+            }
+        }
+    };
+    resp.on_hover_text(tip)
 }
 
 fn draw_play_chevron(ui: &mut Ui, state: &EditorUiState) -> egui::Response {
     let (label, tip) = match state.lang {
         Lang::De => (
             "Compile- & Startoptionen",
-            "Compile-Profile, Auto-Pakfile & Empires-Startoptionen (Umschalt+F9)",
+            "Übersetzungs-Qualität (Schnelltest vs. volles Licht), Auflösungs-/Fenstermodus und Empires-Startoptionen wählen (Umschalt+F9).",
         ),
         Lang::En => (
             "Compile & Launch Options",
-            "Compile profiles, Auto-Pakfile & Empires launch options (Shift+F9)",
+            "Choose compile quality (fast test vs. full lighting), window/resolution mode, and Empires launch settings (Shift+F9).",
         ),
     };
     let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 30.0), Sense::click());
@@ -514,5 +529,5 @@ fn draw_agent_pill(ui: &mut Ui, state: &EditorUiState, label: &str) -> egui::Res
             },
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }

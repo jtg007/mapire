@@ -10,8 +10,8 @@ use crate::gui::chrome::UiAction;
 use crate::gui::dock_cards::{dock_eyebrow, visual_studio_card};
 use crate::gui::i18n::{Lang, UiStrings};
 use crate::gui::icons::IconKind;
+use crate::gui::skybox_picker::fold_arrow;
 use crate::gui::state::EditorUiState;
-use crate::gui::studio_53_state::UiAction53;
 use crate::gui::studio_61b_state::UiAction61b;
 use crate::gui::studio_62_state::UiAction62;
 use crate::gui::studio_63a_state::UiAction63a;
@@ -42,27 +42,17 @@ pub fn draw_world_tab_body(
     ui.add_space(8.0);
     crate::gui::skybox_picker::draw_world_skybox_picker(ui, state, session, s, actions);
 
-    group(
+    ui.add_space(4.0);
+    cards(
         ui,
-        t("KARTE GESTALTEN", "SHAPE THE MAP"),
         actions,
         [
             (
                 IconKind::TerrainPeaks,
-                t("Straßen, Vegetation & Wasser", "Roads, Foliage & Water"),
+                t("Himmel, Wetter & Stimmung", "Sky, Weather & Mood"),
                 t(
-                    "Wege, Bäume, Flüsse und Seen",
-                    "Roads, trees, rivers and lakes",
-                ),
-                theme::SUCCESS,
-                UiAction::Action53(UiAction53::ToggleDressingSheet),
-            ),
-            (
-                IconKind::TerrainPeaks,
-                t("3D-Skybox, Atmosphäre & VIS", "3D Skybox, Atmosphere & VIS"),
-                t(
-                    "Eigener 360°-Himmel, Berge, Nebel",
-                    "Custom 360° sky, mountains, fog",
+                    "Eigener Himmel, Berge, Regen, Schnee",
+                    "Own sky, mountains, rain, snow",
                 ),
                 theme::SUCCESS,
                 UiAction::Action63b(UiAction63b::ToggleWorld63bSheet),
@@ -70,7 +60,7 @@ pub fn draw_world_tab_body(
             (
                 IconKind::ReleaseTag,
                 t("Karten-Eigenschaften", "Map Properties"),
-                t("Grundeinstellungen der Karte", "Basic settings of the map"),
+                t("Größe und Grundeinstellungen", "Size and basic settings"),
                 theme::ACCENT,
                 UiAction::ToggleMapProperties,
             ),
@@ -84,21 +74,18 @@ pub fn draw_world_tab_body(
         [
             (
                 IconKind::GuardianShield,
-                t(
-                    "Empires-Bauraster & 55+ Vorlagen",
-                    "Empires Build Grid & 55+ Templates",
-                ),
+                t("Bauplätze & Vorlagen", "Build Sites & Templates"),
                 t("Wo Gebäude hinpassen", "Where buildings fit"),
                 theme::ACCENT,
                 UiAction::Action61b(UiAction61b::ToggleEmpiresSheet),
             ),
             (
                 IconKind::RadarMinimap,
+                t("Fairness prüfen", "Check Fairness"),
                 t(
-                    "Symmetrie, Ökonomie & Taktik",
-                    "Symmetry, Economy & Tactics",
+                    "Haben beide Teams gleiche Chancen?",
+                    "Do both teams have equal chances?",
                 ),
-                t("Ist die Karte für beide fair?", "Is the map fair for both?"),
                 theme::SUCCESS,
                 UiAction::Action62(UiAction62::ToggleTacticsSheet),
             ),
@@ -107,47 +94,38 @@ pub fn draw_world_tab_body(
 
     group(
         ui,
-        t("PRÜFEN & VERÖFFENTLICHEN", "CHECK & PUBLISH"),
+        t("FERTIGSTELLEN", "FINISH THE MAP"),
         actions,
         [
             (
                 IconKind::GuardianShield,
                 t("Karten-Optimierung", "Map Optimization"),
                 t(
-                    "VIS, Hint/Skip, Occluder & FPS",
-                    "VIS, hint/skip, occluders & FPS",
+                    "Damit die Karte flüssig läuft",
+                    "Makes the map run smoothly",
                 ),
                 theme::SUCCESS,
                 UiAction::ActionOpt(UiActionOpt::ToggleOptSheet),
             ),
             (
-                IconKind::GuardianShield,
-                s.card_vbsp_title,
-                s.card_vbsp_sub,
-                theme::WARN,
-                UiAction::VbspSealCheck,
-            ),
-            (
                 IconKind::ReleaseTag,
-                "Minimap, Config & Release",
+                t("Minimap & Veröffentlichen", "Minimap & Publish"),
                 t(
-                    "Minimap und fertiges Kartenpaket",
-                    "Minimap and finished map package",
+                    "Minimap, Version, fertiges Kartenpaket",
+                    "Minimap, version, finished map package",
                 ),
                 theme::WARN,
                 UiAction::Action63a(UiAction63a::ToggleReleaseSheet),
             ),
         ],
     );
-    ui.add_space(6.0);
-    crate::gui::playtest_72_hud::draw_world_optics_and_playtest_card(ui, state, actions);
 
     ui.add_space(8.0);
     let open = state.settings.show_advanced;
     let title = t("Erweitert", "Advanced");
     let hint = t(
-        "Entity-Bericht, BSP-Rettung, Kreide …",
-        "Entity report, BSP rescue, chalk …",
+        "Objektliste, eigene Modelle, Notizen …",
+        "Object list, own models, notes …",
     );
     if advanced_row(ui, title, hint, open).clicked() {
         state.settings.show_advanced = !open;
@@ -182,25 +160,11 @@ fn draw_advanced(
                 UiAction::ToggleEntityReport,
             ),
             (
-                IconKind::IoNodes,
-                s.card_io_title,
-                s.card_io_sub,
-                theme::SUCCESS,
-                UiAction::RunIoAudit,
-            ),
-            (
-                IconKind::RadarMinimap,
-                s.card_minimap_title,
-                s.card_minimap_sub,
-                theme::ACCENT,
-                UiAction::ComputeMinimapOverview,
-            ),
-            (
-                IconKind::ReleaseTag,
-                s.card_release_title,
-                s.card_release_sub,
-                theme::ACCENT,
-                UiAction::BumpReleaseVersion,
+                IconKind::GuardianShield,
+                s.card_vbsp_title,
+                s.card_vbsp_sub,
+                theme::WARN,
+                UiAction::VbspSealCheck,
             ),
         ],
     );
@@ -211,28 +175,31 @@ fn draw_advanced(
         [
             (
                 IconKind::ReleaseTag,
-                "Assets, .mprefab & PBR",
+                t("Eigene Modelle & Texturen", "Own Models & Textures"),
                 t(
-                    "Eigene Modelle und Texturen",
-                    "Your own models and textures",
+                    "Aus Blender oder als Bild laden",
+                    "Load them from Blender or pictures",
                 ),
                 theme::WARN,
                 UiAction::Action71a(UiAction71a::ToggleAssets71aSheet),
             ),
             (
                 IconKind::GuardianShield,
-                "BSP-Rescue, Rebase & Server",
-                t("Karte aus .bsp zurückholen", "Recover a map from its .bsp"),
+                t("Karte retten", "Map Rescue"),
+                t(
+                    "Fertige .bsp wieder bearbeiten",
+                    "Edit a finished .bsp again",
+                ),
                 theme::ACCENT,
                 UiAction::Action73(UiAction73::ToggleRescue73Sheet),
             ),
             (
                 IconKind::EntityDiamond,
+                t("Notizen in der Karte (M)", "Map Notes (M)"),
                 t(
-                    "3D-Kreide (M) & Agent-Vorschau",
-                    "3D Chalk (M) & Agent Preview",
+                    "Pfeile und Texte, nur im Editor",
+                    "Arrows and texts, editor only",
                 ),
-                t("Notizen direkt in der Karte", "Notes right inside the map"),
                 theme::WARN,
                 UiAction::Action81(UiAction81::ToggleChalkTool),
             ),
@@ -240,24 +207,22 @@ fn draw_advanced(
     );
     ui.add_space(8.0);
     crate::gui::instance_prefab_ui::draw_camera_bookmarks_section(ui, state, session, actions);
-    ui.add_space(6.0);
-    ui.push_id("omni_world_42b", |ui| {
-        crate::gui::compile_popover_42b::draw_compile_popover_42b_section(
-            ui, state, session, actions,
-        );
-    });
 }
 
 fn group<const N: usize>(
     ui: &mut Ui,
     title: &str,
     actions: &mut Vec<UiAction>,
-    cards: [Card<'_>; N],
+    rows: [Card<'_>; N],
 ) {
     ui.add_space(8.0);
     dock_eyebrow(ui, title);
     ui.add_space(2.0);
-    for (icon, title, sub, tint, action) in cards {
+    cards(ui, actions, rows);
+}
+
+fn cards<const N: usize>(ui: &mut Ui, actions: &mut Vec<UiAction>, rows: [Card<'_>; N]) {
+    for (icon, title, sub, tint, action) in rows {
         if visual_studio_card(ui, icon, title, sub, tint, false).clicked() {
             actions.push(action);
         }
@@ -277,15 +242,7 @@ fn advanced_row(ui: &mut Ui, title: &str, hint: &str, open: bool) -> egui::Respo
         };
         let stroke = Stroke::new(1.0, border);
         p.rect(rect, theme::RADIUS_MD, bg, stroke, StrokeKind::Inside);
-        let c = pos2(rect.left() + 21.0, rect.center().y);
-        let arrow = if open {
-            [vec2(-5.0, -2.5), vec2(0.0, 2.5), vec2(5.0, -2.5)]
-        } else {
-            [vec2(-2.5, -5.0), vec2(2.5, 0.0), vec2(-2.5, 5.0)]
-        };
-        let line = Stroke::new(1.6, theme::TEXT_MUTED);
-        p.line_segment([c + arrow[0], c + arrow[1]], line);
-        p.line_segment([c + arrow[1], c + arrow[2]], line);
+        fold_arrow(p, pos2(rect.left() + 21.0, rect.center().y), open);
         let x = rect.left() + 42.0;
         let font = FontId::proportional(10.0);
         p.text(
@@ -303,7 +260,7 @@ fn advanced_row(ui: &mut Ui, title: &str, hint: &str, open: bool) -> egui::Respo
             theme::TEXT_MUTED,
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, title)
 }
 
 /// Four ready-made combinations of sky, sun and fog.
@@ -397,5 +354,5 @@ fn atmosphere_orb_tile(
             },
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }

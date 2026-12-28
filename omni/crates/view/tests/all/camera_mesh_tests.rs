@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 
 use glam::{DVec3, Vec4};
 use omni_map::{Aabb, Block, Entity, Face, Map, Plane};
@@ -181,8 +182,7 @@ fn rotated_entity_obb_picking_and_cut_z() {
 }
 
 #[test]
-fn pure_std_png_encoder_multi_block_and_crc_validation() {
-    // 200x100 RGBA = 80,100 raw bytes -> exercises multi-DEFLATE stored blocks (> 65,535 bytes).
+fn png_encoder_round_trips_and_compresses() {
     let mut rgba = vec![0u8; 200 * 100 * 4];
     for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
         px[0] = (i % 251) as u8;
@@ -195,9 +195,12 @@ fn pure_std_png_encoder_multi_block_and_crc_validation() {
     let (pw, ph, decoded) = parse_and_validate_png(&encoded).expect("valid PNG chunks & CRCs");
     assert_eq!((pw, ph), (200, 100));
     assert_eq!(decoded, rgba);
+
+    let flat = encode_rgba_png(200, 100, &[90; 200 * 100 * 4]).expect("flat PNG encode");
+    assert!(flat.len() < 2_000, "flat image takes {} bytes", flat.len());
 }
 
-fn parse_and_validate_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+pub(crate) fn parse_and_validate_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     const SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
     if bytes.len() < 8 || bytes[..8] != SIG {
         return Err("missing PNG signature".to_owned());
@@ -249,47 +252,27 @@ fn parse_and_validate_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     if !saw_ihdr || !saw_iend || pos != bytes.len() {
         return Err("incomplete PNG chunk sequence".to_owned());
     }
-    if idat.len() < 6 || idat[0] != 0x78 || idat[1] != 0x01 {
-        return Err("invalid zlib header".to_owned());
-    }
-
     let mut raw = Vec::new();
-    let mut zpos = 2usize;
-    let zend = idat.len() - 4;
-    loop {
-        if zpos + 5 > zend {
-            return Err("truncated DEFLATE stored block".to_owned());
-        }
-        let bfinal = idat[zpos];
-        let blen = u16::from_le_bytes([idat[zpos + 1], idat[zpos + 2]]);
-        let bnlen = u16::from_le_bytes([idat[zpos + 3], idat[zpos + 4]]);
-        if blen != !bnlen {
-            return Err("invalid DEFLATE NLEN".to_owned());
-        }
-        zpos += 5;
-        let end = zpos + (blen as usize);
-        if end > zend {
-            return Err("DEFLATE block overruns payload".to_owned());
-        }
-        raw.extend_from_slice(&idat[zpos..end]);
-        zpos = end;
-        if bfinal == 1 {
-            break;
-        }
-    }
-    let stored_adler = u32::from_be_bytes(idat[zend..].try_into().unwrap());
-    if stored_adler != test_adler32(&raw) {
-        return Err("Adler-32 checksum mismatch".to_owned());
-    }
+    flate2::read::ZlibDecoder::new(idat.as_slice())
+        .read_to_end(&mut raw)
+        .map_err(|err| format!("invalid zlib stream: {err}"))?;
 
     let stride = (width as usize) * 4;
-    let mut rgba = Vec::with_capacity(stride * (height as usize));
-    for y in 0..(height as usize) {
-        let row_start = y * (stride + 1);
-        if raw[row_start] != 0 {
-            return Err("unexpected scanline filter".to_owned());
+    let mut rgba: Vec<u8> = Vec::with_capacity(stride * (height as usize));
+    for row in raw.chunks(stride + 1) {
+        for (x, &byte) in row[1..].iter().enumerate() {
+            let left = if x >= 4 { rgba[rgba.len() - 4] } else { 0 };
+            let up = rgba
+                .len()
+                .checked_sub(stride)
+                .map_or(0, |above| rgba[above]);
+            rgba.push(byte.wrapping_add(match row[0] {
+                0 => 0,
+                1 => left,
+                2 => up,
+                other => return Err(format!("unexpected scanline filter {other}")),
+            }));
         }
-        rgba.extend_from_slice(&raw[row_start + 1..row_start + 1 + stride]);
     }
     Ok((width, height, rgba))
 }
@@ -305,12 +288,241 @@ fn test_crc32(ctype: &[u8; 4], data: &[u8]) -> u32 {
     !crc
 }
 
-fn test_adler32(data: &[u8]) -> u32 {
-    let mut s1 = 1u32;
-    let mut s2 = 0u32;
-    for &b in data {
-        s1 = (s1 + u32::from(b)) % 65_521;
-        s2 = (s2 + s1) % 65_521;
-    }
-    (s2 << 16) | s1
+#[test]
+fn unselected_func_detail_omits_edge_wireframe_while_selected_and_buttons_keep_it() {
+    let make_rock = || {
+        Block::from_aabb(
+            "rock_b1",
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(64.0, 64.0, 48.0),
+            "bigcannon/rock_slate",
+        )
+        .expect("rock block")
+    };
+    let mut map_world = Map::new();
+    map_world.blocks.push(make_rock());
+
+    let mut map_detail = Map::new();
+    map_detail
+        .entities
+        .push(Entity::brush("ent_rock", "func_detail", vec![make_rock()]));
+
+    let dims = BTreeMap::new();
+    let overlays = OverlayState::default();
+
+    // Unselected func_detail in normal mode emits no extra polygon edge lines beyond worldspawn.
+    let mesh_world = SceneMeshBuilder::build(
+        &map_world,
+        &SelectionState::default(),
+        &overlays,
+        &dims,
+        false,
+    );
+    let mesh_clean = SceneMeshBuilder::build(
+        &map_detail,
+        &SelectionState::default(),
+        &overlays,
+        &dims,
+        false,
+    );
+    assert_eq!(
+        mesh_clean.line_vertices.len(),
+        mesh_world.line_vertices.len(),
+        "unselected func_detail must match worldspawn (no brush-entity edge wireframe)"
+    );
+    assert!(
+        !mesh_clean.solid_vertices.is_empty(),
+        "func_detail solid mesh must still render"
+    );
+
+    // Unselected func_detail in Wireframe mode: emits full wireframe edges.
+    let mesh_wire = SceneMeshBuilder::build(
+        &map_detail,
+        &SelectionState::default(),
+        &overlays,
+        &dims,
+        true,
+    );
+    assert!(
+        !mesh_wire.wireframe_vertices.is_empty(),
+        "func_detail must still emit wireframe edges in Wireframe display mode"
+    );
+
+    // Selected func_detail: emits selection outline + cage lines.
+    let mut sel = SelectionState::default();
+    sel.selected_entities.insert("ent_rock".to_owned());
+    let mesh_sel = SceneMeshBuilder::build(&map_detail, &sel, &overlays, &dims, false);
+    assert!(
+        mesh_sel.line_vertices.len() > mesh_clean.line_vertices.len(),
+        "selected func_detail must still show selection outline"
+    );
+
+    // Interactive brush entities (e.g. func_button) keep their outline even when unselected.
+    let mut map_btn = Map::new();
+    let btn = Block::from_aabb(
+        "btn_b1",
+        DVec3::new(0.0, 0.0, 0.0),
+        DVec3::new(32.0, 32.0, 32.0),
+        "dev/reflectivity_50",
+    )
+    .expect("btn block");
+    map_btn
+        .entities
+        .push(Entity::brush("ent_btn", "func_button", vec![btn]));
+    let mesh_btn = SceneMeshBuilder::build(
+        &map_btn,
+        &SelectionState::default(),
+        &overlays,
+        &dims,
+        false,
+    );
+    assert!(
+        mesh_btn.line_vertices.len() > mesh_clean.line_vertices.len(),
+        "unselected func_button should keep its brush-entity outline"
+    );
+}
+
+#[test]
+fn model_bvh_picking_passes_through_empty_tree_air_and_live_drag_shifts_meshes() {
+    use omni_view::{
+        BvhTriInput, TriBvh, ViewModelAsset, ViewModelSubmesh, ViewModelVertex,
+        entity_model_lookup_key,
+    };
+    use std::sync::Arc;
+
+    let mut map = Map::new();
+    let tree = Entity::point("tree_1", "prop_static")
+        .with_property("model", "models/test/tall_spruce.mdl")
+        .with_property("origin", "0 0 0");
+    let tree_key = entity_model_lookup_key(&tree);
+    map.entities.push(tree);
+
+    // Rock sits behind the empty left air of the tree's 480x480x800 OBB (x = -160, y = 260).
+    let rock_blk = Block::from_aabb(
+        "rock_blk",
+        DVec3::new(-200.0, 220.0, 0.0),
+        DVec3::new(-120.0, 300.0, 80.0),
+        "bigcannon/rock_slate",
+    )
+    .expect("rock");
+    map.entities
+        .push(Entity::brush("rock_1", "func_detail", vec![rock_blk]));
+
+    // Tree has a huge 480x480x800 OBB, but its actual trunk geometry is only x in [-20, 20].
+    let mut model_bounds = BTreeMap::new();
+    model_bounds.insert(
+        tree_key.clone(),
+        ([-240.0, -240.0, 0.0], [240.0, 240.0, 800.0]),
+    );
+
+    let trunk_tris = vec![
+        BvhTriInput {
+            v0: DVec3::new(-20.0, -20.0, 0.0),
+            v1: DVec3::new(20.0, -20.0, 0.0),
+            v2: DVec3::new(20.0, -20.0, 800.0),
+            payload: 0,
+        },
+        BvhTriInput {
+            v0: DVec3::new(-20.0, -20.0, 0.0),
+            v1: DVec3::new(20.0, -20.0, 800.0),
+            v2: DVec3::new(-20.0, -20.0, 800.0),
+            payload: 0,
+        },
+    ];
+    let mut model_bvhs = BTreeMap::new();
+    model_bvhs.insert(tree_key.clone(), Arc::new(TriBvh::build(&trunk_tris)));
+
+    let picker = ScenePicker::build_with_model_meshes(
+        &map,
+        &BTreeSet::new(),
+        &model_bounds,
+        &model_bvhs,
+        false,
+    );
+
+    // Ray through empty OBB air at x = -160 passes straight through to `rock_1` behind!
+    let hit_rock = picker
+        .pick(Ray {
+            origin: DVec3::new(-160.0, -400.0, 40.0),
+            dir: DVec3::Y,
+        })
+        .expect("should hit rock behind empty tree OBB air");
+    assert_eq!(hit_rock.id(), "rock_1");
+
+    // Ray straight at trunk x = 0 hits `tree_1`!
+    let hit_tree = picker
+        .pick(Ray {
+            origin: DVec3::new(0.0, -400.0, 40.0),
+            dir: DVec3::Y,
+        })
+        .expect("should hit tree trunk");
+    assert_eq!(hit_tree.id(), "tree_1");
+
+    // Live move preview shifts BOTH selected model_instances AND selected brush vertices!
+    let mut models = BTreeMap::new();
+    models.insert(
+        tree_key.clone(),
+        ViewModelAsset {
+            key: tree_key,
+            submeshes: vec![ViewModelSubmesh {
+                vertices: vec![
+                    ViewModelVertex {
+                        position: [-20.0, -20.0, 0.0],
+                        normal: [0.0, -1.0, 0.0],
+                        uv: [0.0, 0.0],
+                    },
+                    ViewModelVertex {
+                        position: [20.0, -20.0, 0.0],
+                        normal: [0.0, -1.0, 0.0],
+                        uv: [1.0, 0.0],
+                    },
+                    ViewModelVertex {
+                        position: [0.0, -20.0, 400.0],
+                        normal: [0.0, -1.0, 0.0],
+                        uv: [0.5, 1.0],
+                    },
+                ],
+                indices: vec![0, 1, 2],
+                material: "dev/tree".to_owned(),
+                alpha_test: false,
+                translucent: false,
+                no_cull: false,
+                unlit: false,
+                tint_rgb: [1.0, 1.0, 1.0],
+            }],
+            bounds_min: [-240.0, -240.0, 0.0],
+            bounds_max: [240.0, 240.0, 800.0],
+        },
+    );
+    let mut sel = SelectionState::default();
+    sel.selected_entities.insert("tree_1".to_owned());
+    sel.selected_entities.insert("rock_1".to_owned());
+    let overlays = OverlayState {
+        move_preview_delta: Some(DVec3::new(128.0, -64.0, 32.0)),
+        ..OverlayState::default()
+    };
+    let mesh = SceneMeshBuilder::build_with_models(
+        &map,
+        &sel,
+        &overlays,
+        &BTreeMap::new(),
+        &models,
+        false,
+    );
+    assert_eq!(mesh.model_instances.len(), 1);
+    let m = mesh.model_instances[0].transform;
+    let inst_pos = DVec3::new(f64::from(m[12]), f64::from(m[13]), f64::from(m[14]));
+    assert!(
+        (inst_pos - DVec3::new(128.0, -64.0, 32.0)).length() < 1e-3,
+        "selected model instance must move live during drag, got {inst_pos:?}"
+    );
+    let min_rock_x = mesh
+        .solid_vertices
+        .iter()
+        .map(|v| v.position[0])
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        (min_rock_x - (-72.0)).abs() < 1e-3,
+        "selected brush rock vertices must shift live by +128 X (-200 -> -72), got {min_rock_x}"
+    );
 }

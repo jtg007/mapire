@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use omni_mcp::LocalSessionBackend;
@@ -10,13 +10,15 @@ use crate::gui::chrome::{UiFrameMetrics, draw_studio_ui_with_report};
 use crate::gui::clipboard::StudioClipboard;
 use crate::gui::file_dialogs::FileDialogController;
 pub(crate) use crate::gui::host_actions::block_on_simple;
-pub(crate) use crate::gui::host_files::open_initial_session_with_handover;
+pub(crate) use crate::gui::host_files::{doc_identity, open_initial_session_with_handover};
 use crate::gui::host_play::ActivePlayWorker;
 use crate::gui::i18n::Lang;
-use crate::gui::look_adapter::compute_map_bounds;
+use crate::gui::look_adapter::{
+    compute_map_bounds, large_map_editor_start_pose, recommended_fly_speed_for_bounds,
+};
 use crate::gui::luxel_overlay_2d::LuxelOverlayCache;
 use crate::gui::shortcuts::ShortcutAction;
-use crate::gui::state::{EditorUiState, PendingDiscardAction};
+use crate::gui::state::EditorUiState;
 use crate::gui::theme::apply_terrain_forge_theme;
 use crate::gui::tools::ToolController;
 use crate::gui::viewport_input::{
@@ -37,12 +39,14 @@ pub struct StudioHost {
     pub(crate) scene_version: u64,
     pub(crate) camera_version: u64,
     pub(crate) overlay_version: u64,
-    last_session_revision: u64,
+    pub(crate) last_session_revision: u64,
     last_agent_seq: u64,
+    pub(crate) agent_live: crate::gui::agent_live::AgentLive,
     pub(crate) last_ghost_preview_id: Option<u64>,
     pub(crate) cache_81: crate::gui::host_actions_81::Cache81,
     pub(crate) last_viewport_panes: Vec<(ViewKind, egui::Rect, f64)>,
-    last_doc_identity: (Option<PathBuf>, Option<PathBuf>),
+    pub(crate) cached_map_bounds: omni_session::Aabb,
+    pub(crate) last_doc_identity: (Option<PathBuf>, Option<PathBuf>),
     cached_check_key: Option<(u64, u32, u32)>,
     cached_check_report: Option<CheckReport>,
     pub(crate) uploaded_materials: BTreeSet<String>,
@@ -51,7 +55,7 @@ pub struct StudioHost {
     pub(crate) asset_streamer: omni_session::AssetStreamer,
     pub(crate) last_assets_sync_version: u64,
     pub(crate) pending_cache_reset: bool,
-    pending_window_exit: bool,
+    pub(crate) pending_window_exit: bool,
     pub(crate) play_worker: Option<ActivePlayWorker>,
     pub(crate) release_worker: Option<crate::gui::host_actions_63a::ActiveReleaseWorker>,
     pub(crate) picker_63b: Option<crate::gui::host_actions_63b_workers::Active63bFilePicker>,
@@ -99,19 +103,20 @@ impl StudioHost {
             ..EditorUiState::default()
         };
 
-        let (initial_rev, doc_id, initial_bounds, mats, ents) = {
+        let (initial_rev, doc_id, initial_bounds, initial_start_pose, mats, ents) = {
             let guard = backend.session();
             let sess = guard.lock().unwrap_or_else(|e| e.into_inner());
             let rev = sess.revision();
             let doc_id = doc_identity(&sess);
             let bounds = compute_map_bounds(sess.map());
+            let start_pose = large_map_editor_start_pose(sess.map(), &bounds);
             let mats = sess.search_materials("", 64);
             let ents: Vec<String> = sess
                 .search_entity_classes("", 64)
                 .into_iter()
                 .map(|c| c.classname)
                 .collect();
-            (rev, doc_id, bounds, mats, ents)
+            (rev, doc_id, bounds, start_pose, mats, ents)
         };
 
         if !mats.is_empty() {
@@ -123,6 +128,10 @@ impl StudioHost {
 
         let mut cameras = QuadCameras::default();
         cameras.frame_all(&initial_bounds);
+        if let Some((eye, target)) = initial_start_pose {
+            cameras.perspective.look_at(eye, target);
+        }
+        ui_state.studio_43a.fly_speed_hu_s = recommended_fly_speed_for_bounds(&initial_bounds);
 
         let mut host = Self {
             backend,
@@ -137,9 +146,11 @@ impl StudioHost {
             overlay_version: 1,
             last_session_revision: initial_rev,
             last_agent_seq: u64::MAX,
+            agent_live: crate::gui::agent_live::AgentLive::default(),
             last_ghost_preview_id: None,
             cache_81: crate::gui::host_actions_81::Cache81::default(),
             last_viewport_panes: Vec::new(),
+            cached_map_bounds: initial_bounds,
             last_doc_identity: doc_id,
             cached_check_key: None,
             cached_check_report: None,
@@ -179,6 +190,23 @@ impl StudioHost {
         host
     }
 
+    /// Frames a newly opened/generated map for interactive editing: ortho views show the full map,
+    /// large outdoor maps position the 3D camera close to the playable center, and fly speed
+    /// auto-scales to map extent.
+    pub(crate) fn apply_editor_map_framing(
+        &mut self,
+        bounds: &omni_session::Aabb,
+        start_pose: Option<(glam::DVec3, glam::DVec3)>,
+    ) {
+        self.cached_map_bounds = *bounds;
+        self.cameras.frame_all(bounds);
+        if let Some((eye, target)) = start_pose {
+            self.cameras.perspective.look_at(eye, target);
+        }
+        self.ui_state.studio_43a.fly_speed_hu_s =
+            crate::gui::look_adapter::recommended_fly_speed_for_bounds(bounds);
+    }
+
     pub fn backend(&self) -> Arc<LocalSessionBackend> {
         Arc::clone(&self.backend)
     }
@@ -194,44 +222,6 @@ impl StudioHost {
     pub(crate) fn invalidate_cached_checks(&mut self) {
         self.cached_check_key = None;
         self.cached_check_report = None;
-    }
-
-    pub(crate) fn sync_doc_identity_from(&mut self, sess: &Session) {
-        self.last_doc_identity = doc_identity(sess);
-        self.last_session_revision = sess.revision();
-    }
-
-    pub(crate) fn sync_revision_from(&mut self, sess: &Session) {
-        self.last_session_revision = sess.revision();
-    }
-
-    pub fn request_close_window(&mut self) -> bool {
-        if self.ui_state.pending_discard == Some(PendingDiscardAction::CloseWindow) {
-            self.ui_state.pending_discard = None;
-            return true;
-        }
-        if self.has_unsaved_user_edits() {
-            self.ui_state.pending_discard = Some(PendingDiscardAction::CloseWindow);
-            return false;
-        }
-        true
-    }
-
-    pub(crate) fn request_immediate_window_exit(&mut self) {
-        self.pending_window_exit = true;
-    }
-
-    pub(crate) fn take_pending_window_exit(&mut self) -> bool {
-        std::mem::take(&mut self.pending_window_exit)
-    }
-
-    pub(crate) fn schedule_asset_cache_reset(&mut self) {
-        self.uploaded_materials.clear();
-        self.pending_blend_uploads.clear();
-        self.attempted_models.clear();
-        self.last_assets_sync_version = 0;
-        self.pending_cache_reset = true;
-        self.reset_43b_asset_cache();
     }
 
     pub fn bump_scene(&mut self) {
@@ -259,9 +249,22 @@ impl StudioHost {
         self.hovered_pane.is_some()
     }
 
-    /// Returns the live viewport `SelectionState` (including Face-Mode `selected_faces`).
+    /// Returns the live viewport `SelectionState` (including Face-Mode `selected_faces` and
+    /// linked prop companions while actively dragging so lights/sprites move visibly in real time).
     pub fn live_selection_state(&self, sess: &Session) -> SelectionState {
-        build_live_selection_state(sess, &self.ui_state)
+        let mut sel = build_live_selection_state(sess, &self.ui_state);
+        if self.tools.move_preview_delta().is_some() {
+            crate::gui::prop_companions::append_move_preview_companions(
+                &mut sel,
+                sess,
+                &self.ui_state,
+            );
+        }
+        sel
+    }
+
+    pub fn is_showing_agent_work(&self) -> bool {
+        self.agent_live.is_moving()
     }
 
     pub fn has_pending_background_work(&self) -> bool {
@@ -270,6 +273,7 @@ impl StudioHost {
             || self.has_63b_background_work()
             || self.has_71a_background_work()
             || self.has_73_background_work()
+            || self.agent_live.is_moving()
             || self.dialogs.is_busy()
             || self.settings.is_busy()
             || self.asset_streamer.pending_count() > 0
@@ -330,20 +334,27 @@ impl StudioHost {
                 changed = true;
             }
         }
+        if self.tick_agent_live() {
+            changed = true;
+        }
         if self.sync_81_agent_and_ghost() {
             changed = true;
         }
 
-        let (cur_rev, cur_doc, maybe_new_bounds) = {
+        let (cur_rev, cur_doc, maybe_new_frame) = {
             let sess_arc = self.backend.session();
             let sess = sess_arc.lock().unwrap_or_else(|e| e.into_inner());
             let doc = doc_identity(&sess);
-            let bounds = (doc != self.last_doc_identity).then(|| compute_map_bounds(sess.map()));
-            (sess.revision(), doc, bounds)
+            let frame = (doc != self.last_doc_identity).then(|| {
+                let bounds = compute_map_bounds(sess.map());
+                let pose = large_map_editor_start_pose(sess.map(), &bounds);
+                (bounds, pose)
+            });
+            (sess.revision(), doc, frame)
         };
-        if let Some(bounds) = maybe_new_bounds {
+        if let Some((bounds, start_pose)) = maybe_new_frame {
             self.last_doc_identity = cur_doc;
-            self.cameras.frame_all(&bounds);
+            self.apply_editor_map_framing(&bounds, start_pose);
             self.reset_session_ui_state();
             self.bump_camera();
             changed = true;
@@ -432,7 +443,8 @@ impl StudioHost {
         let rendered_px = self.last_rendered_px;
         let quad_view = self.ui_state.quad_view;
         let ui_lang = self.ui_state.lang;
-        let mut active_pane = self.ui_state.active_pane;
+        let active_pane = self.ui_state.active_pane;
+        let mut clicked_quad_pane = None;
         let active_view = self.active_view_kind();
         let marquee = self.tools.marquee_rect();
         let mut vp_input = ViewportInputFrame::default();
@@ -500,7 +512,8 @@ impl StudioHost {
                         let mut behavior = QuadTileBehavior {
                             tex_id,
                             lang: ui_lang,
-                            active_pane: &mut active_pane,
+                            active_pane,
+                            clicked_pane: &mut clicked_quad_pane,
                             rendered_px,
                             marquee,
                             input: &mut vp_input,
@@ -525,7 +538,9 @@ impl StudioHost {
         };
         self.paint_selection_hud(ui, &vp_input, &mut actions);
         self.viewport_desired_px = desired_px;
-        self.ui_state.active_pane = active_pane;
+        if let Some(pane) = clicked_quad_pane {
+            self.ui_state.active_pane = pane;
+        }
         self.last_viewport_panes = vp_input.panes.clone();
         self.sync_ui_state_deltas(prev_ui);
         self.hovered_pane = vp_input.hovered_pane;
@@ -552,11 +567,4 @@ impl StudioHost {
 
         metrics
     }
-}
-
-fn doc_identity(sess: &Session) -> (Option<PathBuf>, Option<PathBuf>) {
-    (
-        sess.project_dir().map(Path::to_path_buf),
-        sess.source_vmf().map(Path::to_path_buf),
-    )
 }

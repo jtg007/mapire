@@ -16,7 +16,7 @@ use crate::gui::state::EditorUiState;
 use crate::gui::tools_drag_subobj::{
     compute_subobj_deform_delta, pick_subobj_handle, selected_editable_block, try_begin_subobj_drag,
 };
-use crate::gui::tools_helpers::selection_bounds;
+use crate::gui::tools_helpers::{selection_bounds, selection_gizmo_origin};
 
 const ROTATE_SNAP_DEG: f64 = 15.0;
 
@@ -105,12 +105,13 @@ pub(crate) fn pick_cage_handle(
         }
         GizmoMode::Rotate => {
             let bounds = selection_bounds(ctx.session)?;
+            let pivot = selection_gizmo_origin(ctx.session, &bounds);
             pick_rotate_gizmo_in_view(
                 ctx.camera,
                 ctx.norm,
                 ctx.aspect,
                 ctx.pane_h_px,
-                bounds.center(),
+                pivot,
                 ctx.gizmo_radius,
             )
         }
@@ -155,7 +156,7 @@ pub(crate) fn try_begin_cage_drag(
         }
         GizmoMode::Rotate => {
             let bounds = selection_bounds(ctx.session)?;
-            let pivot = bounds.center();
+            let pivot = selection_gizmo_origin(ctx.session, &bounds);
             let handle = pick_rotate_gizmo_in_view(
                 ctx.camera,
                 ctx.norm,
@@ -453,8 +454,15 @@ pub(crate) fn commit_cage_drag(
             if angle_deg.abs() < 0.05 {
                 return Ok(false);
             }
-            let cmds: Vec<Command> = session
-                .selection()
+            let hidden =
+                crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
+            let targets = crate::gui::prop_companions::expand_targets_with_companions(
+                session,
+                &hidden,
+                &session.selection(),
+                ui_state.link_prop_companions,
+            );
+            let cmds: Vec<Command> = targets
                 .into_iter()
                 .map(|target| Command::Rotate {
                     target,

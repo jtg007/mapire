@@ -6,14 +6,14 @@ use std::path::PathBuf;
 
 use omni_session::{
     Command, Session, block_has_displacement, flat_floor_area, is_cave_seal_block,
-    is_foundation_block,
+    is_foundation_block, weathered_landscape,
 };
 use omni_view::canonical_material_key;
 
 use crate::gui::chrome::UiAction;
 use crate::gui::host_models::synth_to_blend_upload;
 use crate::gui::i18n::Lang;
-use crate::gui::look_adapter::compute_map_bounds;
+use crate::gui::look_adapter::{compute_map_bounds, large_map_editor_start_pose};
 use crate::gui::studio_51a_state::DEFAULT_BLEND_MATERIAL;
 use crate::gui::studio_52_state::UiAction52;
 use crate::gui::workspace_host::StudioHost;
@@ -31,6 +31,8 @@ impl StudioHost {
             UiAction52::InsertLandscape => self.exec_insert_landscape(),
             UiAction52::PickCustomHeightmap => self.exec_pick_custom_heightmap(),
             UiAction52::ClearCustomHeightmap => self.exec_clear_custom_heightmap(),
+            UiAction52::ReshapeTerrain => self.exec_reshape_terrain(),
+            UiAction52::ExportHeightmap => self.exec_export_heightmap_dialog(),
             UiAction52::StitchTerrainToStructures => self.exec_stitch_terrain_to_structures(),
         }
         true
@@ -64,23 +66,7 @@ impl StudioHost {
     }
 
     fn exec_pick_custom_heightmap(&mut self) {
-        let preferred = {
-            let arc = self.backend().session();
-            let sess = arc.lock().unwrap_or_else(|e| e.into_inner());
-            self.dialogs
-                .last_dir()
-                .map(PathBuf::from)
-                .or_else(|| {
-                    sess.project_dir()
-                        .and_then(|p| p.parent())
-                        .map(PathBuf::from)
-                })
-                .or_else(|| {
-                    sess.source_vmf()
-                        .and_then(|p| p.parent())
-                        .map(PathBuf::from)
-                })
-        };
+        let preferred = self.heightmap_folder();
         self.dialogs
             .spawn_open_heightmap_dialog(preferred.as_deref(), self.ui_state.lang);
     }
@@ -115,9 +101,14 @@ impl StudioHost {
             let landscape = &self.ui_state.terrain_sculpt.landscape;
             let cfg = landscape.to_landscape_config(&own_material, flat_floor_area(sess.map()));
             let was_empty = sess.map().blocks.is_empty() && sess.map().entities.is_empty();
-            let res = sess.insert_landscape(&cfg);
-            let bounds = (res.is_ok() && was_empty).then(|| compute_map_bounds(sess.map()));
-            (res, bounds)
+            let res = weathered_landscape(cfg, landscape.heightmap_weather)
+                .and_then(|cfg| sess.insert_landscape(&cfg));
+            let frame = (res.is_ok() && was_empty).then(|| {
+                let bounds = compute_map_bounds(sess.map());
+                let pose = large_map_editor_start_pose(sess.map(), &bounds);
+                (bounds, pose)
+            });
+            (res, frame)
         };
         match result {
             Ok(summary) => {
@@ -130,8 +121,8 @@ impl StudioHost {
                     self.pending_blend_uploads
                         .push(synth_to_blend_upload(&synth));
                 }
-                if let Some(bounds) = new_bounds {
-                    self.cameras.frame_all(&bounds);
+                if let Some((bounds, start_pose)) = new_bounds {
+                    self.apply_editor_map_framing(&bounds, start_pose);
                     self.bump_camera();
                 }
                 self.ui_state.terrain_sculpt.landscape.open = false;

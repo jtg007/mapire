@@ -182,6 +182,11 @@ impl AssetCatalog {
         if let Ok(mut known) = self.ground_notes.lock() {
             known.clone_from(&ctx.projected_ground);
         }
+        ctx.knows_all_classes = self.knows_all_classes();
+        ctx.missing_assets = self.missing_assets(map, None);
+        if let Ok(mut known) = self.missing_notes.lock() {
+            known.clone_from(&ctx.missing_assets);
+        }
         ctx
     }
 
@@ -194,6 +199,8 @@ impl AssetCatalog {
         if let Ok(known) = self.ground_notes.lock() {
             ctx.projected_ground.clone_from(&known);
         }
+        ctx.knows_all_classes = self.knows_all_classes();
+        ctx.missing_assets = self.known_missing_assets(map);
         (ctx, missing)
     }
 

@@ -187,47 +187,33 @@ fn draw_granular_lighting_controls(
     de: bool,
 ) {
     let mut final_q = resolved.final_quality;
-    if ui
-        .checkbox(
-            &mut final_q,
-            if de {
-                "Final GI-Strahlen (-final)"
-            } else {
-                "Final GI Rays (-final)"
-            },
-        )
-        .changed()
+    let fq_lbl = if de {
+        "Final GI-Strahlen (-final)"
+    } else {
+        "Final GI Rays (-final)"
+    };
+    if crate::gui::help_tips::with_help_tip(ui.checkbox(&mut final_q, fq_lbl), ui, fq_lbl).changed()
     {
         opts.final_quality = Some(final_q);
     }
 
     let mut sp = resolved.static_prop_lighting;
-    if ui
-        .checkbox(
-            &mut sp,
-            if de {
-                "Static-Prop Vertex-Licht, Polys & TexShadows"
-            } else {
-                "Static Prop Vertex Light, Polys & TexShadows"
-            },
-        )
-        .changed()
-    {
+    let sp_lbl = if de {
+        "Static-Prop Vertex-Licht, Polys & TexShadows"
+    } else {
+        "Static Prop Vertex Light, Polys & TexShadows"
+    };
+    if crate::gui::help_tips::with_help_tip(ui.checkbox(&mut sp, sp_lbl), ui, sp_lbl).changed() {
         opts.static_prop_lighting = Some(sp);
     }
 
     let mut ao = resolved.ambient_occlusion;
-    if ui
-        .checkbox(
-            &mut ao,
-            if de {
-                "Gebackene Ambient Occlusion (-ao) [VRAD++]"
-            } else {
-                "Baked Ambient Occlusion (-ao) [VRAD++]"
-            },
-        )
-        .changed()
-    {
+    let ao_lbl = if de {
+        "Gebackene Ambient Occlusion (-ao) [VRAD++]"
+    } else {
+        "Baked Ambient Occlusion (-ao) [VRAD++]"
+    };
+    if crate::gui::help_tips::with_help_tip(ui.checkbox(&mut ao, ao_lbl), ui, ao_lbl).changed() {
         opts.ambient_occlusion = Some(ao);
     }
 
@@ -259,49 +245,46 @@ fn draw_granular_lighting_controls(
     }
 
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(if de {
-                "Weiche Sonne [VRAD++]"
-            } else {
-                "Soft Sun [VRAD++]"
-            })
-            .size(10.0)
-            .color(theme::TEXT_MUTED),
+        let ss_lbl = if de {
+            "Weiche Sonne [VRAD++]"
+        } else {
+            "Soft Sun [VRAD++]"
+        };
+        crate::gui::help_tips::with_help_tip(
+            ui.label(RichText::new(ss_lbl).size(10.0).color(theme::TEXT_MUTED)),
+            ui,
+            ss_lbl,
         );
         for &(lbl, deg) in SOFT_SUN_CHOICES {
             let active = (resolved.soft_sun_deg - deg).abs() < 0.2;
             let disp = if deg == 0.0 && de { "Karte" } else { lbl };
-            if ui.selectable_label(active, disp).clicked() {
+            if crate::gui::help_tips::with_help_tip(ui.selectable_label(active, disp), ui, ss_lbl)
+                .clicked()
+            {
                 opts.soft_sun_deg = Some(deg);
             }
         }
     });
 
     let mut prop_amb = resolved.prop_ambient;
-    if ui
-        .checkbox(
-            &mut prop_amb,
-            if de {
-                "Prop-Ambient-Würfel (-propambient) [VRAD++]"
-            } else {
-                "Prop Ambient Cubes (-propambient) [VRAD++]"
-            },
-        )
+    let pa_lbl = if de {
+        "Prop-Ambient-Würfel (-propambient) [VRAD++]"
+    } else {
+        "Prop Ambient Cubes (-propambient) [VRAD++]"
+    };
+    if crate::gui::help_tips::with_help_tip(ui.checkbox(&mut prop_amb, pa_lbl), ui, pa_lbl)
         .changed()
     {
         opts.prop_ambient = Some(prop_amb);
     }
 
     let mut world_tex = resolved.world_texture_shadows;
-    if ui
-        .checkbox(
-            &mut world_tex,
-            if de {
-                "Welt- & Translucent-Texturschatten [VRAD++]"
-            } else {
-                "World & Translucent Texture Shadows [VRAD++]"
-            },
-        )
+    let wt_lbl = if de {
+        "Welt- & Translucent-Texturschatten [VRAD++]"
+    } else {
+        "World & Translucent Texture Shadows [VRAD++]"
+    };
+    if crate::gui::help_tips::with_help_tip(ui.checkbox(&mut world_tex, wt_lbl), ui, wt_lbl)
         .changed()
     {
         opts.world_texture_shadows = Some(world_tex);
@@ -309,14 +292,15 @@ fn draw_granular_lighting_controls(
     }
 
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(if de {
-                "Prop-Bounce [VRAD++]"
-            } else {
-                "Prop Bounce [VRAD++]"
-            })
-            .size(10.0)
-            .color(theme::TEXT_MUTED),
+        let pb_lbl = if de {
+            "Prop-Bounce [VRAD++]"
+        } else {
+            "Prop Bounce [VRAD++]"
+        };
+        crate::gui::help_tips::with_help_tip(
+            ui.label(RichText::new(pb_lbl).size(10.0).color(theme::TEXT_MUTED)),
+            ui,
+            pb_lbl,
         );
         for &(mode, lbl) in &[
             (PropIndirectMode::Modern, "Modern (0)"),
@@ -326,10 +310,8 @@ fn draw_granular_lighting_controls(
                 if de { "Hell (2)" } else { "Bright (2)" },
             ),
         ] {
-            if ui
-                .selectable_label(resolved.prop_indirect_mode == mode, lbl)
-                .clicked()
-            {
+            let r = ui.selectable_label(resolved.prop_indirect_mode == mode, lbl);
+            if crate::gui::help_tips::with_help_tip(r, ui, lbl).clicked() {
                 opts.prop_indirect_mode = Some(mode);
             }
         }

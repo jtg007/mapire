@@ -2,18 +2,22 @@
 //! BSP budget/VVIS/Edict telemetry, Cordon slicing, MDL, VPK/VMT/VTF, FGD, Empires starter,
 //! 3D skybox/atmosphere, minimap overview, and release versioning.
 
+mod addon_files;
 pub mod atmosphere;
 pub mod audio_vfx;
 mod audio_vfx_parse;
 pub mod bsp_autopak;
 mod bsp_autopak_entities;
 mod bsp_autopak_scan;
+mod bsp_damaged;
 pub mod bsp_decompile;
 mod bsp_decompile_disp;
 mod bsp_decompile_emit;
 mod bsp_decompile_geom;
+mod bsp_decompile_grass;
 mod bsp_decompile_lumps;
 mod bsp_decompile_pak;
+mod bsp_decompile_sight;
 mod bsp_decompile_tools;
 pub mod bsp_entity_patch;
 pub mod bsp_pak;
@@ -26,12 +30,16 @@ pub mod compiler_exec;
 mod compiler_gameinfo;
 pub mod compiler_lighting;
 pub mod compiler_paths;
+mod convex_cell;
 pub mod cordon;
 pub mod cubemap_bake;
 mod dedicated_deploy;
 pub mod dedicated_smoke;
 mod detail_sprites;
 pub mod detail_vbsp;
+mod doom_level;
+mod doom_wad;
+mod duke_level;
 pub mod dxt;
 mod dxt5_resample;
 pub mod dxt5_write;
@@ -53,14 +61,21 @@ pub mod glb_io;
 mod glb_parse;
 mod glb_preview;
 mod glb_vmt;
+mod goldsource;
+mod goldsource_level;
+mod goldsource_objects;
+mod goldsource_solids;
+mod goldsource_textures;
 mod hash_util;
 pub mod heightmap_io;
 mod image_decode;
 mod label_font;
 pub mod lin;
+mod lzma_decode;
 pub mod map_config;
 pub mod mdl;
 pub mod mdl_mesh;
+mod mdl_skinning;
 mod mdl_vtx;
 mod minimap_annotations;
 mod minimap_colors;
@@ -74,6 +89,8 @@ mod minimap_spans;
 pub mod mprefab_bundle;
 pub mod navmesh;
 mod navmesh_verify;
+mod old_packages;
+mod old_textures;
 pub mod panorama_decode;
 pub mod panorama_skybox;
 mod particle_pack;
@@ -92,6 +109,11 @@ mod propper_vmt;
 pub mod prt;
 pub mod release;
 mod release_skybox;
+mod room_blocks;
+mod room_level;
+mod room_parts;
+mod room_pieces;
+mod room_restore;
 pub mod secret_shaders;
 pub mod skybox;
 mod soundscape_pack;
@@ -108,12 +130,14 @@ pub mod vpk;
 pub mod vtf;
 pub mod vtf_frames;
 pub mod vtf_hdr_write;
+mod vtf_thumbnail;
 pub mod vtf_write;
 mod waterlod_draw;
 pub mod waterlod_minimap;
 mod weather_flakes;
 pub mod zip_io;
 
+pub use addon_files::{addon_folder, copy_addon, unpack_gma};
 pub use atmosphere::{
     AtmospherePreset, AtmosphereSpec, apply_atmosphere_preset, build_3d_skybox_shell,
     compute_safe_farz_hu, generate_cubemap_grid,
@@ -124,9 +148,10 @@ pub use audio_vfx::{
 };
 pub use bsp_autopak::{AutoPakReport, AutoPakRequest, auto_pack_bsp, extract_vmt_asset_refs};
 pub use bsp_decompile::{
-    BspDecompileOptions, BspDecompileResult, BspDecompileStats, decompile_bsp_to_map,
-    decompile_bsp_to_vmf, default_decompiled_vmf_path,
+    BspDecompileOptions, BspDecompileResult, BspDecompileStats, BspMaterialLook,
+    decompile_bsp_to_map, decompile_bsp_to_vmf, default_decompiled_vmf_path,
 };
+pub use bsp_decompile_grass::{BspDetailPiece, BspDetailShape, BspDetails, read_bsp_details};
 pub use bsp_entity_patch::{
     BspEntityPatchSummary, parse_bsp_entity_lump, patch_bsp_entity_lump_bytes,
     patch_bsp_entity_lump_file,
@@ -188,7 +213,7 @@ pub use empires_starter::{
     BannedModelsConfig, MIN_SAFE_FOG_FARZ, StarterConfig, StarterShell, create_empires_starter_map,
     create_starter_map_with_shell, load_starter_config,
 };
-pub use fgd::{FgdCatalog, FgdClass, MAX_ESSENTIAL_FIELDS};
+pub use fgd::{FgdCatalog, FgdClass, MAX_ESSENTIAL_FIELDS, is_shared_base_field};
 pub use fgd_parser::{FgdChoice, FgdClassKind, FgdHelper, FgdIoPort, FgdProperty, FgdSpawnflag};
 pub use flat_ground::{FLAT_GROUND_FOLDER, FlatGround, ProjectedGround};
 pub use foliage_rad::{
@@ -232,6 +257,7 @@ pub use navmesh::{
     NavVerificationReport, SUPPORTED_NAV_SUBVERSION, SUPPORTED_NAV_VERSION, nav_components,
     nav_reachable_from, read_nav_bytes, read_nav_file, verify_nav_mesh_for_map,
 };
+pub use old_packages::{is_old_package, maps_in_package, unpack_old_map};
 pub use panorama_decode::{
     DecodedPanorama, load_panorama_bytes, load_panorama_file, panorama_from_srgb_rgb8,
 };

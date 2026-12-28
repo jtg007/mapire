@@ -5,9 +5,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use omni_session::{
-    BotSmokeReport, BspDecompileOptions, BspDecompileStats, BspRescueOptions, BspRescueReport,
-    DedicatedServerInstall, IsolatedDeployResult, NavVerificationReport, PhyModelHulls,
-    RebaseTargetMode,
+    BotSmokeReport, BspRescueChoices, BspRescueOutcome, BspRescueReport, DedicatedServerInstall,
+    IsolatedDeployResult, NavVerificationReport, PhyModelHulls, RebaseTargetMode,
 };
 
 use crate::gui::chrome::UiAction;
@@ -63,10 +62,13 @@ pub enum Rescue73WorkerStatus {
 pub enum UiAction73 {
     ToggleRescue73Sheet,
     OpenRescue73Tab(Rescue73Tab),
-    BrowseBspFile,
-    DecompileAndOpenBsp,
+    RescueMap,
+    /// Another map of the same file, as `file#name`.
+    RescueOtherMap(std::path::PathBuf),
     AnalyzeBspRescue,
     ApplyBspRescue,
+    /// Repairs only the kind of damage with this code.
+    RepairOneKind(String),
     ApplySmartRebase,
     BrowseNavFile,
     VerifyNavMesh,
@@ -84,10 +86,8 @@ pub struct Rescue73State {
     pub status: Rescue73WorkerStatus,
     pub doc_generation: u64,
     pub bsp_path: Option<PathBuf>,
-    pub decompile_opts: BspDecompileOptions,
-    pub last_decompile_vmf: Option<PathBuf>,
-    pub last_decompile_stats: Option<BspDecompileStats>,
-    pub rescue_options: BspRescueOptions,
+    pub rescue_choices: BspRescueChoices,
+    pub last_rescue: Option<BspRescueOutcome>,
     pub rescue_report: Option<BspRescueReport>,
     pub rescue_phy_hulls: BTreeMap<String, PhyModelHulls>,
     pub rebase_mode: RebaseModeChoice,
@@ -116,10 +116,8 @@ impl Default for Rescue73State {
             status: Rescue73WorkerStatus::Idle,
             doc_generation: 0,
             bsp_path: None,
-            decompile_opts: BspDecompileOptions::default(),
-            last_decompile_vmf: None,
-            last_decompile_stats: None,
-            rescue_options: BspRescueOptions::default(),
+            rescue_choices: BspRescueChoices::default(),
+            last_rescue: None,
             rescue_report: None,
             rescue_phy_hulls: BTreeMap::new(),
             rebase_mode: RebaseModeChoice::CenterToOrigin,
@@ -151,8 +149,7 @@ impl Rescue73State {
         self.doc_generation = self.doc_generation.wrapping_add(1);
         self.bsp_path = None;
         self.smoke_bsp_path = None;
-        self.last_decompile_vmf = None;
-        self.last_decompile_stats = None;
+        self.last_rescue = None;
         self.rescue_report = None;
         self.rescue_phy_hulls.clear();
         self.rebase_manual_delta = [0.0; 3];
@@ -193,16 +190,16 @@ pub fn push_73_search_hits(q: &str, de: bool, hits: &mut Vec<SearchHit>) {
     let entries = [
         (
             if de {
-                "BSP -> VMF & 1-Klick Rescue"
+                "Alte Karte retten (.bsp)"
             } else {
-                "BSP -> VMF & 1-Click Rescue"
+                "Rescue an Old Map (.bsp)"
             },
             if de {
-                "Dekompilieren, Power-4, Props & Fog fixen"
+                "Aus einer .bsp wieder eine Karte machen"
             } else {
-                "Decompile, fix Power-4, props & fog"
+                "Turn a .bsp back into a map"
             },
-            "bsp vmf decompile dekompilieren rescue power4 farz sky_camera",
+            "bsp gma gmod css tf2 half-life quake doom duke wad grp import vmf decompile dekompilieren rescue alte karte retten old map restore power4 farz sky_camera",
             SEARCH_TOGGLE_RESCUE_73_SHEET_ID,
         ),
         (

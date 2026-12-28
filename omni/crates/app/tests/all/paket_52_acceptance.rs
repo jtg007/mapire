@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use omni_app::gui::{Lang, StudioHost, UiAction, UiAction52, UiFrameMetrics};
+use omni_app::gui::{Lang, StudioHost, ToolKind, UiAction, UiAction52, UiFrameMetrics};
 use omni_mcp::LocalSessionBackend;
 use omni_session::{
     BlockSpec, Command, CustomHeightmapGrid, GroundProps, LandscapeArchetype, PositionSpec,
@@ -94,16 +94,8 @@ fn landscape_sheet_ui_de_en_fits_720p_and_preserves_rest_budget() {
         assert_eq!(h.state().2.fixed_rest_controls, EXPECTED_REST_CONTROLS);
         assert!(h.state().2.fixed_rest_controls <= 25);
 
-        let alpine_lbl = if expect_de {
-            "Alpengelände + Straße"
-        } else {
-            "Alpine Terrain + Road"
-        };
-        assert!(
-            h.query_by_label(alpine_lbl).is_some(),
-            "existing alpine terrain card `{alpine_lbl}` must remain intact"
-        );
-
+        h.state_mut().0.ui_state.activate_tool(ToolKind::Terrain);
+        h.run_steps(2);
         let open_lbl = if expect_de {
             "Landschaft einfügen"
         } else {

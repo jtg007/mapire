@@ -4,10 +4,10 @@ use egui::{
 };
 use glam::DVec3;
 
-use crate::gui::chrome::UiFrameMetrics;
+use crate::gui::chrome::{UiAction, UiFrameMetrics};
 use crate::gui::i18n::Lang;
 use crate::gui::icons::{IconKind, paint_icon, toolbar_hairline};
-use crate::gui::state::{DisplayMode, EditorUiState, ToolKind};
+use crate::gui::state::{DisplayMode, EditorUiState, PaneKind, ToolKind};
 use crate::gui::theme;
 
 /// Draws the frosted bottom-left 3D XYZ Axis Orientation Triad + contextual tool hint capsule.
@@ -24,6 +24,7 @@ pub fn draw_floating_viewport_pill(
     ctx: &egui::Context,
     panel_rect: Rect,
     state: &mut EditorUiState,
+    actions: &mut Vec<UiAction>,
     metrics: &mut UiFrameMetrics,
 ) {
     let s = state.strings();
@@ -46,14 +47,68 @@ pub fn draw_floating_viewport_pill(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
-                        // 1. 3D View / 4 Views toggle
-                        let (v_icon, v_lbl) = if state.quad_view {
-                            (IconKind::ViewsQuad, s.views_quad)
+                        // 1. 3D View / 4 Views toggle (always shows true active view)
+                        let de = state.lang == Lang::De;
+                        let (v_icon, v_lbl, v_accent, v_tip) = if state.quad_view {
+                            (
+                                IconKind::ViewsQuad,
+                                s.views_quad,
+                                true,
+                                if de {
+                                    "Zurück zur 3D-Ansicht"
+                                } else {
+                                    "Return to 3D View"
+                                },
+                            )
                         } else {
-                            (IconKind::ViewsSingle, s.views_single)
+                            match state.active_pane {
+                                PaneKind::Perspective3D => (
+                                    IconKind::ViewsSingle,
+                                    s.views_single,
+                                    false,
+                                    if de {
+                                        "4-Ansichten-Raster umschalten"
+                                    } else {
+                                        "Toggle 4-View Quad Layout"
+                                    },
+                                ),
+                                PaneKind::TopXY => (
+                                    IconKind::ViewsSingle,
+                                    if de { "Oben (2D)" } else { "Top (2D)" },
+                                    true,
+                                    if de {
+                                        "Zurück zur 3D-Ansicht (Leertaste: 4 Ansichten)"
+                                    } else {
+                                        "Return to 3D View (Space: 4 Views)"
+                                    },
+                                ),
+                                PaneKind::FrontXZ => (
+                                    IconKind::ViewsSingle,
+                                    if de { "Vorne (2D)" } else { "Front (2D)" },
+                                    true,
+                                    if de {
+                                        "Zurück zur 3D-Ansicht (Leertaste: 4 Ansichten)"
+                                    } else {
+                                        "Return to 3D View (Space: 4 Views)"
+                                    },
+                                ),
+                                PaneKind::SideYZ => (
+                                    IconKind::ViewsSingle,
+                                    if de { "Seite (2D)" } else { "Side (2D)" },
+                                    true,
+                                    if de {
+                                        "Zurück zur 3D-Ansicht (Leertaste: 4 Ansichten)"
+                                    } else {
+                                        "Return to 3D View (Space: 4 Views)"
+                                    },
+                                ),
+                            }
                         };
-                        if glass_pill_btn(ui, v_icon, v_lbl, state.quad_view).clicked() {
-                            state.toggle_quad_view();
+                        if glass_pill_btn(ui, v_icon, v_lbl, v_accent)
+                            .on_hover_text(v_tip)
+                            .clicked()
+                        {
+                            state.toggle_quad_or_return_3d();
                         }
 
                         toolbar_hairline(ui);
@@ -70,23 +125,29 @@ pub fn draw_floating_viewport_pill(
 
                         toolbar_hairline(ui);
 
-                        // 3. Shading Mode cycle
+                        // 3. Display menu: shading mode and what the preview shows
                         let d_lbl = match state.display_mode {
                             DisplayMode::Textured => s.display_textured,
                             DisplayMode::Shaded => s.display_shaded,
                             DisplayMode::Wireframe => s.display_wireframe,
                         };
-                        if glass_pill_btn(ui, IconKind::ShadingSphere, d_lbl, false).clicked() {
-                            state.cycle_display_mode();
-                        }
+                        let display = glass_pill_btn(ui, IconKind::ShadingSphere, d_lbl, false);
+                        egui::Popup::menu(&display)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| draw_display_menu(ui, state, actions));
 
                         toolbar_hairline(ui);
 
                         // 4. Tool-Brush Edit Mode toggle (show & pick Skybox / Nodraw in 3D)
                         let tools_on =
                             state.show_tool_brushes && !state.studio_42b.playtest_72.summary.active;
+                        let tools_tip = if de {
+                            "Unsichtbare Hilfsblöcke einblenden (Umschalt+T): Zeigt Himmel-Wände (Skybox), Dicht-Blöcke (Nodraw) und Sicht-Helfer im 3D-Fenster zum Auswählen."
+                        } else {
+                            "Show Invisible Helper Blocks (Shift+T): Reveals skybox walls, sealing blocks (Nodraw), and visibility helpers in 3D so you can select them."
+                        };
                         if glass_pill_btn(ui, IconKind::OutlinerLayers, s.tools_pill, tools_on)
-                            .on_hover_text(s.tools_pill_tip)
+                            .on_hover_text(tools_tip)
                             .clicked()
                         {
                             state.toggle_tool_brushes();
@@ -94,6 +155,26 @@ pub fn draw_floating_viewport_pill(
                     });
                 });
         });
+}
+
+fn draw_display_menu(ui: &mut Ui, state: &mut EditorUiState, actions: &mut Vec<UiAction>) {
+    let s = state.strings();
+    ui.set_min_width(150.0);
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for (mode, label) in [
+        (DisplayMode::Textured, s.display_textured),
+        (DisplayMode::Shaded, s.display_shaded),
+        (DisplayMode::Wireframe, s.display_wireframe),
+    ] {
+        ui.radio_value(&mut state.display_mode, mode, label);
+    }
+    ui.separator();
+    crate::gui::playtest_72_hud::draw_optics_toggles(
+        ui,
+        state.studio_42b.playtest_72.optics,
+        state.lang == Lang::De,
+        actions,
+    );
 }
 
 /// Draws contextual Paket 4.3a viewport top-HUD chips (`Z-Cutaway` and `Fly Speed`) ONLY when
@@ -144,23 +225,26 @@ pub fn draw_43a_viewport_chips(
                                 } else {
                                     format!("Z-Cut <= {cut_z:.0} HU")
                                 };
+                                let cut_tip = if de {
+                                    "Etagen-Schnitt (Alt + Mausrad): Blendet Decken oberhalb dieser Höhe vorübergehend aus, damit du bequem in Innenräume schauen kannst."
+                                } else {
+                                    "Floor Cutaway (Alt + Mouse Wheel): Temporarily hides roofs above this elevation so you can see and edit inside rooms."
+                                };
                                 ui.label(
                                     egui::RichText::new(txt)
                                         .size(11.0)
                                         .color(theme::WARN)
                                         .strong(),
-                                );
-                                let clear_btn = ui.small_button("X");
+                                )
+                                .on_hover_text(cut_tip);
+                                let clear_lbl = if de {
+                                    "Z-Schnitt zurücksetzen"
+                                } else {
+                                    "Clear Z-Cutaway"
+                                };
+                                let clear_btn = ui.small_button("X").on_hover_text(clear_lbl);
                                 clear_btn.widget_info(|| {
-                                    WidgetInfo::labeled(
-                                        Role::Button,
-                                        true,
-                                        if de {
-                                            "Z-Schnitt zurücksetzen"
-                                        } else {
-                                            "Clear Z-Cutaway"
-                                        },
-                                    )
+                                    WidgetInfo::labeled(Role::Button, true, clear_lbl)
                                 });
                                 if clear_btn.clicked() {
                                     actions.push(crate::gui::chrome::UiAction::Action43a(
@@ -245,7 +329,7 @@ fn glass_pill_btn(ui: &mut Ui, icon: IconKind, label: &str, accented: bool) -> e
             },
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }
 
 fn draw_bottom_left_triad_and_hints(painter: &Painter, rect: Rect, state: &EditorUiState) {

@@ -6,7 +6,7 @@ use glam::DVec3;
 use omni_map::{Block, Face, Plane};
 
 use crate::bsp_decompile_disp::texinfo_to_uv_axes;
-use crate::bsp_decompile_lumps::ParsedBspLumps;
+use crate::bsp_decompile_lumps::{CONTENTS_LADDER, ParsedBspLumps};
 use crate::bsp_decompile_pak::BspMaterialResolver;
 pub(crate) use crate::bsp_decompile_tools::is_worldspawn_detail_brush;
 use crate::bsp_decompile_tools::{
@@ -14,6 +14,7 @@ use crate::bsp_decompile_tools::{
 };
 
 const PLANE_CLIP_RADIUS: f64 = 65_536.0;
+const INVISIBLE: &str = "TOOLS/TOOLSINVISIBLE";
 const PLANE_EPS: f64 = 1e-3;
 
 pub(crate) struct ReconstructedFaceInfo {
@@ -238,6 +239,9 @@ pub(crate) fn build_block_from_brush(
         }
         if let Some(canon) = canonical_tool_name(&mat) {
             mat = canon.to_owned();
+        }
+        if (rec.contents & CONTENTS_LADDER) != 0 && mat.eq_ignore_ascii_case(INVISIBLE) {
+            mat = format!("{INVISIBLE}LADDER");
         }
         raw_mats.push(mat);
         eff_ti.push(ti_idx);

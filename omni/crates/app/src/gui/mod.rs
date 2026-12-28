@@ -1,5 +1,6 @@
 //! Modern 2026 menu-free "Terrain Forge" dark studio UI (`egui 0.38` + `wgpu 30` + `winit 0.30`).
 
+mod agent_live;
 mod agent_popover_81;
 mod arch_shapes_popover;
 mod asset_picker;
@@ -46,6 +47,13 @@ mod gizmo_overlay_2d_subobj;
 mod grounding;
 pub mod guardian;
 mod guardian_widgets;
+pub mod help_tips;
+mod help_tips_chrome;
+mod help_tips_fgd;
+mod help_tips_fgd_classes;
+mod help_tips_modeling;
+mod help_tips_pipeline;
+mod help_tips_world;
 mod host_actions;
 mod host_actions_42a;
 mod host_actions_42b;
@@ -75,6 +83,7 @@ mod host_actions_81;
 mod host_actions_dispatch;
 mod host_actions_opt;
 mod host_files;
+mod host_heightmap;
 mod host_models;
 mod host_nudge;
 mod host_overlays;
@@ -124,11 +133,18 @@ mod plant_brush_river;
 mod playtest_72_hud;
 pub mod presets;
 mod prop_choice;
+mod prop_companion_builders;
+mod prop_companion_presets;
+mod prop_companions;
+mod prop_companions_ui;
 mod prop_pictures;
 mod prop_preview_card;
+mod prop_quick_actions;
+mod prop_quick_actions_flag;
 mod quick_search;
 mod release_sheet;
 mod release_sheet_tabs;
+mod rescue_73_map_tab;
 mod rescue_73_nav_tab;
 mod rescue_73_sheet;
 mod rescue_73_tabs;
@@ -199,6 +215,10 @@ pub use asset_picker_labels::material_tooltip;
 pub use chrome::{UiAction, UiFrameMetrics, draw_studio_ui, draw_studio_ui_with_viewport};
 pub use clipboard::StudioClipboard;
 pub use face_edit_state::FaceEditState;
+pub use help_tips::{
+    control_help_tooltip, control_help_tooltip_for_tool, fgd_class_description,
+    fgd_property_tooltip, fgd_spawnflag_label_and_tip, io_port_tooltip,
+};
 pub use host_actions_72::is_ingame_invisible_helper_entity;
 pub use i18n::{Lang, UiStrings, concise_fgd_label};
 pub use inspector_42a_state::{
@@ -212,6 +232,7 @@ pub use keymap_profiles::{
 pub use look_adapter::{ViewLookProvider, capture_map_png_to_file, compute_map_bounds};
 pub use minimap_editor_canvas::pick_top_annotation_to_erase as pick_minimap_erase_target;
 pub use presets::{SmartPreset, build_practice_room_commands};
+pub use prop_quick_actions::next_allowed_prop_skin;
 pub use settings_state::SettingsAction;
 pub use shortcuts::{
     FlyKey, KeyTrigger, LogicalKey, ShortcutAction, ShortcutBinding, all_bindings,
@@ -219,8 +240,8 @@ pub use shortcuts::{
 };
 pub use state::{
     BlockShapePreset, DisplayMode, DockTab, EditMode, EditorUiState, PaneKind,
-    PendingDiscardAction, PlacementKind, PropEntityClass, QuickCommand, SearchHit, ShelfTab,
-    ToolKind,
+    PendingDiscardAction, PlacementKind, PropCompanionPreset, PropEntityClass, QuickCommand,
+    SearchHit, ShelfTab, ToolKind,
 };
 pub use studio_42b_state::{
     CordonDragState, IoDraftRow, IoEditorTab, IoPipetteMode, SceneSubTab, SimUiState,

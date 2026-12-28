@@ -1,4 +1,4 @@
-//! Non-modal 3-tab floating sheet (`3D-Skybox & Panorama`, `Atmosphäre & Detail`, `VIS & Effekte`)
+//! Non-modal 3-tab floating sheet (`3D-Skybox & Panorama`, `Atmosphäre & Detail`, `Wetter & Effekte`)
 //! for `Paket 6.3b`. Zero modal popups, zero banned glyphs, 100% AccessKit labels, fits `1280x720`.
 
 use egui::{
@@ -23,7 +23,7 @@ use omni_session::DETAIL_SPRITE_HARD_CAP;
 const SHEET_POS: (f32, f32) = (276.0, 54.0);
 const SHEET_MAX: (f32, f32) = (456.0, 614.0);
 
-/// Draws the non-modal floating "3D-Skybox, Atmosphäre & VIS" sheet when open.
+/// Draws the non-modal floating "Himmel, Wetter & Stimmung" sheet when open.
 pub fn draw_world_63b_sheet(
     ctx: &egui::Context,
     panel_rect: Rect,
@@ -86,13 +86,10 @@ fn draw_sheet_body(
             ui.spacing_mut().item_spacing.y = 4.5;
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(t(
-                        "3D-Skybox, Atmosphäre & VIS",
-                        "3D Skybox, Atmosphere & VIS",
-                    ))
-                    .size(13.0)
-                    .color(theme::TEXT_TITLE)
-                    .strong(),
+                    RichText::new(t("Himmel, Wetter & Stimmung", "Sky, Weather & Mood"))
+                        .size(13.0)
+                        .color(theme::TEXT_TITLE)
+                        .strong(),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if mini_btn(ui, "X", t("Schließen", "Close"), vec2(24.0, 22.0)).clicked() {
@@ -109,7 +106,10 @@ fn draw_sheet_body(
                     World63bTab::AtmosphereDetail,
                     t("Atmosphäre & Detail", "Atmosphere & Detail"),
                 ),
-                (World63bTab::VisAndFx, t("VIS & Effekte", "VIS & FX")),
+                (
+                    World63bTab::VisAndFx,
+                    t("Wetter & Effekte", "Weather & Effects"),
+                ),
             ];
             let _ = chip_row(ui, cw, 26.0, &tabs, &mut st.tab, Some(theme::ACCENT));
             ui.add_space(2.0);
@@ -284,12 +284,14 @@ pub(crate) fn drag_f32(
     ui.horizontal(|ui| {
         ui.set_width(w);
         let l = ui.label(RichText::new(lbl).size(10.0).color(theme::TEXT_MUTED));
+        let l = crate::gui::help_tips::with_help_tip(l, ui, lbl);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let dv = DragValue::new(v)
                 .range(r)
                 .speed(f64::from(s) * 0.25)
                 .max_decimals(2);
-            ui.add(dv).labelled_by(l.id);
+            let resp = ui.add(dv).labelled_by(l.id);
+            let _ = crate::gui::help_tips::with_help_tip(resp, ui, lbl);
         });
     });
 }
@@ -298,9 +300,12 @@ pub(crate) fn drag_u8(ui: &mut Ui, w: f32, lbl: &str, v: &mut u8, r: std::ops::R
     ui.horizontal(|ui| {
         ui.set_width(w);
         let l = ui.label(RichText::new(lbl).size(10.0).color(theme::TEXT_MUTED));
+        let l = crate::gui::help_tips::with_help_tip(l, ui, lbl);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(DragValue::new(v).range(r).speed(1.0))
+            let resp = ui
+                .add(DragValue::new(v).range(r).speed(1.0))
                 .labelled_by(l.id);
+            let _ = crate::gui::help_tips::with_help_tip(resp, ui, lbl);
         });
     });
 }
@@ -326,5 +331,5 @@ pub(crate) fn action_btn(
         .min_size(vec2(cw, 27.0));
     let r = ui.add_enabled(enabled, b);
     r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, lbl));
-    r
+    crate::gui::help_tips::with_help_tip(r, ui, lbl)
 }

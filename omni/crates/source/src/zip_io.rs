@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::lzma_decode::decode_lzma;
 use crate::png_decode::inflate_deflate;
 use crate::vpk::{AssetError, is_safe_rel_asset_path};
 
@@ -11,6 +12,7 @@ const CENTRAL_DIR_SIG: u32 = 0x0201_4B50;
 const EOCD_SIG: u32 = 0x0605_4B50;
 const METHOD_STORE: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
+const METHOD_LZMA: u16 = 14;
 const MAX_ZIP_ENTRY_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES: usize = 512 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 16_384;
@@ -89,6 +91,11 @@ fn read_zip_inner(
     for _ in 0..entry_count {
         if pos.checked_add(46).is_none_or(|e| e > cd_end) || read_u32(bytes, pos) != CENTRAL_DIR_SIG
         {
+            if !strict {
+                warnings
+                    .push("the list of packed files is damaged; the rest is left out".to_owned());
+                break;
+            }
             return Err(AssetError::InvalidFormat(
                 "corrupt ZIP central directory header".to_owned(),
             ));
@@ -156,9 +163,12 @@ fn read_zip_inner(
             .checked_add(uncomp_size)
             .filter(|&t| t <= max_total_bytes)
         else {
-            return Err(AssetError::InvalidFormat(format!(
-                "ZIP cumulative uncompressed size exceeds {max_total_bytes} bytes"
-            )));
+            let msg = format!("ZIP cumulative uncompressed size exceeds {max_total_bytes} bytes");
+            if strict {
+                return Err(AssetError::InvalidFormat(msg));
+            }
+            warnings.push(msg);
+            continue;
         };
         if local_off.checked_add(30).is_none_or(|e| e > bytes.len())
             || read_u32(bytes, local_off) != LOCAL_FILE_SIG
@@ -200,6 +210,16 @@ fn read_zip_inner(
                     continue;
                 }
             },
+            // Two bytes version, two bytes length of the properties, then five property bytes.
+            METHOD_LZMA if !strict && payload.len() > 9 => {
+                match decode_lzma(&payload[4..9], &payload[9..], uncomp_size) {
+                    Some(v) => v,
+                    None => {
+                        warnings.push(format!("skipped damaged packed file `{clean_name}`"));
+                        continue;
+                    }
+                }
+            }
             other => {
                 let msg = format!("unsupported ZIP method {other} for `{clean_name}`");
                 if strict {
@@ -356,5 +376,8 @@ mod tests {
         ]));
         let err = read_zip_inner(&bomb, true, 16).unwrap_err().to_string();
         assert!(err.contains("cumulative"), "unexpected err: {err}");
+        // The forgiving reader keeps what fits.
+        let (kept, notes) = read_zip_inner(&bomb, false, 16).unwrap();
+        assert_eq!((kept.len(), notes.len()), (2, 1));
     }
 }

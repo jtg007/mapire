@@ -46,8 +46,17 @@ fn assert_playable(opts: &StarterOptions, map: &Map, report: &CheckReport) {
     assert_eq!(imp.z - 16.0, nf.z - 90.0, "{label}");
     assert!(imp.x == imp.y && imp.x < 0.0, "{label} {imp}");
     // Landscapes keep room for the border mountains behind the base.
+    // On the smallest maps the room for a factory and a radar takes a larger share.
     let from_corner = (half + imp.x) / half;
-    assert!(from_corner <= 0.36, "{label}: base is not in the corner");
+    let most = if opts.size == StarterSize::Small {
+        0.42
+    } else {
+        0.36
+    };
+    assert!(
+        from_corner <= most,
+        "{label}: base is not in the corner: {from_corner:.3}"
+    );
 
     let economy = analyze_map_economy(map);
     assert_eq!(
@@ -152,7 +161,7 @@ fn assert_light(opts: &StarterOptions, map: &Map) {
         let model = &prop.properties["model"];
         let shadow = prop.properties.get("disableshadows").map(String::as_str) != Some("1");
         let tree = omni_map::is_tree_model(model);
-        assert_eq!(shadow, tree || fade > 3500.0, "{label}: {model} {fade}");
+        assert_eq!(shadow, tree || fade > 5000.0, "{label}: {model} {fade}");
     }
     assert!(
         omni_map::has_boundary_wall(map, -glam::DVec2::splat(half), glam::DVec2::splat(half)),

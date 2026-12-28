@@ -12,6 +12,7 @@ use crate::disp_stitch::sample_displacement_height_at;
 use crate::disp_water::is_water_material;
 use crate::model::{Block, Entity, IoConnection, Map, format_origin};
 use crate::skybox_ring_geom::{finite_or, is_skybox_ring_block};
+use crate::sun_shadow::shadow_angles;
 
 const MIN_SAFE_FARZ_HU: u32 = 49_152;
 const MAX_TOTAL_SOUNDSCAPES: usize = 12;
@@ -114,7 +115,7 @@ pub fn plan_atmosphere_finish(map: &Map, cfg: &AtmosphereFinishConfig) -> Atmosp
         Entity::point("atmo_shadow", "shadow_control")
             .with_name("atmo_shadow")
             .with_property("origin", format_origin(anchor))
-            .with_property("angles", sun_angles)
+            .with_property("angles", shadow_angles(sun_angles, sun_pitch))
             .with_property("color", cfg.shadow_color.trim())
             .with_property("distance", cfg.shadow_distance.clamp(16, 512).to_string())
             .with_property("disableallshadows", "0"),

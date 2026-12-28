@@ -9,7 +9,7 @@
 //!   3. Export blockout `.glb` -> inspect `.glb` (3-way VPhysics OK) -> compile via StudioMDL when present.
 //!   4. Build PBR Valve 3-Basis `$ssbump` brush material -> apply to block -> `CUSTOM` badge visible!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -226,13 +226,13 @@ fn rest_chrome_de_en_all_tabs_build_card_ctrl_k_and_mutual_exclusion() {
     for (lang, s1, s2, s3) in [
         (
             Lang::De,
-            "Assets, .mprefab & PBR",
+            "Eigene Modelle & Texturen",
             ".glb zu .mprefab (StudioMDL)",
             "PBR & $ssbump Textur-Importer",
         ),
         (
             Lang::En,
-            "Assets, .mprefab & PBR",
+            "Own Models & Textures",
             ".glb to .mprefab (StudioMDL)",
             "PBR & $ssbump Material Importer",
         ),
@@ -246,7 +246,7 @@ fn rest_chrome_de_en_all_tabs_build_card_ctrl_k_and_mutual_exclusion() {
         h.state_mut().0.ui_state.settings.show_advanced = true;
         h.run_steps(2);
         assert!(
-            h.query_by_label("Assets, .mprefab & PBR").is_some(),
+            h.query_by_label(s1).is_some(),
             "missing World dock launcher card"
         );
         h.state_mut().0.ui_state.dock_tab = DockTab::Build;
@@ -443,9 +443,10 @@ fn mprefab_scan_place_stale_hot_reload_and_doorway_vis_sealer_undo() {
             );
         }
         s.undo().unwrap();
-        let ids: Vec<String> = s.map().blocks.iter().map(|b| b.id.clone()).collect();
+        let ids: BTreeSet<&str> = s.map().blocks.iter().map(|b| b.id.as_str()).collect();
         assert_eq!(
-            ids, doorway_ids,
+            ids,
+            doorway_ids.iter().map(String::as_str).collect(),
             "Undo must restore original 3-brush doorway"
         );
     }

@@ -250,9 +250,9 @@ fn paket_61b_sheet_invariants_tabs_and_templates_de_en() {
             "Restrict Roofs (emp_comm_restrict)"
         };
         let tools_hit = if de {
-            "Empires-Bauraster & Vorlagen"
+            "Bauplätze & Vorlagen"
         } else {
-            "Empires Build Grid & Templates"
+            "Build Sites & Templates"
         };
         assert_search_hit(&mut h, "emp_comm_restrict", roof_hit);
         assert_search_hit(&mut h, "bauraster", tools_hit);

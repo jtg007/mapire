@@ -1,7 +1,7 @@
 //! Inline non-modal Brush Operations (`Ops ▾`) popover card (`BAUPLAN.md` Paket 4.1a).
 //!
 //! Hosts Safe-CSG (`Hollow`, `Opening Stamp`, `Convex Merge`), Vertex Snap/Weld,
-//! `Align` (X/Y/Z × Min/Center/Max), `Distribute` (X/Y/Z + Equal Gaps), and `Center Origins`.
+//! `Align` (X/Y/Z x Min/Center/Max), `Distribute` (X/Y/Z + Equal Gaps), and `Center Origins`.
 //! Zero modal popups (`egui::Window`/`Modal` prohibited) and zero rest-chrome budget cost.
 
 use egui::{Align, Button, DragValue, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
@@ -76,7 +76,14 @@ fn draw_brush_ops_body(
     actions: &mut Vec<UiAction>,
 ) {
     // Section 1: Safe-CSG
-    section_label(ui, if de { "Sicheres CSG" } else { "Safe CSG" });
+    section_label(
+        ui,
+        if de {
+            "Räume & Öffnungen (CSG)"
+        } else {
+            "Rooms & Openings (Safe CSG)"
+        },
+    );
     ui.horizontal(|ui| {
         let hollow_lbl = if de { "Aushöhlen" } else { "Hollow" };
         ui.add(
@@ -84,17 +91,33 @@ fn draw_brush_ops_body(
                 .speed(2.0)
                 .range(-256.0..=256.0)
                 .suffix(" HU"),
-        );
+        )
+        .on_hover_text(if de {
+            "Wandstärke des ausgehöhlten Raums (z. B. 16 HU ~ 40 cm; negativ baut Wände nach außen)."
+        } else {
+            "Wall thickness of the hollowed room (e.g. 16 HU ~ 40 cm; negative grows walls outward)."
+        });
         let valid_thick = state.hollow_thickness_hu.abs() >= 1.0;
-        if ui
-            .add_enabled(sel_count >= 1 && valid_thick, op_btn(hollow_lbl, false))
-            .on_disabled_hover_text(if de {
-                "Wandstärke muss mindestens 1 HU betragen."
+        let hollow_disabled_tip = if sel_count == 0 {
+            if de {
+                "Bitte zuerst mindestens 1 Block auswählen."
             } else {
-                "Wall thickness must be >= 1 HU."
+                "Select at least 1 block first."
+            }
+        } else if de {
+            "Wandstärke muss mindestens 1 HU betragen."
+        } else {
+            "Wall thickness must be >= 1 HU."
+        };
+        let hollow_resp = ui
+            .add_enabled(sel_count >= 1 && valid_thick, op_btn(hollow_lbl, false))
+            .on_hover_text(if de {
+                "Macht aus einem massiven Block mit 1 Klick einen dichten hohlen Raum aus 6 Wänden."
+            } else {
+                "Turns a solid block into a watertight hollow 6-wall room in 1 click."
             })
-            .clicked()
-        {
+            .on_disabled_hover_text(hollow_disabled_tip);
+        if hollow_resp.clicked() {
             actions.push(UiAction::HollowSelection(state.hollow_thickness_hu));
         }
     });
@@ -109,12 +132,18 @@ fn draw_brush_ops_body(
         } else {
             "Delete cutter"
         };
+        let stamp_tip = if de {
+            "Tür- oder Fensterloch schneiden: Wähle Wand + kleineren Ausstecher-Block zusammen aus — der kleinste Block stanzt sauber die Öffnung."
+        } else {
+            "Punch door/window opening: Select wall + smaller cutter block together — the smallest block carves a clean opening."
+        };
         if ui
             .add_enabled(sel_count >= 2, op_btn(stamp_lbl, false))
-            .on_hover_text(if de {
-                "Kleinster ausgewählter Block dient als Ausstecher."
+            .on_hover_text(stamp_tip)
+            .on_disabled_hover_text(if de {
+                "Mindestens 2 Blöcke auswählen (Wand + kleinerer Ausstecher-Block)."
             } else {
-                "Smallest selected block acts as the opening cutter."
+                "Select at least 2 blocks (wall + smaller cutter block)."
             })
             .clicked()
         {
@@ -122,7 +151,8 @@ fn draw_brush_ops_body(
                 delete_cutter: state.stamp_delete_cutter,
             });
         }
-        ui.checkbox(&mut state.stamp_delete_cutter, del_lbl);
+        let chk = ui.checkbox(&mut state.stamp_delete_cutter, del_lbl);
+        crate::gui::help_tips::with_help_tip(chk, ui, del_lbl);
     });
     ui.horizontal(|ui| {
         let merge_lbl = if de {
@@ -130,10 +160,14 @@ fn draw_brush_ops_body(
         } else {
             "Convex Merge  Ctrl+M"
         };
-        if ui
+        let resp = ui
             .add_enabled(sel_count >= 2, op_btn(merge_lbl, true))
-            .clicked()
-        {
+            .on_disabled_hover_text(if de {
+                "Mindestens 2 aneinandergrenzende Blöcke auswählen, um sie zu verbinden."
+            } else {
+                "Select at least 2 blocks to merge them into one clean solid."
+            });
+        if crate::gui::help_tips::with_help_tip(resp, ui, merge_lbl).clicked() {
             actions.push(UiAction::ConvexMergeSelection);
         }
     });
@@ -150,10 +184,19 @@ fn draw_brush_ops_body(
         } else {
             format!("Snap Verts ({} HU)", state.grid_size)
         };
-        if ui
+        let snap_resp = ui
             .add_enabled(sel_count >= 1, op_btn(&grid_lbl, false))
-            .clicked()
-        {
+            .on_hover_text(if de {
+                "Zieht alle Ecken der ausgewählten Blöcke sauber auf das aktuelle Bauraster."
+            } else {
+                "Snaps all corners of selected blocks cleanly onto the active grid."
+            })
+            .on_disabled_hover_text(if de {
+                "Mindestens 1 Block auswählen."
+            } else {
+                "Select at least 1 block."
+            });
+        if snap_resp.clicked() {
             actions.push(UiAction::SnapSelectionVertices(f64::from(
                 state.grid_size.max(1),
             )));
@@ -163,10 +206,8 @@ fn draw_brush_ops_body(
         } else {
             "Weld Near (4 HU)"
         };
-        if ui
-            .add_enabled(sel_count >= 1, op_btn(weld_lbl, false))
-            .clicked()
-        {
+        let weld_resp = ui.add_enabled(sel_count >= 1, op_btn(weld_lbl, false));
+        if crate::gui::help_tips::with_help_tip(weld_resp, ui, weld_lbl).clicked() {
             actions.push(UiAction::WeldSelectionVertices(4.0));
         }
     });
@@ -175,7 +216,7 @@ fn draw_brush_ops_body(
     ui.separator();
     ui.add_space(4.0);
 
-    // Section 3: Align (X/Y/Z × Min/Center/Max)
+    // Section 3: Align (X/Y/Z x Min/Center/Max)
     section_label(
         ui,
         if de {
@@ -205,7 +246,21 @@ fn draw_brush_ops_body(
                 (AlignMode::Center, if de { "Mitte" } else { "Center" }),
                 (AlignMode::Max, "Max"),
             ] {
-                if ui.add_enabled(sel_count >= 2, mini_op_btn(m_lbl)).clicked() {
+                let tip = if de {
+                    format!(" Ausgewählte Objekte bündig an der {ax_lbl}-{m_lbl}-Kante ausrichten.")
+                } else {
+                    format!("Align selected objects flush along their {ax_lbl} {m_lbl} edge.")
+                };
+                if ui
+                    .add_enabled(sel_count >= 2, mini_op_btn(m_lbl))
+                    .on_hover_text(tip.trim())
+                    .on_disabled_hover_text(if de {
+                        "Mindestens 2 Objekte auswählen."
+                    } else {
+                        "Select at least 2 objects."
+                    })
+                    .clicked()
+                {
                     actions.push(UiAction::AlignSelection(ax, mode));
                 }
             }
@@ -231,8 +286,19 @@ fn draw_brush_ops_body(
             (AlignAxis::Y, "Y"),
             (AlignAxis::Z, "Z"),
         ] {
+            let tip = if de {
+                format!("3+ ausgewählte Objekte gleichmäßig entlang der {ax_lbl}-Achse verteilen.")
+            } else {
+                format!("Space 3+ selected objects evenly along the {ax_lbl} axis.")
+            };
             if ui
                 .add_enabled(sel_count >= 3, mini_op_btn(ax_lbl))
+                .on_hover_text(tip)
+                .on_disabled_hover_text(if de {
+                    "Mindestens 3 Objekte auswählen."
+                } else {
+                    "Select at least 3 objects."
+                })
                 .clicked()
             {
                 actions.push(UiAction::DistributeSelection(
@@ -241,10 +307,9 @@ fn draw_brush_ops_body(
                 ));
             }
         }
-        ui.checkbox(
-            &mut state.distribute_equal_gaps,
-            if de { "Gleiche Lücken" } else { "Equal gaps" },
-        );
+        let gap_lbl = if de { "Gleiche Lücken" } else { "Equal gaps" };
+        let chk = ui.checkbox(&mut state.distribute_equal_gaps, gap_lbl);
+        crate::gui::help_tips::with_help_tip(chk, ui, gap_lbl);
     });
 
     if has_brush_ent {
@@ -256,7 +321,8 @@ fn draw_brush_ops_body(
         } else {
             "Center Origins"
         };
-        if ui.add(op_btn(orig_lbl, false)).clicked() {
+        let resp = ui.add(op_btn(orig_lbl, false));
+        if crate::gui::help_tips::with_help_tip(resp, ui, orig_lbl).clicked() {
             actions.push(UiAction::CenterSelectionOrigins);
         }
     }

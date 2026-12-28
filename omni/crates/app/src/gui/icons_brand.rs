@@ -320,7 +320,7 @@ pub fn ghost_icon_button(ui: &mut Ui, icon: IconKind, label: &str, enabled: bool
             fg,
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }
 
 /// Full-width 32px left-rail row with painted icon, active 2.5px Brenodi accent bar, and keycap/badge.
@@ -411,7 +411,7 @@ pub fn rail_row_button(
             }
         }
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }
 
 /// Paints a sleek vertical hairline divider inside horizontal bars.

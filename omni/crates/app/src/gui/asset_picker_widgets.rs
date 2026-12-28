@@ -42,15 +42,17 @@ pub(crate) fn sync_thumb_cache_epoch(ctx: &egui::Context, epoch: u64) {
     });
 }
 
-/// Recessed `[ − | Skin 0 | + ]` stepper capsule aligned cleanly with the `Static | Dyn` track.
+/// Recessed `[ - | Skin 0 | + ]` stepper capsule aligned cleanly with the `Static | Dyn` track.
 pub(crate) fn skin_stepper_capsule(
     ui: &mut Ui,
     id_salt: &str,
-    skin: &mut i32,
+    session: &Session,
+    state: &mut EditorUiState,
     max_skins: i32,
     width: f32,
-    de: bool,
 ) {
+    let de = state.lang == Lang::De;
+    let skin = &mut state.active_prop_skin;
     let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     if ui.is_rect_visible(rect) {
         ui.painter().rect(
@@ -71,8 +73,15 @@ pub(crate) fn skin_stepper_capsule(
         pos2(rect.right() - 1.0, rect.bottom() - 1.0),
     );
 
-    let can_dec = *skin > 0;
-    let can_inc = *skin + 1 < max_skins;
+    let clean_model = state.active_prop_model.replace('\\', "/");
+    let banned = session.assets().banned_models();
+    let prev_target = (0..*skin)
+        .rev()
+        .find(|&cand| banned.check_static_prop(&clean_model, cand).is_none());
+    let next_target = ((*skin + 1)..max_skins)
+        .find(|&cand| banned.check_static_prop(&clean_model, cand).is_none());
+    let can_dec = prev_target.is_some();
+    let can_inc = next_target.is_some();
     let dec_r = ui.interact(
         dec_r_rect,
         ui.make_persistent_id((id_salt, "dec")),
@@ -99,11 +108,18 @@ pub(crate) fn skin_stepper_capsule(
     let next_lbl = if de { "Nächster Skin" } else { "Next skin" };
     dec_r.widget_info(|| WidgetInfo::labeled(Role::Button, can_dec, prev_lbl));
     inc_r.widget_info(|| WidgetInfo::labeled(Role::Button, can_inc, next_lbl));
+    let skin_tip = if de {
+        "Farb-/Textur-Variante (Skin) für neu platzierte Modelle wählen (defekte Engine-Skins werden übersprungen)."
+    } else {
+        "Select texture/camouflage variant (skin) for newly placed props (broken engine skins are skipped)."
+    };
+    let dec_r = dec_r.on_hover_text(skin_tip);
+    let inc_r = inc_r.on_hover_text(skin_tip);
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         for (r, sym, enabled, hov) in [
-            (dec_r_rect, "−", can_dec, dec_r.hovered()),
+            (dec_r_rect, "-", can_dec, dec_r.hovered()),
             (inc_r_rect, "+", can_inc, inc_r.hovered()),
         ] {
             if enabled && hov {
@@ -132,12 +148,16 @@ pub(crate) fn skin_stepper_capsule(
             theme::TEXT,
         );
     }
-    if can_dec && dec_r.clicked() {
-        *skin -= 1;
+    if let Some(prev) = prev_target
+        && dec_r.clicked()
+    {
+        *skin = prev;
         ui.ctx().request_repaint();
     }
-    if can_inc && inc_r.clicked() {
-        *skin += 1;
+    if let Some(next) = next_target
+        && inc_r.clicked()
+    {
+        *skin = next;
         ui.ctx().request_repaint();
     }
 }
@@ -355,12 +375,16 @@ pub(crate) fn flat_asset_row(
             );
         }
     }
-    if resp.clicked() {
-        ui.ctx().request_repaint();
-        true
+    let row_tip = if sub.is_empty() {
+        title.to_owned()
     } else {
-        false
+        format!("{title}\n{sub}")
+    };
+    let clicked = resp.on_hover_text(row_tip).clicked();
+    if clicked {
+        ui.ctx().request_repaint();
     }
+    clicked
 }
 
 pub(crate) fn prop_row_button(

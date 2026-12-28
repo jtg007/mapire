@@ -22,6 +22,7 @@ pub fn draw_progressive_transform_card(
     state: &mut EditorUiState,
     s: &UiStrings,
     target_id: &str,
+    extra_move_ids: &[String],
     pos: DVec3,
     size: Option<DVec3>,
     rot: Option<DVec3>,
@@ -115,6 +116,7 @@ pub fn draw_progressive_transform_card(
                 state,
                 s,
                 target_id,
+                extra_move_ids,
                 pos,
                 size,
                 rot,
@@ -131,6 +133,7 @@ fn draw_unfolded_transform_drawer(
     state: &mut EditorUiState,
     s: &UiStrings,
     target_id: &str,
+    extra_move_ids: &[String],
     pos: DVec3,
     size: Option<DVec3>,
     rot: Option<DVec3>,
@@ -141,9 +144,18 @@ fn draw_unfolded_transform_drawer(
     let step = (state.grid_size.max(1) as f64).min(16.0);
     let mut should_commit = false;
 
+    let pos_tip = match state.lang {
+        Lang::De => {
+            "Mittelpunkt (X / Y / Z) in Einheiten (16 HU ~ 40 cm). Ziehen oder Zahl eintippen."
+        }
+        Lang::En => {
+            "World center (X / Y / Z) in units (16 HU ~ 40 cm). Drag or type an exact coordinate."
+        }
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("Pos").size(11.0).color(theme::TEXT_MUTED));
+        ui.label(RichText::new("Pos").size(11.0).color(theme::TEXT_MUTED))
+            .on_hover_text(pos_tip);
         for (idx, (axis, col)) in [
             ("X", theme::AXIS_X),
             ("Y", theme::AXIS_Y),
@@ -160,7 +172,8 @@ fn draw_unfolded_transform_drawer(
                         .max_decimals(1)
                         .range(-65536.0..=65536.0),
                 )
-                .labelled_by(ax_lbl.id);
+                .labelled_by(ax_lbl.id)
+                .on_hover_text(pos_tip);
             let typed_commit = resp.changed() && !resp.dragged() && !pointer_busy;
             if resp.drag_stopped() || typed_commit {
                 should_commit = true;
@@ -172,12 +185,21 @@ fn draw_unfolded_transform_drawer(
         let next = DVec3::from_array(state.inspector_draft_pos);
         let delta = next - pos;
         if delta.length_squared() > 1e-6 {
-            actions.push(UiAction::ApplyCommands(vec![Command::Move {
+            let mut cmds = vec![Command::Move {
                 target: target_id.to_owned(),
                 delta: Some(delta.to_array()),
                 to: None,
                 texture_lock: false,
-            }]));
+            }];
+            for extra in extra_move_ids {
+                cmds.push(Command::Move {
+                    target: extra.clone(),
+                    delta: Some(delta.to_array()),
+                    to: None,
+                    texture_lock: false,
+                });
+            }
+            actions.push(UiAction::ApplyCommands(cmds));
         }
     }
 
@@ -274,12 +296,13 @@ pub(crate) fn studio_mini_btn(
     } else {
         theme::BORDER_INPUT
     };
-    ui.add(
+    let resp = ui.add(
         Button::new(RichText::new(label).size(11.0).color(fg))
             .fill(theme::SURFACE_INPUT)
             .stroke(Stroke::new(1.0, border))
             .min_size(vec2(width, 24.0)),
-    )
+    );
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }
 
 fn draw_readonly_xyz_chips(

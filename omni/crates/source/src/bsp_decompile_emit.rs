@@ -200,9 +200,7 @@ pub(crate) fn extract_pakfile_assets(
             .checked_add(bytes.len())
             .filter(|&t| t <= MAX_EXTRACTED_PAK_BYTES)
         else {
-            return Err(AssetError::InvalidFormat(format!(
-                "extracted BSP pakfile exceeds {MAX_EXTRACTED_PAK_BYTES} bytes"
-            )));
+            continue;
         };
         let mut dest = assets_root.to_path_buf();
         for p in &parts {

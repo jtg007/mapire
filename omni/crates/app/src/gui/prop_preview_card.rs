@@ -102,7 +102,7 @@ pub(crate) fn draw_prop_preview_card(
                         },
                     )
                 });
-                if reset_btn.clicked() {
+                if crate::gui::help_tips::with_help_tip(reset_btn, ui, "Reset").clicked() {
                     actions.push(UiAction::Action43b(UiAction43b::ResetPropPreviewYaw));
                 }
             });
@@ -122,6 +122,11 @@ pub(crate) fn draw_prop_preview_card(
                         "Orbit 3D Preview"
                     },
                 )
+            });
+            let resp = resp.on_hover_text(if de {
+                "Mit gedrückter Maustaste links/rechts ziehen, um das 3D-Modell rundum zu drehen."
+            } else {
+                "Drag left or right to rotate the 3D model preview."
             });
 
             if resp.dragged() {

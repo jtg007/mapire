@@ -62,8 +62,10 @@ fn check_water_brushes(map: &Map, findings: &mut Vec<CheckFinding>) {
                 "{} Wasser-Block/Blöcke haben Seiten- oder Bodenflächen ohne TOOLS/TOOLSNODRAW — Source Engine VBSP verlangt Nodraw auf allen 5 nicht-oberen Flächen von Wasser-Blöcken.",
                 non_nodraw_ids.len()
             ),
+            fix: Some(SuggestedFix::NodrawWaterSides {
+                block_ids: non_nodraw_ids.clone(),
+            }),
             target_ids: non_nodraw_ids,
-            fix: None,
         });
     }
 

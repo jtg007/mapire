@@ -159,6 +159,17 @@ impl Camera {
 
     /// Pans the camera (MMB drag) given normalized viewport deltas (`dx`, `dy` where `+dy` is down).
     pub fn pan(&mut self, delta_norm_x: f64, delta_norm_y: f64, aspect: f64) {
+        self.pan_with_span(delta_norm_x, delta_norm_y, aspect, 512.0);
+    }
+
+    /// Pans the camera using an explicit vertical world span (`persp_span_y_hu`) in `Perspective3D`.
+    pub fn pan_with_span(
+        &mut self,
+        delta_norm_x: f64,
+        delta_norm_y: f64,
+        aspect: f64,
+        persp_span_y_hu: f64,
+    ) {
         if !delta_norm_x.is_finite() || !delta_norm_y.is_finite() {
             return;
         }
@@ -166,6 +177,8 @@ impl Camera {
         let (_, right, up) = self.basis();
         let span_y = if self.kind.is_ortho() {
             self.ortho_half_height * 2.0
+        } else if persp_span_y_hu.is_finite() && persp_span_y_hu > 0.0 {
+            persp_span_y_hu
         } else {
             512.0
         };
@@ -175,6 +188,11 @@ impl Camera {
 
     /// Zooms via scroll wheel (`scroll_steps > 0` zooms in).
     pub fn zoom(&mut self, scroll_steps: f64) {
+        self.zoom_with_step(scroll_steps, 64.0);
+    }
+
+    /// Zooms via scroll wheel using an explicit Hammer-Unit dolly step in `Perspective3D`.
+    pub fn zoom_with_step(&mut self, scroll_steps: f64, persp_step_hu: f64) {
         if !scroll_steps.is_finite() || scroll_steps == 0.0 {
             return;
         }
@@ -187,8 +205,13 @@ impl Camera {
             self.ortho_half_height = (self.ortho_half_height * factor)
                 .clamp(MIN_ORTHO_HALF_HEIGHT, MAX_ORTHO_HALF_HEIGHT);
         } else {
+            let step = if persp_step_hu.is_finite() && persp_step_hu > 0.0 {
+                persp_step_hu
+            } else {
+                64.0
+            };
             let (forward, _, _) = self.basis();
-            self.position += forward * (scroll_steps * 64.0);
+            self.position += forward * (scroll_steps * step);
         }
     }
 

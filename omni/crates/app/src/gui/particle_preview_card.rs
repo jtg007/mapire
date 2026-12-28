@@ -152,7 +152,7 @@ fn draw_particle_preview_body(
         (false, false) => "Orbit browser particle preview",
     };
     let small_btn = |ui: &mut Ui, text: &str, a11y: &str| {
-        let btn = ui.small_button(text);
+        let btn = ui.small_button(text).on_hover_text(a11y);
         btn.widget_info(|| WidgetInfo::labeled(Role::Button, true, a11y));
         btn.clicked()
     };
@@ -179,6 +179,11 @@ fn draw_particle_preview_body(
     ui.vertical_centered(|ui| {
         let (rect, resp) = ui.allocate_exact_size(vec2(width as f32, height as f32), Sense::drag());
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, orbit_lbl));
+        let resp = resp.on_hover_text(if de {
+            "Links/rechts ziehen, um die 3D-Partikelvorschau zu drehen."
+        } else {
+            "Drag left or right to rotate the 3D particle preview."
+        });
 
         if resp.dragged() {
             let dx = f64::from(resp.drag_delta().x);

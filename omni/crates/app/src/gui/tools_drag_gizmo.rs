@@ -10,7 +10,10 @@ use crate::gui::state::{EditMode, EditorUiState, ToolKind};
 use crate::gui::tools_drag::ActiveDrag;
 use crate::gui::tools_drag_cage::{CagePickCtx, pick_cage_handle, try_begin_cage_drag};
 use crate::gui::tools_drag_subobj::selected_editable_block;
-use crate::gui::tools_helpers::{selected_face_drag_info, selected_face_handle, selection_bounds};
+use crate::gui::tools_helpers::{
+    build_prop_ground_follow, selected_face_drag_info, selected_face_handle, selection_bounds,
+    selection_gizmo_origin,
+};
 
 /// Hit-tests the currently displayed 3D gizmo handle (Face Pull, Move/Cage, Rotate, Vertex, Edge).
 #[allow(clippy::too_many_arguments)]
@@ -39,6 +42,7 @@ pub(crate) fn pick_active_gizmo(
         .then_some(GizmoHandle::FacePull);
     }
     let bounds = selection_bounds(session)?;
+    let gizmo_origin = selection_gizmo_origin(session, &bounds);
     let eff_r = if gizmo_scale_hu > 1.0 {
         gizmo_scale_hu
     } else {
@@ -58,7 +62,7 @@ pub(crate) fn pick_active_gizmo(
     match ui_state.gizmo_mode {
         GizmoMode::Universal => pick_cage_handle(ctx, FaceHandleFilter::FrontOnly)
             .or_else(|| {
-                pick_move_gizmo_in_view(camera, norm, aspect, pane_h_px, bounds.center(), eff_r)
+                pick_move_gizmo_in_view(camera, norm, aspect, pane_h_px, gizmo_origin, eff_r)
             })
             .or_else(|| pick_cage_handle(ctx, FaceHandleFilter::RearOnly)),
         GizmoMode::Rotate => pick_cage_handle(ctx, FaceHandleFilter::Any),
@@ -72,7 +76,7 @@ pub(crate) fn pick_active_gizmo(
                             norm,
                             aspect,
                             pane_h_px,
-                            bounds.center(),
+                            gizmo_origin,
                             eff_r,
                         )
                     })
@@ -130,7 +134,7 @@ pub(crate) fn try_begin_gizmo_drag(
     }
 
     let bounds = selection_bounds(session)?;
-    let origin = bounds.center();
+    let origin = selection_gizmo_origin(session, &bounds);
     let eff_r = if gizmo_scale_hu > 1.0 {
         gizmo_scale_hu
     } else {
@@ -180,10 +184,13 @@ pub(crate) fn try_begin_gizmo_drag(
 
     let handle = move_hit?;
     if handle == GizmoHandle::CenterFree {
+        let hidden =
+            crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
         return Some((
             ActiveDrag::MoveSelection {
                 start_norm: norm,
                 ref_point: origin,
+                ground_follow: build_prop_ground_follow(session, &hidden, camera),
             },
             GizmoHandle::CenterFree,
         ));

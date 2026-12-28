@@ -8,6 +8,9 @@ pub(crate) fn expected_command_shape_5a(cmd: &str) -> Option<&'static str> {
         "create_displacement" => {
             Some(r#"{"cmd":"create_displacement","targets":["b-xxxxx"],"power":3}"#)
         }
+        "shape_terrain" => Some(
+            r#"{"cmd":"shape_terrain","columns":3,"heights":[0,0,0, 0,300,0, 0,0,0],"min":[-2048,-2048],"max":[2048,2048],"add":true}"#,
+        ),
         "sculpt_displacement" => Some(
             r#"{"cmd":"sculpt_displacement","stroke":{"brush":"Raise","samples":[[128,128,0]],"radius_hu":256,"strength_hu":32,"falloff":0.6,"target_z":null},"auto_stitch":true,"reground_entities":true}"#,
         ),
@@ -63,6 +66,51 @@ pub(crate) fn describe_command_5a(
                 "targets": ["ground"],
                 "face_indices": [],
                 "power": 3
+            }),
+        )),
+        "shape_terrain" => Some((
+            "Bring existing terrain to a grid of heights in one step, smooth between the points. For the whole ground from a picture use the file tool (export_heightmap, import_heightmap).",
+            vec![
+                field("columns", "int", true, "Values per row"),
+                field(
+                    "heights",
+                    "[f64]",
+                    false,
+                    "Row by row like a map: north first, west to east; HU",
+                ),
+                field(
+                    "paint",
+                    "[f64]",
+                    false,
+                    "Same layout, 0..255: share of the second texture layer",
+                ),
+                field(
+                    "min",
+                    "[x,y]",
+                    false,
+                    "South-west corner (default whole terrain)",
+                ),
+                field("max", "[x,y]", false, "North-east corner"),
+                field(
+                    "add",
+                    "bool",
+                    false,
+                    "true: heights are added to the ground (default false)",
+                ),
+                field(
+                    "blend_hu",
+                    "f64",
+                    false,
+                    "Transition inside the borders (default 1/8 of the area)",
+                ),
+            ],
+            json!({
+                "cmd": "shape_terrain",
+                "columns": 3,
+                "heights": [0, 0, 0, 0, 300, 0, 0, 0, 0],
+                "min": [-2048, -2048],
+                "max": [2048, 2048],
+                "add": true
             }),
         )),
         "sculpt_displacement" => Some((

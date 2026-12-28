@@ -272,3 +272,42 @@ fn gpu_offscreen_renders_alpha_smoke_and_additive_fire_in_3d_and_ortho() {
         "TopXY render must brighten center"
     );
 }
+
+#[test]
+fn large_radius_trail_particles_never_panic_on_clamp() {
+    let make_layer = |radius: f32, trail_length_scale: f32| ViewParticleLayerDef {
+        name: "huge_trail".to_owned(),
+        material: "particles/spark_streak".to_owned(),
+        emit_rate: 16.0,
+        max_particles: 16,
+        lifetime_min: 1.0,
+        lifetime_max: 1.5,
+        base_radius: radius,
+        radius_min: radius,
+        radius_max: radius,
+        speed_min: 120.0,
+        speed_max: 240.0,
+        additive: true,
+        is_trail: true,
+        trail_length_scale,
+        ..ViewParticleLayerDef::default()
+    };
+    let sys = ViewParticleEffect {
+        name: "huge_cannon_trail".to_owned(),
+        layers: vec![
+            make_layer(128.5086, 400.0), // exact radius*2 > 256.0 with param > 1.0
+            make_layer(320.0, 0.12),     // radius*2 = 640.0 > 256.0 with param <= 1.0
+        ],
+    };
+    let mut out = Vec::new();
+    evaluate_particle_effect(&sys, DVec3::ZERO, [0.0, 0.0, 0.0], 0.5, 42, &mut out);
+    assert!(
+        !out.is_empty(),
+        "large-radius trail layers must evaluate cleanly without panicking"
+    );
+    assert!(
+        out.iter()
+            .all(|p| p.trail_len.is_finite() && p.trail_len >= p.radius * 2.0 - 1e-3),
+        "every trail length must stay finite and >= 2 * radius"
+    );
+}

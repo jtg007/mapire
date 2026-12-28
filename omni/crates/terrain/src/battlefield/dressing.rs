@@ -27,6 +27,8 @@ struct Planned<'a> {
 pub(crate) struct Gardener<'a> {
     pub hf: &'a HeightField,
     pub around: &'a [Around],
+    /// The ground was planned for two equal sides, not read from a picture.
+    pub planned_ground: bool,
     pub archetype: LandscapeArchetype,
     /// Terrain seed (fairness and stands) and separate seed for the plants.
     pub terrain_seed: u64,
@@ -42,12 +44,13 @@ pub(crate) struct Gardener<'a> {
 
 impl<'a> Gardener<'a> {
     pub(crate) fn plant(&self) -> Vec<Entity> {
-        let frame = Frame::new(
+        let mut frame = Frame::new(
             self.archetype,
             self.hf.world_min,
             self.hf.world_max,
             self.terrain_seed,
         );
+        frame.paired = self.planned_ground || self.is_fair(&frame);
         let kit = Kit::of(self.archetype, self.props);
         let mut rng = SeededRng::from_seed(self.seed, "omni-terrain-dressing");
         let mut planned = Vec::new();
@@ -56,28 +59,44 @@ impl<'a> Gardener<'a> {
         self.place_beach(&frame, &kit, &mut rng, &mut planned);
 
         // Too many: thin out everywhere evenly instead of leaving one side bare.
-        let pairs = self.props.limit(self.max_props) / 2;
+        let twins = if frame.paired { 2 } else { 1 };
+        let pairs = self.props.limit(self.max_props) / twins;
         if planned.len() > pairs {
             let mut ranks: Vec<u64> = planned.iter().map(|p| p.rank).collect();
             let (_, limit, _) = ranks.select_nth_unstable(pairs);
             let limit = *limit;
             planned.retain(|p| p.rank < limit);
         }
-        let mut out = Vec::with_capacity(planned.len() * 2);
+        let mut out = Vec::with_capacity(planned.len() * twins);
         for p in planned {
             let turn = match frame.symmetry {
                 Symmetry::Point => 180.0,
                 Symmetry::Mirror => 90.0,
             };
             let other = frame.partner(p.pos);
-            for (pos, yaw) in [(p.pos, p.yaw), (other, (p.yaw + turn) % 360.0)] {
+            let both = [(p.pos, p.yaw), (other, (p.yaw + turn) % 360.0)];
+            for (pos, yaw) in both.into_iter().take(twins) {
                 out.push(self.entity(out.len(), pos, yaw, p.model, p.sink));
             }
         }
         out
     }
 
-    /// Visits a jittered grid over the first team's half of the map.
+    /// Whether both halves of the map have the same ground.
+    fn is_fair(&self, frame: &Frame) -> bool {
+        const GRID: usize = 24;
+        let mut off = 0.0;
+        for i in 0..GRID * GRID {
+            let share = DVec2::new((i % GRID) as f64 + 0.5, (i / GRID) as f64 + 0.5);
+            let p = frame.to_world(share / GRID as f64 * 2.0 - 1.0);
+            let q = frame.partner(p);
+            off += (self.hf.sample_height(p.x, p.y) - self.hf.sample_height(q.x, q.y)).abs();
+        }
+        off / ((GRID * GRID) as f64) < 24.0
+    }
+
+    /// Visits a jittered grid over the first team's half of the map (all of it when the halves
+    /// differ).
     fn scan(
         &self,
         frame: &Frame,
@@ -99,7 +118,7 @@ impl<'a> Gardener<'a> {
                     );
                 let n = frame.to_norm(p);
                 // The other half is mirrored, a thin strip in between stays free of twins.
-                if n.x + n.y > -0.004 || n.x.abs().max(n.y.abs()) > 0.985 {
+                if (frame.paired && n.x + n.y > -0.004) || n.x.abs().max(n.y.abs()) > 0.985 {
                     continue;
                 }
                 let slope = self.hf.sample_slope_deg(p.x, p.y);
@@ -245,7 +264,7 @@ impl<'a> Gardener<'a> {
 
     fn inside(&self, frame: &Frame, p: DVec2) -> bool {
         let n = frame.to_norm(p);
-        n.x + n.y < -0.004 && n.x.abs().max(n.y.abs()) < 0.985
+        (!frame.paired || n.x + n.y < -0.004) && n.x.abs().max(n.y.abs()) < 0.985
     }
 
     fn planned(

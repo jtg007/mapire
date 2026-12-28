@@ -5,7 +5,7 @@ use glam::{DQuat, DVec2, DVec3};
 
 use crate::error::GeometryError;
 use crate::geometry::{PLANE_NORMAL_EPS, Plane, UvAxis};
-use crate::model::{Block, Entity, Face, format_origin};
+use crate::model::{Block, Entity, Face, Map, format_origin};
 use crate::overlay_frame::transform_overlay_basis;
 
 const MIN_FIT_SPAN: f64 = 1e-6;
@@ -483,4 +483,68 @@ fn parse_angles(raw: Option<&String>) -> (f64, f64, f64) {
         .filter(|v| v.is_finite())
         .unwrap_or(0.0);
     (p, y, r)
+}
+
+impl Map {
+    /// Returns `true` when any two world blocks, brush-entity child blocks, or entities share an
+    /// editor `id`.
+    pub fn has_duplicate_ids(&self) -> bool {
+        let mut seen =
+            std::collections::HashSet::with_capacity(self.blocks.len() + self.entities.len() * 2);
+        for block in &self.blocks {
+            if !seen.insert(block.id.as_str()) {
+                return true;
+            }
+        }
+        for entity in &self.entities {
+            for block in &entity.blocks {
+                if !seen.insert(block.id.as_str()) {
+                    return true;
+                }
+            }
+            if !seen.insert(entity.id.as_str()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Gives every world block, brush-entity child block, and entity a globally unique editor
+    /// `id`. World blocks keep their existing IDs; colliding child blocks become `b-<id>` and
+    /// colliding entities become `e-<id>` (with `-2`, `-3`, … if needed), while preserved VMF
+    /// numeric IDs (`vmf_solid_id`, `vmf_entity_id`) stay untouched for lossless VMF export.
+    /// Returns the number of renamed IDs (`0` when already unique).
+    pub fn separate_duplicate_ids(&mut self) -> usize {
+        let mut taken =
+            std::collections::HashSet::with_capacity(self.blocks.len() + self.entities.len() * 2);
+        let mut renamed = 0usize;
+        let mut claim = |id: &mut String, kind: char| {
+            if taken.insert(id.clone()) {
+                return;
+            }
+            let mut n = 1usize;
+            loop {
+                let free = match n {
+                    1 => format!("{kind}-{id}"),
+                    _ => format!("{kind}-{id}-{n}"),
+                };
+                if taken.insert(free.clone()) {
+                    *id = free;
+                    renamed += 1;
+                    return;
+                }
+                n += 1;
+            }
+        };
+        for block in &mut self.blocks {
+            claim(&mut block.id, 'b');
+        }
+        for entity in &mut self.entities {
+            for block in &mut entity.blocks {
+                claim(&mut block.id, 'b');
+            }
+            claim(&mut entity.id, 'e');
+        }
+        renamed
+    }
 }

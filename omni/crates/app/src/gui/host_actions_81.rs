@@ -107,6 +107,7 @@ impl StudioHost {
                 is_agent: false,
             });
         }
+        chalk.extend(self.agent_live.overlays());
         overlays.chalk_overlays = chalk;
         overlays.ghost_preview = match self.backend().ghost_preview() {
             Some(preview) => {

@@ -406,13 +406,14 @@ fn bsp_rescue_detects_and_repairs_all_seven_defect_classes_to_zero_findings() {
     assert_eq!(
         (
             res.power4_downsampled,
+            res.banned_props_replaced,
             res.banned_props_removed,
             res.rockcliff_skin0_fixed,
             res.micro_brushes_pruned,
             res.degenerate_faces_cleaned,
             res.spawns_unstuck
         ),
-        (1, 2, 1, 3, 1, 2)
+        (1, 1, 1, 1, 3, 1, 2)
     );
 
     let disp = map
@@ -436,9 +437,10 @@ fn bsp_rescue_detects_and_repairs_all_seven_defect_classes_to_zero_findings() {
     assert!(
         map.entities
             .iter()
-            .all(|e| !["bad_tree", "bad_palm", "empty_ent"].contains(&e.id.as_str()))
+            .all(|e| !["bad_palm", "empty_ent"].contains(&e.id.as_str()))
     );
-    assert_eq!(ent(&map, "cliff_0").properties["skin"], "2");
+    assert!(ent(&map, "bad_tree").properties["model"].ends_with("lighttree04d.mdl"));
+    assert_eq!(ent(&map, "cliff_0").properties["skin"], "1");
     let fog = ent(&map, "fog_ctrl");
     assert_eq!(
         (

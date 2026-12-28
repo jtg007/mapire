@@ -52,8 +52,9 @@ fn gizmo_axis_plane_drag_and_face_pull_in_3d_perspective() {
         ..EditorUiState::default()
     };
 
+    let at_a = |s: &Session| s.map().blocks.iter().position(|b| b.id == id_a).unwrap();
     sess.set_selection(vec![id_a.clone()]);
-    let bounds0 = sess.map().blocks[0].bounds().unwrap();
+    let bounds0 = sess.map().blocks[at_a(&sess)].bounds().unwrap();
     let origin = bounds0.center();
     let r = move_gizmo_radius(&bounds0);
 
@@ -82,7 +83,7 @@ fn gizmo_axis_plane_drag_and_face_pull_in_3d_perspective() {
             .mouse_drag_end(&mut sess, &mut ui_state, &cam, n1, aspect, false, false)
             .unwrap()
     );
-    let bounds1 = sess.map().blocks[0].bounds().unwrap();
+    let bounds1 = sess.map().blocks[at_a(&sess)].bounds().unwrap();
     assert!((bounds1.min.x - (bounds0.min.x + 64.0)).abs() < 1e-4);
     assert!((bounds1.min.y - bounds0.min.y).abs() < 1e-4);
     assert!((bounds1.min.z - bounds0.min.z).abs() < 1e-4);
@@ -122,7 +123,7 @@ fn gizmo_axis_plane_drag_and_face_pull_in_3d_perspective() {
     // 3. Face-Mode (3) Pull Arrow along +Z works directly from Perspective3D!
     sess.set_selection(vec![id_a.clone()]);
     ui_state.edit_mode = EditMode::Face;
-    let top_idx = sess.map().blocks[0]
+    let top_idx = sess.map().blocks[at_a(&sess)]
         .faces
         .iter()
         .position(|f| f.plane.normal.z > 0.9)
@@ -139,7 +140,7 @@ fn gizmo_axis_plane_drag_and_face_pull_in_3d_perspective() {
             .mouse_drag_end(&mut sess, &mut ui_state, &cam, fp1, aspect, false, false)
             .unwrap()
     );
-    let extruded_bb = sess.map().blocks[0].bounds().unwrap();
+    let extruded_bb = sess.map().blocks[at_a(&sess)].bounds().unwrap();
     assert!((extruded_bb.max.z - (bounds1.max.z + 32.0)).abs() < 1e-4);
 }
 

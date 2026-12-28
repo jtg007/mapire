@@ -6,9 +6,9 @@ use crate::describe::{DescribeField, field};
 pub(crate) fn expected_command_shape_73(cmd: &str) -> Option<&'static str> {
     match cmd {
         "rebase_map" => Some(r#"{"cmd":"rebase_map","delta_hu":[1024,-512,0]}"#),
-        "apply_bsp_rescue" => Some(
-            r#"{"cmd":"apply_bsp_rescue","options":{"downsample_power4":true,"fix_banned_props":true,"fix_rockcliff_skin0":true,"prune_micro_brushes":true,"fix_fog_farz":true,"sync_sky_camera_fog":true,"unstick_spawns":true}}"#,
-        ),
+        "apply_bsp_rescue" => {
+            Some(r#"{"cmd":"apply_bsp_rescue","options":{"downsample_power4":false}}"#)
+        }
         _ => None,
     }
 }
@@ -32,13 +32,13 @@ pub(crate) fn describe_command_73(
             }),
         )),
         "apply_bsp_rescue" => Some((
-            "Repair Power-4 displacements, banned props, rockcliff skin 0, micro-brushes, fog farz, sky_camera fog, and stuck spawns in one undo step.",
+            "Repair Power-4 displacements, banned props, rockcliff skin 0, micro-brushes, fog farz, sky_camera fog, and stuck spawns of the open map in one undo step. To bring back a .bsp use file op rescue.",
             vec![
                 field(
                     "options",
                     "BspRescueOptions",
                     false,
-                    "Per-repair toggles (all default true)",
+                    "Toggles, all true unless given: downsample_power4, fix_banned_props, fix_rockcliff_skin0, prune_micro_brushes, fix_fog_farz, sync_sky_camera_fog, unstick_spawns",
                 ),
                 field(
                     "phy_hulls",
@@ -49,15 +49,7 @@ pub(crate) fn describe_command_73(
             ],
             json!({
                 "cmd": "apply_bsp_rescue",
-                "options": {
-                    "downsample_power4": true,
-                    "fix_banned_props": true,
-                    "fix_rockcliff_skin0": true,
-                    "prune_micro_brushes": true,
-                    "fix_fog_farz": true,
-                    "sync_sky_camera_fog": true,
-                    "unstick_spawns": true
-                }
+                "options": { "downsample_power4": false }
             }),
         )),
         _ => None,

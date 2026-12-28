@@ -13,6 +13,8 @@ use crate::gui::state::EditorUiState;
 use crate::gui::studio_51a_state::{
     ALL_SCULPT_BRUSHES, UiAction51a, sculpt_brush_color, sculpt_brush_label,
 };
+use crate::gui::studio_52_state::UiAction52;
+use crate::gui::studio_53_state::UiAction53;
 use crate::gui::studio_controls::{
     CHIP_ACTIVE_BG, CHIP_ACTIVE_BORDER, CHIP_ACTIVE_TEXT, truncate_to_width,
 };
@@ -48,6 +50,7 @@ pub(crate) fn draw_terrain_dock_panel(
     );
     let is_cave = brush == SculptBrushKind::CaveCarve;
 
+    draw_landscape_buttons(ui, de, full_w, actions);
     dock_eyebrow(ui, if de { "PINSEL" } else { "BRUSH" });
     ui.add_space(1.0);
     if crate::gui::plant_brush::draw_plant_brush(ui, state, full_w) {
@@ -143,9 +146,9 @@ pub(crate) fn draw_terrain_dock_panel(
         ui,
         &mut state.terrain_sculpt.auto_stitch,
         if de {
-            "Auto-Naht-Stitching"
+            "Nähte automatisch schließen"
         } else {
-            "Auto Seam Stitch"
+            "Close Seams Automatically"
         },
     );
     if !is_paint && !is_cave {
@@ -153,9 +156,9 @@ pub(crate) fn draw_terrain_dock_panel(
             ui,
             &mut state.terrain_sculpt.reground_entities,
             if de {
-                "Props/Entities nachführen"
+                "Objekte mitbewegen"
             } else {
-                "Auto-Reground Props"
+                "Move Objects Along"
             },
         );
     }
@@ -163,14 +166,14 @@ pub(crate) fn draw_terrain_dock_panel(
     ui.add_space(3.0);
     dock_eyebrow(ui, if de { "AKTIONEN" } else { "ACTIONS" });
     ui.add_space(1.0);
-    draw_action_rows(ui, full_w, has_disps, has_convertible, de, actions);
+    draw_action_rows(ui, full_w, has_disps, has_convertible, is_cave, de, actions);
 
     if !has_disps {
         ui.add_space(2.0);
         let hint = if de {
-            "Noch kein Displacement in der Karte."
+            "Noch kein Hügel-Gelände in der Karte (wähle einen Block oder nutze den Landschafts-Generator)."
         } else {
-            "No displacement patches in map yet."
+            "No terrain in map yet (select a block or use the Landscape Generator)."
         };
         ui.add(egui::Label::new(RichText::new(hint).size(9.0).color(theme::TEXT_SUBTLE)).wrap());
     }
@@ -180,6 +183,7 @@ fn labeled_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) {
     let val = *checked;
     let resp = ui.checkbox(checked, RichText::new(label).size(10.5).color(theme::TEXT));
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, val, label));
+    crate::gui::help_tips::with_help_tip(resp, ui, label);
 }
 
 fn brush_modifier_tip(brush: SculptBrushKind, de: bool) -> &'static str {
@@ -257,12 +261,13 @@ fn draw_action_rows(
     full_w: f32,
     has_disps: bool,
     has_convertible: bool,
+    is_cave: bool,
     de: bool,
     actions: &mut Vec<UiAction>,
 ) {
     let gap = 3.0;
     let half_w = (full_w - gap) * 0.5;
-    let create_lbl = pick(de, "Auswahl -> Displacement", "Selection -> Displacement");
+    let create_lbl = pick(de, "Block in Gelände umwandeln", "Turn Block into Terrain");
     let create_tip = if has_convertible {
         pick(
             de,
@@ -289,7 +294,7 @@ fn draw_action_rows(
     let rows = [
         [
             (
-                pick(de, "Subdivide (Glätten)", "Subdivide (Smooth)"),
+                pick(de, "Feiner machen", "Make Finer"),
                 pick(
                     de,
                     "Unterteilt und glättet gewählte Displacements.",
@@ -301,7 +306,7 @@ fn draw_action_rows(
                 },
             ),
             (
-                pick(de, "Nähte stitchen", "Stitch Seams"),
+                pick(de, "Nähte schließen", "Close Seams"),
                 pick(
                     de,
                     "Schließt Höhen- und Alpha-Nähte zwischen Nachbar-Tiles.",
@@ -334,7 +339,9 @@ fn draw_action_rows(
             ),
         ],
     ];
-    for pair in rows {
+    // The second row only makes sense with the cave brush in hand.
+    let shown = if is_cave { 2 } else { 1 };
+    for pair in rows.into_iter().take(shown) {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -348,17 +355,50 @@ fn draw_action_rows(
             }
         });
     }
-    ui.add_space(2.0);
-    let dr_lbl = pick(de, "Straßen, Props & Wasser...", "Roads, Props & Water...");
-    if action_button(ui, full_w, dr_lbl, true, false, 22.0).clicked() {
-        actions.push(UiAction::Action53(
-            crate::gui::studio_53_state::UiAction53::ToggleDressingSheet,
-        ));
-    }
 }
 
 const fn pick<'a>(de: bool, de_str: &'a str, en_str: &'a str) -> &'a str {
     if de { de_str } else { en_str }
+}
+
+/// Whole landscapes, and the roads, plants and water on them. One row, so that the brushes and
+/// all actions below still fit on a small screen.
+fn draw_landscape_buttons(ui: &mut Ui, de: bool, full_w: f32, actions: &mut Vec<UiAction>) {
+    dock_eyebrow(ui, pick(de, "LANDSCHAFT", "LANDSCAPE"));
+    ui.add_space(1.0);
+    let gap = 4.0;
+    let half_w = ((full_w - gap) * 0.5).floor();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (label, tip, action) in [
+            (
+                pick(de, "Landschaft einfügen", "Insert Landscape"),
+                pick(
+                    de,
+                    "Fertige Berge, Küsten oder Canyons, auch aus einem Bild.",
+                    "Ready-made mountains, coasts or canyons, also from a picture.",
+                ),
+                UiAction::Action52(UiAction52::ToggleLandscapeSheet),
+            ),
+            (
+                pick(de, "Straßen & Wasser", "Roads & Water"),
+                pick(
+                    de,
+                    "Straßen, Bäume, Felsen, Flüsse und Seen.",
+                    "Roads, trees, rocks, rivers and lakes.",
+                ),
+                UiAction::Action53(UiAction53::ToggleDressingSheet),
+            ),
+        ] {
+            if action_button(ui, half_w, label, true, true, 22.0)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                actions.push(action);
+            }
+        }
+    });
+    ui.add_space(2.0);
 }
 
 fn draw_brush_grid(ui: &mut Ui, state: &mut EditorUiState, full_w: f32) {
@@ -383,6 +423,7 @@ fn draw_brush_grid(ui: &mut Ui, state: &mut EditorUiState, full_w: f32) {
                 Sense::click(),
             );
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+            let resp = crate::gui::help_tips::with_help_tip(resp, ui, label);
             paint_brush_tile(
                 ui,
                 rect,
@@ -478,6 +519,7 @@ fn draw_slider_row(
         ui.spacing_mut().item_spacing.y = 0.0;
         let lbl = ui.horizontal(|ui| {
             let l = ui.label(RichText::new(label).size(10.0).color(theme::TEXT_MUTED));
+            let l = crate::gui::help_tips::with_help_tip(l, ui, label);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{:.0}{suffix}", *value))
@@ -497,6 +539,7 @@ fn draw_slider_row(
             )
             .labelled_by(lbl.inner.id);
         resp.widget_info(|| WidgetInfo::labeled(Role::Slider, true, label));
+        let resp = crate::gui::help_tips::with_help_tip(resp, ui, label);
         changed = resp.changed();
         if changed {
             ui.ctx().request_repaint();
@@ -541,5 +584,5 @@ fn action_button(
             .min_size(vec2(width, height)),
     );
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }

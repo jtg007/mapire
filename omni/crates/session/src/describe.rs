@@ -2,9 +2,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::asset_global::global_asset_catalog;
+use crate::command_hints::{closest_commands, closest_names};
+use crate::describe_assets::describe_asset;
 use crate::describe_commands::describe_command;
 pub use crate::describe_commands::expected_command_shape;
 use crate::error::SessionError;
+use crate::world_heightmap::{describe_heightmap, is_heightmap_topic};
+use omni_source::is_shared_base_field;
 
 /// Topic category accepted by `Session::describe`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,6 +17,10 @@ pub enum DescribeKind {
     Command,
     Entity,
     Texture,
+    Model,
+    Sound,
+    Soundscape,
+    Particle,
 }
 
 impl DescribeKind {
@@ -21,6 +29,10 @@ impl DescribeKind {
             Self::Command => "command",
             Self::Entity => "entity",
             Self::Texture => "texture",
+            Self::Model => "model",
+            Self::Sound => "sound",
+            Self::Soundscape => "soundscape",
+            Self::Particle => "particle",
         }
     }
 }
@@ -35,6 +47,9 @@ pub struct DescribeField {
 
 const MAX_DESCRIBE_IO_PORTS: usize = 16;
 const MAX_FIELD_NOTE_CHARS: usize = 60;
+const MAX_CHOICES_CHARS: usize = 72;
+const MAX_OTHER_FIELDS_CHARS: usize = 360;
+const MAX_SPAWNFLAGS_CHARS: usize = 200;
 const MAX_SUMMARY_CHARS: usize = 200;
 
 const UNIVERSAL_BASE_INPUTS: &[&str] = &[
@@ -53,13 +68,19 @@ const UNIVERSAL_BASE_INPUTS: &[&str] = &[
 
 const UNIVERSAL_BASE_OUTPUTS: &[&str] = &["onuser1", "onuser2", "onuser3", "onuser4", "onkilled"];
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DescribeResult {
     pub kind: String,
     pub name: String,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<DescribeField>,
+    /// Entity classes: names of the class's remaining keyvalues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_fields: Vec<String>,
+    /// Entity classes: `bit=label`, `*` marks flags that are on by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spawnflags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -94,9 +115,17 @@ const BUILTIN_TEXTURE_DOCS: &[(&str, &str)] = &[
 pub fn describe_topic(kind: DescribeKind, name: &str) -> Result<DescribeResult, SessionError> {
     let trimmed = name.trim();
     match kind {
-        DescribeKind::Command => describe_command(trimmed),
+        DescribeKind::Command if is_heightmap_topic(trimmed) => Ok(describe_heightmap()),
+        DescribeKind::Command => describe_command(trimmed).or_else(|err| {
+            let topics = closest_commands(trimmed);
+            if topics.is_empty() {
+                return Err(err);
+            }
+            Ok(no_exact_match(kind, trimmed, topics))
+        }),
         DescribeKind::Entity => describe_entity(trimmed),
         DescribeKind::Texture => describe_texture(trimmed),
+        _ => describe_asset(kind, trimmed),
     }
 }
 
@@ -123,14 +152,11 @@ fn describe_entity(name: &str) -> Result<DescribeResult, SessionError> {
             kind: "entity".to_owned(),
             name: "all".to_owned(),
             summary: format!(
-                "Placeable Source / Empires entity classes ({} total in FGD; showing up to 30).",
+                "Placeable Source / Empires entity classes ({} total; 30 shown, use part of a class name to search).",
                 catalog.entity_class_count()
             ),
-            fields: Vec::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            example: None,
             topics,
+            ..DescribeResult::default()
         });
     }
 
@@ -145,14 +171,34 @@ fn describe_entity(name: &str) -> Result<DescribeResult, SessionError> {
                 {
                     note.push_str(&format!(" (default: {def})"));
                 }
-                field(
-                    &p.name,
-                    &p.value_type,
-                    false,
-                    &truncate_ascii(&note, MAX_FIELD_NOTE_CHARS),
-                )
+                let mut note = truncate_ascii(&note, MAX_FIELD_NOTE_CHARS);
+                if !p.choices.is_empty() {
+                    let choices: Vec<String> = p
+                        .choices
+                        .iter()
+                        .map(|c| format!("{}={}", c.value, c.label))
+                        .collect();
+                    let choices = truncate_ascii(&choices.join(", "), MAX_CHOICES_CHARS);
+                    note.push_str(&format!(": {choices}"));
+                }
+                field(&p.name, &p.value_type, false, &note)
             })
             .collect();
+        let other_fields = within_budget(
+            cls.properties
+                .iter()
+                .filter(|p| !is_shared_base_field(&p.name))
+                .filter(|p| !cls.essential_fields.iter().any(|e| e.name == p.name))
+                .map(|p| p.name.clone()),
+            MAX_OTHER_FIELDS_CHARS,
+        );
+        let spawnflags = within_budget(
+            cls.spawnflags.iter().map(|flag| {
+                let on = if flag.default_on { "*" } else { "" };
+                format!("{}={}{on}", flag.bit, truncate_ascii(&flag.label, 28))
+            }),
+            MAX_SPAWNFLAGS_CHARS,
+        );
         let inputs = compact_io_ports(&cls.inputs, UNIVERSAL_BASE_INPUTS);
         let outputs = compact_io_ports(&cls.outputs, UNIVERSAL_BASE_OUTPUTS);
         let kind_label = if cls.is_solid {
@@ -171,10 +217,11 @@ fn describe_entity(name: &str) -> Result<DescribeResult, SessionError> {
             name: cls.classname,
             summary,
             fields,
+            other_fields,
+            spawnflags,
             inputs,
             outputs,
-            example: None,
-            topics: Vec::new(),
+            ..DescribeResult::default()
         });
     }
 
@@ -199,12 +246,7 @@ fn describe_entity(name: &str) -> Result<DescribeResult, SessionError> {
             "Repeatable trigger volume brush entity (use TOOLS/TOOLSTRIGGER).",
             vec![field("wait", "number", false, "Delay between activations")],
         ),
-        _ => {
-            return Err(SessionError::UnknownTopic {
-                kind: "entity".to_owned(),
-                name: name.to_owned(),
-            });
-        }
+        _ => return suggest_entity_classes(name),
     };
 
     Ok(DescribeResult {
@@ -212,30 +254,55 @@ fn describe_entity(name: &str) -> Result<DescribeResult, SessionError> {
         name: lower,
         summary: summary.to_owned(),
         fields,
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        example: None,
-        topics: Vec::new(),
+        ..DescribeResult::default()
     })
+}
+
+fn no_exact_match(kind: DescribeKind, name: &str, topics: Vec<String>) -> DescribeResult {
+    DescribeResult {
+        kind: kind.as_str().to_owned(),
+        name: name.to_owned(),
+        summary: "No exact match; closest names in `topics`.".to_owned(),
+        topics,
+        ..DescribeResult::default()
+    }
+}
+
+fn suggest_entity_classes(name: &str) -> Result<DescribeResult, SessionError> {
+    let classes = global_asset_catalog().search_entity_classes("", usize::MAX);
+    let topics = closest_names(name, classes.iter().map(|c| c.classname.as_str()), 30);
+    if topics.is_empty() {
+        return Err(SessionError::UnknownTopic {
+            kind: "entity".to_owned(),
+            name: name.to_owned(),
+        });
+    }
+    Ok(no_exact_match(DescribeKind::Entity, name, topics))
+}
+
+/// Keeps items until `max_chars` is used up and says how many are left out.
+fn within_budget(items: impl Iterator<Item = String>, max_chars: usize) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut used = 0;
+    let mut left_out = 0;
+    for item in items {
+        used += item.chars().count() + 3;
+        if used <= max_chars {
+            kept.push(item);
+        } else {
+            left_out += 1;
+        }
+    }
+    if left_out > 0 {
+        kept.push(format!("... and {left_out} more"));
+    }
+    kept
 }
 
 fn describe_texture(name: &str) -> Result<DescribeResult, SessionError> {
     let catalog = global_asset_catalog();
-    if name.eq_ignore_ascii_case("all") {
-        let topics = catalog.search_materials("", 30);
-        return Ok(DescribeResult {
-            kind: "texture".to_owned(),
-            name: "all".to_owned(),
-            summary: format!(
-                "Mounted Source / Empires materials ({} total; showing up to 30).",
-                catalog.material_count()
-            ),
-            fields: Vec::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            example: None,
-            topics,
-        });
+    if name.is_empty() || name.eq_ignore_ascii_case("all") {
+        return describe_asset(DescribeKind::Texture, "all");
     }
 
     let upper = name.replace('\\', "/").to_ascii_uppercase();
@@ -244,17 +311,12 @@ fn describe_texture(name: &str) -> Result<DescribeResult, SessionError> {
             kind: "texture".to_owned(),
             name: upper,
             summary: (*doc).to_owned(),
-            fields: Vec::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            example: None,
-            topics: Vec::new(),
+            ..DescribeResult::default()
         });
     }
 
-    let matches = catalog.search_materials(name, 10);
     let norm = name.trim().replace('\\', "/").to_ascii_lowercase();
-    if matches.iter().any(|m| m == &norm) {
+    if catalog.search_materials(&norm, usize::MAX).contains(&norm) {
         let dims = catalog
             .load_texture_rgba(&norm)
             .map(|t| format!(" ({}x{} RGBA8)", t.width, t.height))
@@ -263,31 +325,10 @@ fn describe_texture(name: &str) -> Result<DescribeResult, SessionError> {
             kind: "texture".to_owned(),
             name: norm,
             summary: format!("Mounted Empires VMT material{dims}."),
-            fields: Vec::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            example: None,
-            topics: Vec::new(),
+            ..DescribeResult::default()
         });
     }
-
-    if !matches.is_empty() {
-        return Ok(DescribeResult {
-            kind: "texture".to_owned(),
-            name: norm,
-            summary: format!("Matching mounted materials ({} shown).", matches.len()),
-            fields: Vec::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            example: None,
-            topics: matches,
-        });
-    }
-
-    Err(SessionError::UnknownTopic {
-        kind: "texture".to_owned(),
-        name: name.to_owned(),
-    })
+    describe_asset(DescribeKind::Texture, name)
 }
 
 fn compact_io_ports(ports: &[omni_source::FgdIoPort], universal_base: &[&str]) -> Vec<String> {

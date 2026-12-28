@@ -9,6 +9,39 @@ use omni_session::{Aabb, Entity};
 
 const LABEL_COL_W: f32 = 118.0;
 
+/// Curated fallback Essential Card fields per entity class (strictly <= 5 controls per `BAUPLAN.md` §11).
+pub fn essential_entity_fields(classname: &str) -> &'static [(&'static str, &'static str)] {
+    match classname {
+        "func_door" => &[
+            ("movedir", "Move Direction"),
+            ("speed", "Speed"),
+            ("wait", "Reset Delay"),
+            ("lip", "Lip"),
+        ],
+        "light" => &[
+            ("_light", "Light (RGBI)"),
+            ("_quadratic_attn", "Attenuation"),
+        ],
+        "light_environment" => &[
+            ("angles", "Angles (P Y R)"),
+            ("pitch", "Sun Pitch"),
+            ("_light", "Light (RGBI)"),
+            ("_ambient", "Ambient"),
+        ],
+        "env_fog_controller" => &[
+            ("fogcolor", "Fog Color"),
+            ("fogstart", "Fog Start"),
+            ("fogend", "Fog End"),
+            ("farz", "Far Clip (farz)"),
+        ],
+        _ => &[
+            ("origin", "Origin"),
+            ("angles", "Angles (P Y R)"),
+            ("targetname", "Name"),
+        ],
+    }
+}
+
 pub fn draw_identity_card(
     ui: &mut Ui,
     title: &str,
@@ -40,7 +73,7 @@ pub fn draw_identity_card(
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            theme::recessed_frame().show(ui, |ui| {
+            let chip_resp = theme::recessed_frame().show(ui, |ui| {
                 ui.label(
                     RichText::new(sub_chip)
                         .monospace()
@@ -48,6 +81,11 @@ pub fn draw_identity_card(
                         .color(theme::ACCENT),
                 );
             });
+            if let Some(desc) = description
+                && !desc.is_empty()
+            {
+                chip_resp.response.on_hover_text(desc);
+            }
             ui.label(
                 RichText::new(format!("#{id}"))
                     .monospace()
@@ -55,9 +93,15 @@ pub fn draw_identity_card(
                     .color(theme::TEXT_SUBTLE),
             );
         });
-        if let Some(desc) = description {
-            ui.add_space(4.0);
-            ui.label(RichText::new(desc).size(11.0).color(theme::TEXT_MUTED));
+        if let Some(desc) = description
+            && !desc.is_empty()
+        {
+            ui.add_space(3.0);
+            ui.add(
+                egui::Label::new(RichText::new(desc).size(10.5).color(theme::TEXT_MUTED))
+                    .truncate(),
+            )
+            .on_hover_text(desc);
         }
     });
 }
@@ -116,6 +160,12 @@ pub fn draw_accordion_card<F: FnOnce(&mut Ui)>(
         if resp.clicked() {
             *open = !*open;
         }
+        let acc_tip = if subtitle.is_empty() {
+            title.to_owned()
+        } else {
+            format!("{title}\n{subtitle}")
+        };
+        let resp = resp.on_hover_text(acc_tip);
         if ui.is_rect_visible(rect) {
             let p = ui.painter();
             if resp.hovered() {

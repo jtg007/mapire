@@ -26,6 +26,7 @@ pub enum FileDialogKind {
     OpenProjectFolder,
     SaveProjectAs { suggested_name: String },
     ExportVmf { suggested_name: String },
+    ExportHeightmap,
 }
 
 /// Non-blocking result delivered back to [`StudioHost`] once the native dialog closes.
@@ -260,6 +261,16 @@ fn run_native_dialog(
             dlg.set_title(title)
                 .set_file_name(suggested_name)
                 .add_filter("Source VMF (*.vmf)", &["vmf"])
+                .save_file()
+        }
+        FileDialogKind::ExportHeightmap => {
+            let (title, name) = match lang {
+                Lang::De => ("Gelände als Bild speichern", "gelaende.pgm"),
+                Lang::En => ("Save terrain as picture", "terrain.pgm"),
+            };
+            dlg.set_title(title)
+                .set_file_name(name)
+                .add_filter("Heightmap (*.pgm)", &["pgm"])
                 .save_file()
         }
     }

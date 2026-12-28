@@ -19,5 +19,6 @@ mod paket_72_realtime_optik;
 mod paket_81_view;
 mod shadow_contact_quality;
 mod subobj_pick_tests;
+mod thin_prop_pick_tests;
 mod view_tests;
 mod visual_qa_tests;

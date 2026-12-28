@@ -1,5 +1,5 @@
 //! Tab bodies for [`crate::gui::world_63b_sheet`] (`3D-Skybox & Panorama`, `Atmosphäre & Detail`,
-//! and `VIS & Effekte`). Zero modal popups, zero banned glyphs, 100% AccessKit labels.
+//! and `Wetter & Effekte`). Zero modal popups, zero banned glyphs, 100% AccessKit labels.
 
 use egui::{RichText, Ui};
 use omni_session::{PanoramaVtfFormat, Session, WeatherKind};
@@ -8,7 +8,6 @@ use crate::gui::chrome::UiAction;
 use crate::gui::landscape_sheet::caption;
 use crate::gui::release_sheet::{drag_f64_field, labeled_text_input};
 use crate::gui::studio_63b_state::{UiAction63b, World63bState, World63bWorkerStatus};
-use crate::gui::studio_opt_state::UiActionOpt;
 use crate::gui::tactics_sym_widgets::{checkbox, chip_row, cta_button};
 use crate::gui::theme;
 use crate::gui::world_63b_sheet::{
@@ -226,43 +225,6 @@ pub(crate) fn draw_vis_and_fx_tab(
     actions: &mut Vec<UiAction>,
 ) {
     let t = |d, e| if de { d } else { e };
-    caption(ui, "VIS-HELPER");
-    for (flag, de_l, en_l) in [
-        (
-            &mut st.vis_cfg.include_mountain_cores,
-            "Mountain-Cores (nodraw)",
-            "Mountain Cores (nodraw)",
-        ),
-        (
-            &mut st.vis_cfg.include_hint_plane,
-            "Horizontale toolshint-Ebene",
-            "Horizontal toolshint Plane",
-        ),
-        (
-            &mut st.vis_cfg.include_visclusters,
-            "func_viscluster (Luft)",
-            "func_viscluster (Air)",
-        ),
-    ] {
-        checkbox(ui, flag, t(de_l, en_l));
-    }
-    ui.add_space(2.0);
-    if cta_button(ui, cw, t("VIS-Helper erzeugen", "Place VIS Helpers"), true).clicked() {
-        actions.push(UiAction::Action63b(UiAction63b::PlaceVisHelpers));
-    }
-    if action_btn(
-        ui,
-        cw,
-        t("Karten-Optimierung öffnen...", "Open Map Optimization..."),
-        true,
-        false,
-    )
-    .clicked()
-    {
-        actions.push(UiAction::ActionOpt(UiActionOpt::ToggleOptSheet));
-    }
-
-    ui.add_space(6.0);
     caption(
         ui,
         t(

@@ -26,7 +26,7 @@ pub(crate) struct HostSettings {
     picker: Option<mpsc::Receiver<(SettingsFolder, Option<PathBuf>)>>,
 }
 
-type StoredChoices = (Lang, KeymapProfile, bool);
+type StoredChoices = (Lang, KeymapProfile, bool, bool);
 
 struct SearchResult {
     status: ToolStatus,
@@ -56,6 +56,7 @@ impl StudioHost {
         let st = &mut self.ui_state.settings;
         st.keymap_chosen = keymap.is_some();
         st.show_advanced = settings.show_advanced;
+        st.keep_own_camera = settings.keep_own_camera;
         st.renderer = settings.renderer;
         st.game_dir.clone_from(&settings.game_dir);
         st.compiler_dir.clone_from(&settings.compiler_dir);
@@ -75,6 +76,7 @@ impl StudioHost {
             self.ui_state.lang,
             self.ui_state.studio_43a.keymap_profile,
             self.ui_state.settings.show_advanced,
+            self.ui_state.settings.keep_own_camera,
         )
     }
 
@@ -85,7 +87,7 @@ impl StudioHost {
             return;
         };
         self.settings.stored = Some(now);
-        let (lang, keymap, show_advanced) = now;
+        let (lang, keymap, show_advanced, keep_own_camera) = now;
         if keymap != before.1 {
             self.ui_state.settings.keymap_chosen = true;
         }
@@ -97,6 +99,7 @@ impl StudioHost {
                 s.keymap = Some(keymap.id().to_owned());
             }
             s.show_advanced = show_advanced;
+            s.keep_own_camera = keep_own_camera;
         });
     }
 

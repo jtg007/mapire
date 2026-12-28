@@ -1,14 +1,15 @@
 // Consolidated integration test binary for `omni-session` (avoids linking 40 separate executables).
 
-pub(crate) static CATALOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 mod atmosphere_skybox_preserve;
+mod base_room;
 mod boundary_wall;
 mod empires_facade;
+mod find_connections;
 mod flat_floor;
 mod flat_ground;
 mod hardening_3_2d;
 mod hardening_3_2d_domain;
+mod heightmap_files;
 mod hill_blockers;
 mod landscape_keeps_objects;
 mod lighting_presets;
@@ -34,8 +35,6 @@ mod paket_61b_session;
 mod paket_62_session;
 mod paket_63a_session;
 mod paket_63b_session;
-mod paket_71a_session;
-mod paket_71b_session;
 mod paket_72_playtest_session;
 mod paket_73_session;
 mod paket_81_session;

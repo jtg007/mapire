@@ -27,6 +27,7 @@ const WATER_FACE_TINT: [f32; 4] = [0.42, 0.72, 0.86, 0.72];
 pub(crate) fn append_block_geometry<'a>(
     block: &'a Block,
     block_selected: bool,
+    preview_offset: DVec3,
     entity_outline_color: Option<[f32; 4]>,
     selected_faces: &BTreeSet<(String, usize)>,
     disp_overrides: &'a BTreeMap<(String, usize), Arc<DisplacementGrid>>,
@@ -65,7 +66,9 @@ pub(crate) fn append_block_geometry<'a>(
     let sky_wire = [0.42, 0.68, 0.94, 0.28];
 
     if block_selected {
-        let sel_bb = displacement_world_bounds(block).unwrap_or(reconstructed.bounds);
+        let mut sel_bb = displacement_world_bounds(block).unwrap_or(reconstructed.bounds);
+        sel_bb.min += preview_offset;
+        sel_bb.max += preview_offset;
         append_selection_cage(sel_bb, false, line_vertices);
     }
 
@@ -121,11 +124,18 @@ pub(crate) fn append_block_geometry<'a>(
             continue;
         }
 
+        let shifted_verts: Vec<DVec3>;
+        let draw_verts: &[DVec3] = if preview_offset.length_squared() > 1e-12 {
+            shifted_verts = rface.vertices.iter().map(|&p| p + preview_offset).collect();
+            &shifted_verts
+        } else {
+            &rface.vertices
+        };
         let is_skybox = is_skybox_material(&mat_key);
         if clip_wall || is_non_solid_tool_material(&mat_key) {
             if show_tool_brushes {
                 let edge = append_translucent_tool_face(
-                    &rface.vertices,
+                    draw_verts,
                     rface.normal_out,
                     is_skybox,
                     block_selected || face_selected,
@@ -133,18 +143,18 @@ pub(crate) fn append_block_geometry<'a>(
                     overlay_solid_vertices,
                     overlay_solid_indices,
                 );
-                append_polygon_edges(&rface.vertices, edge, line_vertices);
+                append_polygon_edges(draw_verts, edge, line_vertices);
             } else if is_skybox || block_selected || face_selected {
                 let col = outline_col.unwrap_or(sky_wire);
-                append_polygon_edges(&rface.vertices, col, line_vertices);
+                append_polygon_edges(draw_verts, col, line_vertices);
             }
             if include_wireframe {
                 let col = outline_col.unwrap_or(if is_skybox { sky_wire } else { wire_default });
-                append_polygon_edges(&rface.vertices, col, wireframe_vertices);
+                append_polygon_edges(draw_verts, col, wireframe_vertices);
             }
             if face_selected {
                 append_face_glow(
-                    &rface.vertices,
+                    draw_verts,
                     rface.normal_out,
                     overlay_solid_vertices,
                     overlay_solid_indices,
@@ -153,8 +163,8 @@ pub(crate) fn append_block_geometry<'a>(
                 if let Some(slot) = single_face_handle.as_deref_mut()
                     && slot.is_none()
                 {
-                    let inv_n = 1.0 / (rface.vertices.len() as f64);
-                    let center = rface.vertices.iter().copied().sum::<DVec3>() * inv_n;
+                    let inv_n = 1.0 / (draw_verts.len() as f64);
+                    let center = draw_verts.iter().copied().sum::<DVec3>() * inv_n;
                     *slot = Some((
                         center,
                         rface.normal_out,
@@ -187,8 +197,8 @@ pub(crate) fn append_block_geometry<'a>(
             0u32
         };
 
-        for &pos in &rface.vertices {
-            let uv = compute_hammer_uv(src_face, pos, tex_w, tex_h);
+        for (&orig_pos, &pos) in rface.vertices.iter().zip(draw_verts.iter()) {
+            let uv = compute_hammer_uv(src_face, orig_pos, tex_w, tex_h);
             solid_vertices.push(SolidVertex {
                 position: pos.as_vec3().to_array(),
                 normal,
@@ -199,20 +209,20 @@ pub(crate) fn append_block_geometry<'a>(
         }
 
         if is_translucent {
-            let mut face_indices = Vec::with_capacity((rface.vertices.len() - 2) * 3);
-            for k in 1..(rface.vertices.len() - 1) {
+            let mut face_indices = Vec::with_capacity((draw_verts.len() - 2) * 3);
+            for k in 1..(draw_verts.len() - 1) {
                 face_indices.push(base_vertex);
                 face_indices.push(base_vertex + k as u32);
                 face_indices.push(base_vertex + (k + 1) as u32);
             }
-            let inv_n = 1.0 / (rface.vertices.len() as f64);
-            let center = (rface.vertices.iter().copied().sum::<DVec3>() * inv_n)
+            let inv_n = 1.0 / (draw_verts.len() as f64);
+            let center = (draw_verts.iter().copied().sum::<DVec3>() * inv_n)
                 .as_vec3()
                 .to_array();
             translucent_brush_faces.push((mat_key, center, face_indices));
         } else {
             let batch = batches_by_mat.entry(mat_key).or_default();
-            for k in 1..(rface.vertices.len() - 1) {
+            for k in 1..(draw_verts.len() - 1) {
                 batch.push(base_vertex);
                 batch.push(base_vertex + k as u32);
                 batch.push(base_vertex + (k + 1) as u32);
@@ -221,7 +231,7 @@ pub(crate) fn append_block_geometry<'a>(
 
         if face_selected {
             append_face_glow(
-                &rface.vertices,
+                draw_verts,
                 rface.normal_out,
                 overlay_solid_vertices,
                 overlay_solid_indices,
@@ -230,22 +240,22 @@ pub(crate) fn append_block_geometry<'a>(
             if let Some(slot) = single_face_handle.as_deref_mut()
                 && slot.is_none()
             {
-                let inv_n = 1.0 / (rface.vertices.len() as f64);
-                let center = rface.vertices.iter().copied().sum::<DVec3>() * inv_n;
+                let inv_n = 1.0 / (draw_verts.len() as f64);
+                let center = draw_verts.iter().copied().sum::<DVec3>() * inv_n;
                 *slot = Some((
                     center,
                     rface.normal_out,
-                    face_pull_gizmo_radius(&rface.vertices, center),
+                    face_pull_gizmo_radius(draw_verts, center),
                 ));
             }
         }
 
         if let Some(col) = outline_col {
-            append_polygon_edges(&rface.vertices, col, line_vertices);
+            append_polygon_edges(draw_verts, col, line_vertices);
         }
         if include_wireframe {
             let col = outline_col.unwrap_or(wire_default);
-            append_polygon_edges(&rface.vertices, col, wireframe_vertices);
+            append_polygon_edges(draw_verts, col, wireframe_vertices);
         }
     }
 }
@@ -284,4 +294,25 @@ fn is_translucent_brush_material(mat_key: &str) -> bool {
         || mat_key.contains("/glass")
         || mat_key.contains("glass_")
         || mat_key.contains("/window")
+}
+
+pub(crate) fn entity_facing_yaw(classname: &str, props: &BTreeMap<String, String>) -> Option<f64> {
+    let low = classname.to_ascii_lowercase();
+    let directional = low.contains("commander")
+        || low.contains("player")
+        || low.starts_with("emp_building_")
+        || low.starts_with("prop_")
+        || low == "light_spot"
+        || low.contains("turret");
+    if !directional {
+        return None;
+    }
+    let yaw = props
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("angles"))
+        .and_then(|(_, raw)| raw.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    Some(yaw)
 }

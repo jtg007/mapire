@@ -79,6 +79,16 @@ impl Session {
             }
         }
 
+        // Legacy `.mapire` projects imported before VMF ID separation can contain a world block
+        // and an entity with the same numeric `id` (e.g. terrain tile `184` and lamppost `184`),
+        // causing viewport selection, inspector, and edits on the entity to hit the block instead.
+        // Deduplicate deterministically on open while preserving `vmf_entity_id`/`vmf_solid_id`.
+        if history.map().has_duplicate_ids() {
+            let mut separated = history.map().clone();
+            separated.separate_duplicate_ids();
+            history = History::new(separated);
+        }
+
         metadata.sync_from_map(history.map());
         let (compile_delta, last_portals, portal_gen) = load_compile_delta_and_portals(&dir);
         let camera_bookmarks = load_camera_bookmarks(&dir);

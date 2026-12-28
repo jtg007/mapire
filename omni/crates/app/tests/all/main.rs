@@ -4,12 +4,14 @@ pub(crate) static CATALOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(())
 
 mod hut_common;
 
+mod agent_live;
 mod asset_picker_placement;
 mod compile_popover_3_3;
 mod custom_skybox_shortcut;
 mod file_dialogs_and_dnd;
 mod ground_brush;
 mod hardening_3_2d_app;
+mod help_tips_and_quirks;
 mod hybrid_gizmo_grounding;
 mod images_and_keyboard_editing;
 mod insert_place;
@@ -45,6 +47,7 @@ mod paket_73_acceptance;
 mod paket_81_acceptance;
 mod paket_81_edges;
 mod playtest_tool_visibility;
+mod prop_companions_tests;
 mod river_brush;
 mod starter_selection;
 mod stufe1_acceptance;

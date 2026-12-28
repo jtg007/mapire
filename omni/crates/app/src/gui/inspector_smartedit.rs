@@ -242,6 +242,7 @@ pub fn draw_smartedit_field(
             lbl_id,
             kind,
             prop_key,
+            tooltip,
             fgd_prop,
             buf,
             committed_val,
@@ -279,6 +280,7 @@ pub fn draw_smartedit_control_only(
     i42a: &Inspector42aState,
     label: &str,
     prop_key: &str,
+    tooltip: &str,
     fgd_prop: Option<&FgdProperty>,
     buf: &mut String,
     committed_val: &str,
@@ -296,6 +298,7 @@ pub fn draw_smartedit_control_only(
             lbl_id,
             kind,
             prop_key,
+            tooltip,
             fgd_prop,
             buf,
             committed_val,
@@ -329,6 +332,7 @@ fn draw_smartedit_primary(
     lbl_id: egui::Id,
     kind: SmartEditKind,
     prop_key: &str,
+    tooltip: &str,
     fgd_prop: Option<&FgdProperty>,
     buf: &mut String,
     committed_val: &str,
@@ -346,6 +350,7 @@ fn draw_smartedit_primary(
                 id_salt,
                 lbl_id,
                 prop_key,
+                tooltip,
                 choices,
                 buf,
                 committed_val,
@@ -361,6 +366,8 @@ fn draw_smartedit_primary(
                 id_salt,
                 lbl_id,
                 prop_key,
+                tooltip,
+                de,
                 buf,
                 committed_val,
                 hint_placeholder,
@@ -374,6 +381,7 @@ fn draw_smartedit_primary(
                 lbl_id,
                 label,
                 prop_key,
+                tooltip,
                 buf,
                 committed_val,
                 hint_placeholder,
@@ -389,6 +397,11 @@ fn draw_smartedit_primary(
                 te = te.hint_text(ph);
             }
             let resp = ui.add(te).labelled_by(lbl_id);
+            let resp = if tooltip.is_empty() {
+                resp
+            } else {
+                resp.on_hover_text(tooltip)
+            };
             if resp.lost_focus() && *buf != committed_val {
                 actions.push(UiAction::ApplyCommands(vec![commit_props_command(
                     targets,
@@ -456,6 +469,7 @@ fn draw_choices_combo(
     id_salt: &str,
     lbl_id: egui::Id,
     prop_key: &str,
+    tooltip: &str,
     choices: &[FgdChoice],
     buf: &mut String,
     committed_val: &str,
@@ -509,5 +523,8 @@ fn draw_choices_combo(
                 }
             }
         });
-    combo.response.labelled_by(lbl_id);
+    let r = combo.response.labelled_by(lbl_id);
+    if !tooltip.is_empty() {
+        r.on_hover_text(tooltip);
+    }
 }

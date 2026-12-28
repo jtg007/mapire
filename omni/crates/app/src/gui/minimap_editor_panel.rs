@@ -399,8 +399,8 @@ fn draw_active_tool_options(ui: &mut Ui, st: &mut Release63aState, iw: f32, de: 
         MinimapEditTool::Erase => {
             ui.label(
                 RichText::new(t(
-                    "Klick entfernt nächstes Element (6% Toleranz).",
-                    "Click removes nearest item (6% tolerance).",
+                    "Klick entfernt die nächste Zeichnung in Reichweite (4 % Toleranz).",
+                    "Click removes the nearest annotation within reach (4% tolerance).",
                 ))
                 .size(10.0)
                 .color(theme::TEXT_MUTED),
@@ -508,13 +508,21 @@ fn drag_f32_field(
     let prev = *val;
     ui.horizontal(|ui| {
         ui.set_width(w);
-        let lbl = ui.label(RichText::new(label).size(10.0).color(theme::TEXT_MUTED));
+        let lbl = crate::gui::help_tips::with_help_tip(
+            ui.label(RichText::new(label).size(10.0).color(theme::TEXT_MUTED)),
+            ui,
+            label,
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(
-                DragValue::new(val)
-                    .range(range)
-                    .speed(step * 0.25)
-                    .max_decimals(2),
+            crate::gui::help_tips::with_help_tip(
+                ui.add(
+                    DragValue::new(val)
+                        .range(range)
+                        .speed(step * 0.25)
+                        .max_decimals(2),
+                ),
+                ui,
+                label,
             )
             .labelled_by(lbl.id);
         });
@@ -535,5 +543,5 @@ fn enabled_mini_btn(ui: &mut Ui, label: &str, enabled: bool, w: f32) -> egui::Re
         .min_size(vec2(w, 22.0));
     let r = ui.add_enabled(enabled, btn);
     r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
-    r
+    crate::gui::help_tips::with_help_tip(r, ui, label)
 }

@@ -475,7 +475,8 @@ fn paint_marquee_overlay(painter: &egui::Painter, rect: Rect, p0: [f64; 2], p1: 
 pub(crate) struct QuadTileBehavior<'a> {
     pub tex_id: egui::TextureId,
     pub lang: Lang,
-    pub active_pane: &'a mut PaneKind,
+    pub active_pane: PaneKind,
+    pub clicked_pane: &'a mut Option<PaneKind>,
     pub rendered_px: Option<(u32, u32)>,
     pub marquee: Option<(ViewKind, [f64; 2], [f64; 2])>,
     pub input: &'a mut ViewportInputFrame,
@@ -483,13 +484,7 @@ pub(crate) struct QuadTileBehavior<'a> {
 
 impl egui_tiles::Behavior<ViewKind> for QuadTileBehavior<'_> {
     fn tab_title_for_pane(&mut self, pane: &ViewKind) -> egui::WidgetText {
-        match (pane, self.lang) {
-            (ViewKind::Perspective3D, _) => "3D".into(),
-            (ViewKind::TopXY, Lang::De) => "Oben".into(),
-            (ViewKind::FrontXZ, Lang::De) => "Vorne".into(),
-            (ViewKind::SideYZ, Lang::De) => "Seite".into(),
-            (_, Lang::En) => pane.label().into(),
-        }
+        quad_pane_label(*pane, self.lang).into()
     }
 
     fn pane_ui(
@@ -514,9 +509,65 @@ impl egui_tiles::Behavior<ViewKind> for QuadTileBehavior<'_> {
             self.marquee,
             self.input,
         );
+        let this_pane = pane_kind_for_view(*pane);
+        let is_active = self.clicked_pane.unwrap_or(self.active_pane) == this_pane;
+        paint_quad_pane_chrome(
+            ui.painter(),
+            resp.rect,
+            quad_pane_label(*pane, self.lang),
+            is_active,
+        );
         if resp.clicked() || resp.drag_started() {
-            *self.active_pane = pane_kind_for_view(*pane);
+            *self.clicked_pane = Some(this_pane);
         }
         egui_tiles::UiResponse::None
     }
+}
+
+fn quad_pane_label(pane: ViewKind, lang: Lang) -> &'static str {
+    match (pane, lang) {
+        (ViewKind::Perspective3D, _) => "3D",
+        (ViewKind::TopXY, Lang::De) => "Oben (XY)",
+        (ViewKind::FrontXZ, Lang::De) => "Vorne (XZ)",
+        (ViewKind::SideYZ, Lang::De) => "Seite (YZ)",
+        (_, Lang::En) => pane.label(),
+    }
+}
+
+fn paint_quad_pane_chrome(painter: &egui::Painter, rect: Rect, label: &str, active: bool) {
+    if rect.width() < 48.0 || rect.height() < 32.0 {
+        return;
+    }
+    let border_col = if active {
+        theme::ACCENT
+    } else {
+        theme::BORDER_CARD
+    };
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(if active { 1.5 } else { 1.0 }, border_col),
+        StrokeKind::Inside,
+    );
+    let text_col = if active {
+        theme::ACCENT
+    } else {
+        theme::TEXT_MUTED
+    };
+    let galley =
+        painter.layout_no_wrap(label.to_owned(), egui::FontId::proportional(10.5), text_col);
+    let pad = egui::vec2(6.0, 2.0);
+    let size = galley.size() + pad * 2.0;
+    let badge = Rect::from_min_size(
+        pos2(rect.right() - size.x - 6.0, rect.bottom() - size.y - 6.0),
+        size,
+    );
+    painter.rect(
+        badge,
+        CornerRadius::same(4),
+        theme::HUD_BG,
+        Stroke::new(1.0, border_col),
+        StrokeKind::Inside,
+    );
+    painter.galley(badge.min + pad, galley, text_col);
 }

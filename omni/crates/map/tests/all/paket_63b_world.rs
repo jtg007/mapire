@@ -269,7 +269,7 @@ fn atmosphere_finish_sets_tonemap_sun_fog_soundscapes_and_unnamed_lights() {
     assert!(
         plan.entities_to_upsert
             .iter()
-            .any(|e| e.classname == "shadow_control")
+            .any(|e| e.classname == "shadow_control" && e.properties["angles"] == "55 120 0")
     );
     assert!(
         plan.indoor_soundscapes >= 1

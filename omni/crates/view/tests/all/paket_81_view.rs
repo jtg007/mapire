@@ -12,6 +12,8 @@ use omni_view::{
     ViewRenderer,
 };
 
+use crate::camera_mesh_tests::parse_and_validate_png;
+
 const GHOST_ADD_WIRE: [f32; 4] = [0.22, 0.92, 1.0, 0.95];
 const GHOST_DEL_WIRE: [f32; 4] = [0.96, 0.28, 0.34, 0.90];
 const GHOST_ADD_RGB: [f32; 3] = [0.16, 0.88, 0.92];
@@ -68,42 +70,8 @@ fn build_sample_map() -> Map {
     map
 }
 
-/// Decodes uncompressed stored-deflate RGBA PNG emitted by `omni_view::encode_rgba_png`.
-fn decode_stored_png_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-    assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
-    let (mut pos, mut w, mut h, mut idat) = (8usize, 0u32, 0u32, Vec::new());
-    while pos + 8 <= bytes.len() {
-        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
-        let (kind, payload) = (&bytes[pos + 4..pos + 8], &bytes[pos + 8..pos + 8 + len]);
-        if kind == b"IHDR" {
-            w = u32::from_be_bytes(payload[0..4].try_into().unwrap());
-            h = u32::from_be_bytes(payload[4..8].try_into().unwrap());
-            assert_eq!((payload[8], payload[9]), (8, 6));
-        } else if kind == b"IDAT" {
-            idat.extend_from_slice(payload);
-        } else if kind == b"IEND" {
-            break;
-        }
-        pos += 12 + len;
-    }
-    let (mut z, mut raw) = (2usize, Vec::new());
-    while z + 5 <= idat.len() {
-        let bfinal = idat[z] & 1;
-        let blen = u16::from_le_bytes([idat[z + 1], idat[z + 2]]) as usize;
-        raw.extend_from_slice(&idat[z + 5..z + 5 + blen]);
-        z += 5 + blen;
-        if bfinal == 1 {
-            break;
-        }
-    }
-    let stride = (w as usize) * 4;
-    let mut rgba = Vec::with_capacity(stride * (h as usize));
-    for y in 0..(h as usize) {
-        let row = y * (stride + 1);
-        assert_eq!(raw[row], 0);
-        rgba.extend_from_slice(&raw[row + 1..row + 1 + stride]);
-    }
-    (w, h, rgba)
+fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    parse_and_validate_png(bytes).expect("valid PNG")
 }
 
 fn quad_stats(rgba: &[u8], w: u32, x0: u32, y0: u32, qw: u32, qh: u32) -> ([f64; 3], f64) {
@@ -338,7 +306,7 @@ fn contact_sheet_renders_four_distinct_panels_dividers_pills_and_sync_invalidati
         "expected PNG > 25 KB, got {}",
         png.len()
     );
-    let (w, h, rgba) = decode_stored_png_rgba(&png);
+    let (w, h, rgba) = decode_png(&png);
     assert_eq!((w, h), (1280, 720));
 
     let quads = [

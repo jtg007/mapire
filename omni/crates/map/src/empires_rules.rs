@@ -27,6 +27,8 @@ pub const BANNED_STATIC_MODEL_SUBSTRINGS: &[&str] = &[
 
 /// Audited safe skin index for `rockcliff_cluster*` (`skin 0` uses broken `$ssbump`).
 pub const ROCKCLIFF_SAFE_SKIN: i32 = 2;
+/// Correctly lit skin whose colour is closest to skin 0; keeps the look of old maps.
+pub const ROCKCLIFF_LOOKALIKE_SKIN: i32 = 1;
 
 /// Mandatory VRAD `-StaticPropPolys` key-value pairs required on all foliage static props.
 pub const FOLIAGE_VRAD_FLAGS: [(&str, &str); 2] =
@@ -112,6 +114,19 @@ pub fn check_banned_static_prop(model_path: &str, skin: i32) -> Option<String> {
     None
 }
 
+/// A model of the same kind and size that works, for banned models that have one.
+pub fn healthy_twin_of_banned_model(model_path: &str) -> Option<String> {
+    const TWINS: &[(&str, &str)] = &[
+        ("lighttree04a", "lighttree04d"),
+        ("lighttree04b", "lighttree04d"),
+        ("lighttree04c", "lighttree04d"),
+        ("shrubs/bigbush1a", "shrubs/bigbush2a"),
+    ];
+    let model = normalize_model_path(model_path);
+    let (bad, good) = TWINS.iter().find(|(bad, _)| model.contains(bad))?;
+    Some(model.replace(bad, good))
+}
+
 /// Convenience boolean wrapper around [`check_banned_static_prop`].
 pub fn is_banned_static_prop(model_path: &str, skin: i32) -> bool {
     check_banned_static_prop(model_path, skin).is_some()
@@ -147,12 +162,13 @@ pub fn is_foliage_model(model_path: &str) -> bool {
 /// Strictly monotonic 4-tier static-prop `(fademindist, fademaxdist)` in Hammer Units
 /// ordered by approximate bounding radius / diagonal extent.
 pub const fn four_tier_fade_distances(radius_hu: f64) -> (u32, u32) {
+    // Railings, stairs and crates vanished in plain sight with the older, shorter values.
     if radius_hu < 96.0 {
-        (2_500, 3_500)
+        (3_500, 5_000)
     } else if radius_hu < 180.0 {
-        (4_500, 6_500)
+        (6_000, 9_000)
     } else if radius_hu < 260.0 {
-        (7_500, 10_000)
+        (8_500, 12_000)
     } else if radius_hu < 520.0 {
         (10_000, 17_000)
     } else {
@@ -188,12 +204,41 @@ pub fn recommended_prop_fade(model_path: &str, radius_hu: f64) -> (i32, u32) {
 }
 
 /// Longest fade distance of bushes, stones and other small things.
-const SMALL_PROP_FADE_HU: u32 = 3_500;
+const SMALL_PROP_FADE_HU: u32 = 5_000;
 
-/// Whether `model_path` is a tree of the game.
+const TREE_KEYWORDS: &[&str] = &[
+    "/trees/",
+    "palm_tree",
+    "tree",
+    "conifer",
+    "pine",
+    "spruce",
+    "cedar",
+    "birch",
+    "larch",
+    "oak",
+    "cypress",
+    "poplar",
+    "fir0",
+    "fir_",
+    "willow",
+    "redwood",
+    "maple",
+    "aspen",
+];
+
+/// Whether `model_path` is a tree (stock or custom/scaled) that should stay visible far out.
 pub fn is_tree_model(model_path: &str) -> bool {
-    let norm = normalize_model_path(model_path);
-    norm.contains("/trees/") || norm.contains("palm_tree")
+    let mut scrubbed = normalize_model_path(model_path);
+    if FOLIAGE_EXCLUSIONS.iter().any(|ex| scrubbed.contains(ex)) {
+        return false;
+    }
+    for fp in FOLIAGE_FALSE_POSITIVES {
+        if scrubbed.contains(fp) {
+            scrubbed = scrubbed.replace(fp, "_");
+        }
+    }
+    TREE_KEYWORDS.iter().any(|kw| scrubbed.contains(kw))
 }
 
 /// Whether a small prop has to go without a baked shadow. The shadow is part of the ground and does
@@ -248,6 +293,31 @@ pub struct CheckContext {
     /// names the setting that keeps the build from simplifying them on flat ground, if any.
     #[serde(default)]
     pub projected_ground: BTreeMap<String, Option<String>>,
+    /// The class list is the one of the game, so a class missing in it is a mistake.
+    #[serde(default)]
+    pub knows_all_classes: bool,
+    /// Files and effects used by the map that neither the game nor the project has.
+    #[serde(default)]
+    pub missing_assets: Vec<MissingAsset>,
+}
+
+/// What kind of file or effect a map uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKind {
+    Model,
+    Material,
+    Sound,
+    Soundscape,
+    Particle,
+}
+
+/// One file or effect that does not exist, and the objects that use it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingAsset {
+    pub kind: AssetKind,
+    pub name: String,
+    pub used_by: Vec<String>,
 }
 
 /// Curated 1-click Source & Empires brush-entity preset for `Tie to Entity` (`Ctrl+T`).

@@ -29,23 +29,23 @@ pub(crate) fn draw_guardian_diagnostics_row(
     let (radar_lbl, radar_tip) = if de {
         (
             "3D-Leck-Radar",
-            "Prüft 3D-Voxel-Dichtigkeit und zeigt den Leck-Pfad im Viewport",
+            "Prüft, ob die Karte rundum dicht ist, und zeichnet undichte Stellen als Linie direkt ins 3D-Fenster.",
         )
     } else {
         (
             "3D Leak Radar",
-            "Checks 3D voxel watertightness and draws the leak path in viewport",
+            "Checks whether the map is sealed watertight and draws any leak path directly in the 3D view.",
         )
     };
     let (ghost_lbl, ghost_tip) = if de {
         (
             "Kollisions-Geist",
-            "Grün=frei, Rot=blockiert (.phy + solide Kollision, ignoriert Quick-Hide und Z-Schnitt)",
+            "Zeigt im 3D-Fenster die echten Kollisions-Hüllen (Grün = frei begehbar, Rot = blockiert) — auch bei ausgeblendeten Wänden.",
         )
     } else {
         (
             "Collision Ghost",
-            "Green=clear, Red=blocked (.phy + solid collision, ignores Quick-Hide and Z-Cutaway)",
+            "Shows true physics collision hulls in 3D (Green = clear, Red = blocked) — even when walls are temporarily hidden.",
         )
     };
     let clear_tip = if de {
@@ -195,7 +195,7 @@ pub(crate) fn draw_autofix_cta_button(
             fg,
         );
     }
-    resp
+    crate::gui::help_tips::with_help_tip(resp, ui, label)
 }
 
 pub(crate) fn draw_painted_gauge(ui: &mut Ui, ratio: f32, bar_color: Color32) {
@@ -312,19 +312,16 @@ pub(crate) fn draw_finding_row(
         });
         if finding.code == "dynamic_light_64p" && !finding.target_ids.is_empty() {
             ui.add_space(3.0);
-            if ui.small_button("-> light_spot + env_sprite").clicked() {
+            let b = ui.small_button("-> light_spot + env_sprite");
+            if crate::gui::help_tips::with_help_tip(b, ui, "-> light_spot + env_sprite").clicked() {
                 actions.push(UiAction::PromptDynamicLightConvert(
                     finding.target_ids.clone(),
                 ));
             }
-        } else if let Some(SuggestedFix::LiftMap { .. }) = finding.fix {
-            // Moves everything, so it is not part of the repair of all findings.
+        } else if let Some(label) = finding.fix.as_ref().and_then(|fix| own_button(fix, lang)) {
             ui.add_space(3.0);
-            let lbl = match lang {
-                Lang::De => "Ganze Karte anheben",
-                Lang::En => "Lift Whole Map",
-            };
-            if ui.small_button(lbl).clicked() {
+            let b = ui.small_button(label);
+            if crate::gui::help_tips::with_help_tip(b, ui, label).clicked() {
                 actions.push(UiAction::GuardianFix(finding.code.clone()));
             }
         } else if finding.code.starts_with("fgd_") {
@@ -333,13 +330,25 @@ pub(crate) fn draw_finding_row(
                 Lang::De => "Entity-Bericht",
                 Lang::En => "Entity Report",
             };
-            if ui.small_button(lbl).clicked() {
+            let b = ui.small_button(lbl);
+            if crate::gui::help_tips::with_help_tip(b, ui, lbl).clicked() {
                 actions.push(UiAction::OpenEntityReport);
             }
         }
     });
     if clickable && inner.response.clicked() {
         actions.push(UiAction::SelectIds(finding.target_ids.clone()));
+    }
+}
+
+/// Repairs that change a lot of the map are not part of the repair of all findings.
+const fn own_button(fix: &SuggestedFix, lang: Lang) -> Option<&'static str> {
+    match (fix, lang) {
+        (SuggestedFix::LiftMap { .. }, Lang::De) => Some("Ganze Karte anheben"),
+        (SuggestedFix::LiftMap { .. }, Lang::En) => Some("Lift Whole Map"),
+        (SuggestedFix::MakeBaseRoom, Lang::De) => Some("Platz schaffen"),
+        (SuggestedFix::MakeBaseRoom, Lang::En) => Some("Make Room"),
+        _ => None,
     }
 }
 
@@ -369,6 +378,8 @@ pub(crate) fn count_safe_autofixes(report: &CheckReport) -> usize {
                         | SuggestedFix::DowngradeDisplacementPower { .. }
                         | SuggestedFix::SealDisplacementBacksides { .. }
                         | SuggestedFix::BindWaterCubemaps
+                        | SuggestedFix::NodrawWaterSides { .. }
+                        | SuggestedFix::AddMissingEntityHint { .. }
                         | SuggestedFix::OptimizeLightmaps64p
                         | SuggestedFix::RenameEntityKey { .. }
                         | SuggestedFix::RestrictBuildableRoofs { .. }

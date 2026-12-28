@@ -23,7 +23,7 @@ use crate::gui::state::{EditMode, EditorUiState, ToolKind};
 use crate::gui::tools::ToolController;
 use crate::gui::tools_drag::selected_face_handle;
 use crate::gui::tools_drag_subobj::{active_sub_triad, selected_editable_block};
-use crate::gui::tools_helpers::selection_bounds;
+use crate::gui::tools_helpers::{selection_bounds, selection_gizmo_origin};
 
 /// Shared on-screen target radius (logical pixels) for the Hybrid Studio Gizmo across drawing
 /// and picking in both Single and Quad viewport panes.
@@ -62,9 +62,10 @@ pub(crate) fn compute_pane_gizmo_radius(
         ));
     }
     let bounds = selection_bounds(session)?;
+    let gizmo_origin = selection_gizmo_origin(session, &bounds);
     Some(screen_space_gizmo_radius(
         camera,
-        bounds.center(),
+        gizmo_origin,
         pane_h_px,
         GIZMO_SCREEN_PX,
     ))
@@ -110,10 +111,11 @@ pub(crate) fn paint_pane_gizmo_2d(
     let Some(bounds) = selection_bounds(session) else {
         return;
     };
+    let gizmo_base = selection_gizmo_origin(session, &bounds);
     let origin = tools
         .move_preview_delta()
-        .map_or_else(|| bounds.center(), |d| bounds.center() + d);
-    let r = screen_space_gizmo_radius(camera, bounds.center(), pane_h, GIZMO_SCREEN_PX);
+        .map_or(gizmo_base, |d| gizmo_base + d);
+    let r = screen_space_gizmo_radius(camera, gizmo_base, pane_h, GIZMO_SCREEN_PX);
     let single_block = selected_editable_block(session, ui_state).map(|(_, b)| b);
     let is_moving = tools.move_preview_delta().is_some();
     match ui_state.gizmo_mode {

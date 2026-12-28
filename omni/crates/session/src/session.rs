@@ -323,6 +323,14 @@ impl Session {
         self.revision
     }
 
+    /// Puts `map` in place of the open one without an undo step, for projects that are being made.
+    pub(crate) fn replace_map(&mut self, map: Map) {
+        self.metadata.sync_from_map(&map);
+        self.history = History::new(map);
+        self.dirty = true;
+        self.bump_revision();
+    }
+
     pub(crate) fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }

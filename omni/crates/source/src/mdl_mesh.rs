@@ -82,7 +82,8 @@ pub fn parse_mdl_mesh(
     vtx: &[u8],
     skin: i32,
 ) -> Result<MdlMesh, AssetError> {
-    let verts_all = parse_vvd_lod0(vvd)?;
+    let skin_mats = crate::mdl_skinning::compute_idle_skin_matrices(mdl);
+    let verts_all = parse_vvd_lod0(vvd, skin_mats.as_deref())?;
     let meta = parse_mdl_mesh_meta(mdl, skin)?;
     let mesh_indices = parse_vtx_lod0_indices(vtx, meta.version, &meta.bodyparts, verts_all.len())?;
     if mesh_indices.is_empty() {
@@ -228,7 +229,10 @@ fn build_material_candidates(tex_name: &str, cd_dirs: &[String]) -> Vec<String> 
     out
 }
 
-fn parse_vvd_lod0(vvd: &[u8]) -> Result<Vec<MdlVertex>, AssetError> {
+fn parse_vvd_lod0(
+    vvd: &[u8],
+    skin_mats: Option<&[crate::mdl_skinning::Mat34]>,
+) -> Result<Vec<MdlVertex>, AssetError> {
     if vvd.len() < 64 || &vvd[0..4] != VVD_MAGIC {
         return Err(AssetError::InvalidFormat("invalid VVD header".to_owned()));
     }
@@ -310,7 +314,11 @@ fn parse_vvd_lod0(vvd: &[u8]) -> Result<Vec<MdlVertex>, AssetError> {
                     ));
                 }
                 for k in 0..count {
-                    out.push(read_vvd_vertex(vvd, start + k * VVD_VERTEX_STRIDE));
+                    out.push(read_vvd_vertex(
+                        vvd,
+                        start + k * VVD_VERTEX_STRIDE,
+                        skin_mats,
+                    ));
                 }
             }
         }
@@ -334,7 +342,11 @@ fn parse_vvd_lod0(vvd: &[u8]) -> Result<Vec<MdlVertex>, AssetError> {
             ));
         }
         for k in 0..total_lod0 {
-            out.push(read_vvd_vertex(vvd, vert_base + k * VVD_VERTEX_STRIDE));
+            out.push(read_vvd_vertex(
+                vvd,
+                vert_base + k * VVD_VERTEX_STRIDE,
+                skin_mats,
+            ));
         }
     }
     Ok(out)
@@ -346,7 +358,11 @@ fn is_finite_vec3(v: [f32; 3]) -> bool {
 }
 
 #[inline]
-fn read_vvd_vertex(vvd: &[u8], base: usize) -> MdlVertex {
+fn read_vvd_vertex(
+    vvd: &[u8],
+    base: usize,
+    skin_mats: Option<&[crate::mdl_skinning::Mat34]>,
+) -> MdlVertex {
     // mstudiovertex_t: 16 bytes bone weights/indices, then 8 f32 (pos3, nrm3, uv2).
     let o = base + 16;
     let position = [read_f32(vvd, o), read_f32(vvd, o + 4), read_f32(vvd, o + 8)];
@@ -366,11 +382,15 @@ fn read_vvd_vertex(vvd: &[u8], base: usize) -> MdlVertex {
         if u.is_finite() { u } else { 0.0 },
         if v.is_finite() { v } else { 0.0 },
     ];
-    MdlVertex {
+    let mut vert = MdlVertex {
         position,
         normal,
         uv,
+    };
+    if let Some(mats) = skin_mats {
+        crate::mdl_skinning::skin_vvd_vertex(vvd, base, &mut vert, mats);
     }
+    vert
 }
 
 struct MdlMeshMeta {

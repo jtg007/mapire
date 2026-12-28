@@ -7,7 +7,7 @@ use omni_session::{
 };
 
 use crate::gui::i18n::Lang;
-use crate::gui::look_adapter::compute_map_bounds;
+use crate::gui::look_adapter::{compute_map_bounds, large_map_editor_start_pose};
 use crate::gui::presets::build_practice_room_commands;
 use crate::gui::state::{PendingDiscardAction, ShelfTab};
 use crate::gui::workspace_host::StudioHost;
@@ -39,6 +39,7 @@ impl StudioHost {
                 }
                 self.cancel_active_interaction();
                 let bounds = compute_map_bounds(new_sess.map());
+                let start_pose = large_map_editor_start_pose(new_sess.map(), &bounds);
                 {
                     let sess_arc = self.backend().session();
                     let mut guard = sess_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -46,7 +47,7 @@ impl StudioHost {
                     self.sync_doc_identity_from(&new_sess);
                     *guard = new_sess;
                 }
-                self.cameras.frame_all(&bounds);
+                self.apply_editor_map_framing(&bounds, start_pose);
                 self.reset_session_ui_state();
                 self.bump_scene();
                 self.bump_camera();

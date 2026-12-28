@@ -75,19 +75,15 @@ pub(crate) fn draw_inspector_io_body(
     }
 
     ui.add_space(4.0);
-    ui.checkbox(
-        show_io_arrows,
-        if de { "3D I/O-Pfeile" } else { "3D I/O Arrows" },
-    );
+    let arr_lbl = if de { "3D I/O-Pfeile" } else { "3D I/O Arrows" };
+    crate::gui::help_tips::with_help_tip(ui.checkbox(show_io_arrows, arr_lbl), ui, arr_lbl);
     let open_lbl = if de {
         "I/O-Editor & Simulator"
     } else {
         "I/O Editor & Simulator"
     };
-    if ui
-        .add_sized([ui.available_width(), 24.0], egui::Button::new(open_lbl))
-        .clicked()
-    {
+    let open_btn = ui.add_sized([ui.available_width(), 24.0], egui::Button::new(open_lbl));
+    if crate::gui::help_tips::with_help_tip(open_btn, ui, open_lbl).clicked() {
         actions.push(UiAction::Action42b(UiAction42b::OpenIoEditor));
     }
 }
@@ -169,7 +165,11 @@ fn draw_io_editor_sheet(
                 enabled: true,
             },
             SegItem {
-                label: "Empires-Simulator",
+                label: if de {
+                    "Empires-Simulator"
+                } else {
+                    "Empires Simulator"
+                },
                 active: state.studio_42b.io_editor_tab == IoEditorTab::Simulator,
                 enabled: true,
             },
@@ -211,9 +211,9 @@ fn draw_connections_tab(
     let Some(entity) = selected_entity else {
         ui.label(
             RichText::new(if de {
-                "Bitte zuerst eine Entity im Viewport oder in der Szene auswaehlen."
+                "Bitte zuerst ein Objekt im 3D-Fenster oder in der Szene auswählen."
             } else {
-                "Select an entity in the viewport or Scene list to edit its I/O connections."
+                "Select an object in the 3D view or Scene list to edit its event connections."
             })
             .size(11.0)
             .color(theme::TEXT_MUTED),
@@ -368,7 +368,7 @@ fn draw_connections_tab(
         match collect_connections(&state.studio_42b.io_drafts) {
             Err(err) => {
                 validation_error = Some(if de {
-                    format!("Vorhandene Verbindung ungueltig: {err}")
+                    format!("Vorhandene Verbindung ungültig: {err}")
                 } else {
                     format!("Fix existing draft row first: {err}")
                 });

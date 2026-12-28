@@ -10,8 +10,9 @@ use omni_map::{Entity, IoConnection, Map};
 ///
 /// Leaves 380 HU between the widest building (`imp_barracks`, 1119 × 757 HU) and the walls.
 pub const BASE_WALL_DISTANCE_HU: f64 = 1360.0;
-/// Radius around the Command Vehicle that has to be flat so every base building stands level.
-pub const BASE_PAD_RADIUS_HU: f64 = 1600.0;
+/// Radius around the Command Vehicle that has to be flat, so that the commander finds many places
+/// for a vehicle factory and a radar next to the first buildings.
+pub const BASE_PAD_RADIUS_HU: f64 = 2000.0;
 /// Clear radius around a free resource point (refinery footprint plus a vehicle lane).
 pub const NODE_PAD_RADIUS_HU: f64 = 448.0;
 

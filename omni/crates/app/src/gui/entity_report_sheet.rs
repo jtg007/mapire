@@ -332,15 +332,26 @@ fn draw_mass_edit_bar(
         } else {
             "Select filtered"
         };
-        if ui
-            .add_enabled(has_filtered, egui::Button::new(sel_lbl))
-            .clicked()
-        {
+        let sel_btn = ui.add_enabled(has_filtered, egui::Button::new(sel_lbl));
+        if crate::gui::help_tips::with_help_tip(sel_btn, ui, sel_lbl).clicked() {
             actions.push(UiAction::SelectIds(filtered_ids.to_vec()));
         }
         let del_lbl = if de { "Löschen" } else { "Delete" };
+        let del_tip = if de {
+            format!(
+                "Achtung: Löscht alle {} aktuell gefilterten Objekte auf einmal (Strg+Z macht es rückgängig).",
+                filtered_ids.len()
+            )
+        } else {
+            format!(
+                "Warning: Deletes all {} currently filtered objects at once (Ctrl+Z undoes).",
+                filtered_ids.len()
+            )
+        };
         if ui
             .add_enabled(has_filtered, egui::Button::new(del_lbl))
+            .on_hover_text(&del_tip)
+            .on_disabled_hover_text(&del_tip)
             .clicked()
         {
             let cmds: Vec<Command> = filtered_ids
@@ -349,11 +360,11 @@ fn draw_mass_edit_bar(
                 .collect();
             actions.push(UiAction::ApplyCommands(cmds));
         }
-        if ui
-            .add_enabled(
-                !dyn_ids.is_empty(),
-                egui::Button::new("light_dynamic -> light_spot"),
-            )
+        let dyn_btn = ui.add_enabled(
+            !dyn_ids.is_empty(),
+            egui::Button::new("light_dynamic -> light_spot"),
+        );
+        if crate::gui::help_tips::with_help_tip(dyn_btn, ui, "light_dynamic -> light_spot")
             .clicked()
         {
             actions.push(UiAction::PromptDynamicLightConvert(dyn_ids.to_vec()));
@@ -383,12 +394,13 @@ fn draw_mass_edit_bar(
 
         let key = f.batch_key.trim().to_owned();
         let can_apply = has_filtered && !key.is_empty();
-        if ui
-            .add_enabled(
-                can_apply,
-                egui::Button::new(if de { "Setzen" } else { "Set" }),
-            )
-            .clicked()
+        let set_lbl = if de { "Setzen" } else { "Set" };
+        if crate::gui::help_tips::with_help_tip(
+            ui.add_enabled(can_apply, egui::Button::new(set_lbl)),
+            ui,
+            set_lbl,
+        )
+        .clicked()
         {
             actions.push(UiAction::ApplyCommands(vec![Command::BatchSet {
                 targets: filtered_ids.to_vec(),
@@ -396,11 +408,16 @@ fn draw_mass_edit_bar(
                 remove: Vec::new(),
             }]));
         }
+        let rem_lbl = if de { "Entfernen" } else { "Remove" };
+        let rem_tip = if de {
+            "Löscht diesen Eigenschafts-Schlüssel in 1 Schritt von allen aktuell gefilterten Objekten."
+        } else {
+            "Removes this property key from all currently filtered objects in 1 undo step."
+        };
         if ui
-            .add_enabled(
-                can_apply,
-                egui::Button::new(if de { "Entfernen" } else { "Remove" }),
-            )
+            .add_enabled(can_apply, egui::Button::new(rem_lbl))
+            .on_hover_text(rem_tip)
+            .on_disabled_hover_text(rem_tip)
             .clicked()
         {
             actions.push(UiAction::ApplyCommands(vec![Command::BatchSet {
@@ -432,7 +449,7 @@ fn filter_chip(ui: &mut Ui, label: &str, active: bool) -> egui::Response {
         },
     ))
     .small();
-    ui.add(btn)
+    crate::gui::help_tips::with_help_tip(ui.add(btn), ui, label)
 }
 
 fn entity_report_row(ui: &mut Ui, ent: &Entity) -> egui::Response {

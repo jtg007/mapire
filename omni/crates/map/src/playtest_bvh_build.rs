@@ -36,6 +36,9 @@ pub(crate) const SOLID_BRUSH_ENTITIES: &[&str] = &[
     "emp_eng_map_brush",
 ];
 
+/// Lets people through, but a block with only some sides like that is as solid as its other sides.
+pub(crate) const NON_SOLID_ALONE: &[&str] = &["toolsblocklight", "toolsblocklos"];
+
 pub(crate) const NON_SOLID_TOOLS: &[&str] = &[
     "toolstrigger",
     "toolshint",
@@ -289,6 +292,7 @@ fn classify_brush_mask(blk: &Block) -> Option<u8> {
         return None;
     }
     let (mut playerclip, mut clip, mut water, mut non_solid) = (false, false, false, false);
+    let mut is_shown = false;
     for f in &blk.faces {
         water |= is_water_material(&f.material);
         let norm = f.material.trim().replace('\\', "/").to_ascii_lowercase();
@@ -299,12 +303,17 @@ fn classify_brush_mask(blk: &Block) -> Option<u8> {
             .unwrap_or(norm.as_str());
         if base == "toolsplayerclip" {
             playerclip = true;
-        } else if base == "toolsclip" || base == "toolsblockbullets" {
+        } else if base == "toolsclip" || base == "toolsblockbullets" || base == "toolsinvisible" {
             clip = true;
+        } else if NON_SOLID_ALONE.contains(&base) {
+            continue;
         } else if NON_SOLID_TOOLS.contains(&base) {
             non_solid = true;
+        } else {
+            is_shown = true;
         }
     }
+    non_solid |= !is_shown;
     if clip {
         Some(MASK_CLIP_ALL)
     } else if playerclip {

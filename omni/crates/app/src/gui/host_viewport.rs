@@ -21,16 +21,24 @@ impl StudioHost {
     }
 
     pub fn active_camera_mut(&mut self) -> &mut Camera {
-        let kind = self
-            .cam_drag_pane
-            .or(self.hovered_pane)
-            .unwrap_or_else(|| self.active_view_kind());
+        let kind = if self.ui_state.quad_view {
+            self.cam_drag_pane
+                .or(self.hovered_pane)
+                .unwrap_or_else(|| self.active_view_kind())
+        } else {
+            self.active_view_kind()
+        };
         self.cameras.get_mut(kind)
     }
 
     pub(crate) fn begin_camera_drag(&mut self) {
         if self.cam_drag_pane.is_none() {
-            self.cam_drag_pane = Some(self.hovered_pane.unwrap_or_else(|| self.active_view_kind()));
+            let kind = if self.ui_state.quad_view {
+                self.hovered_pane.unwrap_or_else(|| self.active_view_kind())
+            } else {
+                self.active_view_kind()
+            };
+            self.cam_drag_pane = Some(kind);
         }
     }
 
@@ -50,17 +58,49 @@ impl StudioHost {
             (f64::from(width.max(1)) * scale).max(1.0),
             (f64::from(height.max(1)) * scale).max(1.0),
         );
-        self.active_camera_mut().pan(dx / w, dy / h, w / h);
+        let bounds = self.cached_map_bounds;
+        let fly_speed = self.fly_speed_hu_s();
+        let cam = self.active_camera_mut();
+        let dist = crate::gui::look_adapter::distance_to_aabb(cam.position, &bounds);
+        let span_y = (dist * 0.9).max(fly_speed * 1.2).clamp(512.0, 24_000.0);
+        cam.pan_with_span(dx / w, dy / h, w / h, span_y);
         self.bump_camera();
     }
 
-    pub(crate) fn zoom_camera(&mut self, steps: f64) {
-        self.active_camera_mut().zoom(steps);
+    pub fn zoom_camera_scaled(&mut self, steps: f64, shift_boost: bool) {
+        let bounds = self.cached_map_bounds;
+        let fly_speed = self.fly_speed_hu_s();
+        let cam = self.active_camera_mut();
+        if cam.kind.is_ortho() {
+            let eff_steps = if shift_boost { steps * 2.5 } else { steps };
+            cam.zoom(eff_steps);
+        } else {
+            let dist = crate::gui::look_adapter::distance_to_aabb(cam.position, &bounds);
+            let base = (dist * 0.18).max(fly_speed * 0.22).clamp(64.0, 4_096.0);
+            let step_hu = if shift_boost {
+                (base * 3.0).min(8_192.0)
+            } else {
+                base
+            };
+            cam.zoom_with_step(steps, step_hu);
+        }
         self.bump_camera();
     }
 
-    pub(crate) fn fly_camera(&mut self, fwd: f64, right: f64, up: f64, dt_secs: f64) {
-        let speed = self.fly_speed_hu_s();
+    pub fn fly_camera_scaled(
+        &mut self,
+        fwd: f64,
+        right: f64,
+        up: f64,
+        dt_secs: f64,
+        speed_mult: f64,
+    ) {
+        let mult = if speed_mult.is_finite() {
+            speed_mult.clamp(0.1, 4.0)
+        } else {
+            1.0
+        };
+        let speed = self.fly_speed_hu_s() * mult;
         self.active_camera_mut()
             .fly(fwd, right, up, speed * dt_secs);
         self.bump_camera();
@@ -376,6 +416,8 @@ impl StudioHost {
             self.cancel_terrain_drag();
             self.cancel_zone_draft();
             self.tools.clear_hover();
+            self.hovered_pane = None;
+            self.cam_drag_pane = None;
             self.bump_camera();
             self.bump_scene();
         } else if cur.active_pane != prev.active_pane {
@@ -388,9 +430,12 @@ impl StudioHost {
 
     /// Calibrates the screen-space gizmo world radius (`~88 dp`) from the active/hovered camera.
     pub(crate) fn update_screen_space_gizmo_scale(&mut self, sess: &Session) {
-        let cam = self
-            .cameras
-            .get(self.hovered_pane.unwrap_or_else(|| self.active_view_kind()));
+        let kind = if self.ui_state.quad_view {
+            self.hovered_pane.unwrap_or_else(|| self.active_view_kind())
+        } else {
+            self.active_view_kind()
+        };
+        let cam = self.cameras.get(kind);
         if let Some(next) =
             compute_pane_gizmo_radius(sess, &self.ui_state, cam, self.tools.pane_h_px())
         {

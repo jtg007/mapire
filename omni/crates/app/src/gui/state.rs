@@ -13,6 +13,7 @@ use crate::gui::face_edit_state::FaceEditState;
 use crate::gui::i18n::Lang;
 use crate::gui::inspector_42a_state::Inspector42aState;
 use crate::gui::presets::SmartPreset;
+pub use crate::gui::prop_companions::PropCompanionPreset;
 use crate::gui::studio_42b_state::Studio42bState;
 use crate::gui::studio_43a_state::Studio43aState;
 use crate::gui::studio_43b_state::Studio43bState;
@@ -235,12 +236,16 @@ pub struct EditorUiState {
     pub search_query: String,
     pub scene_filter: String,
     pub skybox_query: String,
+    /// Whether the list of skies is folded out in the `World` tab.
+    pub skybox_list_open: bool,
     pub agent_paused: bool,
     pub agent_status: String,
     pub agent_ipc_endpoint: Option<String>,
     pub agent_last_tool: Option<String>,
     pub agent_last_summary: Option<String>,
     pub agent_can_undo: bool,
+    /// What the agent just did, shown at the bottom of the view.
+    pub agent_caption: Option<String>,
     pub agent_preview_mode: bool,
     pub agent_has_ghost_preview: bool,
     pub agent_ghost_summary: Option<String>,
@@ -284,6 +289,12 @@ pub struct EditorUiState {
     pub active_prop_model: String,
     pub active_prop_class: PropEntityClass,
     pub active_prop_skin: i32,
+    pub prop_auto_companions: bool,
+    pub prop_companion_preset: PropCompanionPreset,
+    pub link_prop_companions: bool,
+    pub flag_action_target: String,
+    pub flag_action_team: u8,
+    pub flag_action_kind: u8,
     pub prop_query: String,
     pub prop_category: PropCategory,
     pub entity_query: String,
@@ -356,12 +367,14 @@ impl Default for EditorUiState {
             search_query: String::new(),
             scene_filter: String::new(),
             skybox_query: String::new(),
+            skybox_list_open: false,
             agent_paused: false,
             agent_status: String::new(),
             agent_ipc_endpoint: None,
             agent_last_tool: None,
             agent_last_summary: None,
             agent_can_undo: false,
+            agent_caption: None,
             agent_preview_mode: false,
             agent_has_ghost_preview: false,
             agent_ghost_summary: None,
@@ -405,6 +418,12 @@ impl Default for EditorUiState {
             active_prop_model: "models/common/props_general/concretebarrier.mdl".to_string(),
             active_prop_class: PropEntityClass::Static,
             active_prop_skin: 0,
+            prop_auto_companions: true,
+            prop_companion_preset: PropCompanionPreset::Auto,
+            link_prop_companions: true,
+            flag_action_target: String::new(),
+            flag_action_team: 0,
+            flag_action_kind: 0,
             prop_query: String::new(),
             prop_category: PropCategory::All,
             entity_query: String::new(),

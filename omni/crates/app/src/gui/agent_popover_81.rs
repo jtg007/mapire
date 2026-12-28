@@ -55,14 +55,12 @@ pub fn draw_agent_popover(
             } else {
                 s.agent_pause
             };
-            if ui.button(pause_lbl).clicked() {
+            if crate::gui::help_tips::with_help_tip(ui.button(pause_lbl), ui, pause_lbl).clicked() {
                 state.agent_paused = !state.agent_paused;
                 actions.push(UiAction::AgentTogglePause);
             }
-            if ui
-                .add_enabled(state.agent_can_undo, Button::new(s.agent_undo_last))
-                .clicked()
-            {
+            let undo_btn = ui.add_enabled(state.agent_can_undo, Button::new(s.agent_undo_last));
+            if crate::gui::help_tips::with_help_tip(undo_btn, ui, s.agent_undo_last).clicked() {
                 actions.push(UiAction::AgentUndoLast);
             }
         });
@@ -72,7 +70,13 @@ pub fn draw_agent_popover(
             "Geistervorschau vor Übernahme",
             "Ghost preview before apply",
         );
-        if ui.checkbox(&mut preview_mode, chk_lbl).changed() {
+        if crate::gui::help_tips::with_help_tip(
+            ui.checkbox(&mut preview_mode, chk_lbl),
+            ui,
+            chk_lbl,
+        )
+        .changed()
+        {
             actions.push(UiAction::Action81(UiAction81::ToggleGhostPreviewMode));
         }
 
@@ -107,10 +111,14 @@ pub fn draw_agent_popover(
                 .fill(theme::PLAY_BG)
                 .stroke(Stroke::new(1.0, theme::PLAY_BORDER))
                 .corner_radius(theme::RADIUS_SM);
-                if ui.add(accept_btn).clicked() {
+                if crate::gui::help_tips::with_help_tip(ui.add(accept_btn), ui, accept_lbl)
+                    .clicked()
+                {
                     actions.push(UiAction::Action81(UiAction81::AcceptGhostPreview));
                 }
-                if ui.button(t("Verwerfen", "Discard")).clicked() {
+                let disc_lbl = t("Verwerfen", "Discard");
+                if crate::gui::help_tips::with_help_tip(ui.button(disc_lbl), ui, disc_lbl).clicked()
+                {
                     actions.push(UiAction::Action81(UiAction81::DiscardGhostPreview));
                 }
             });
@@ -146,7 +154,7 @@ pub fn draw_agent_popover(
                     .stroke(Stroke::new(1.0, theme::BORDER_INPUT))
                     .corner_radius(theme::RADIUS_SM)
             };
-            if ui.add(btn).clicked() {
+            if crate::gui::help_tips::with_help_tip(ui.add(btn), ui, toggle_lbl).clicked() {
                 actions.push(UiAction::Action81(UiAction81::ToggleChalkTool));
             }
             let badge_txt = if de {

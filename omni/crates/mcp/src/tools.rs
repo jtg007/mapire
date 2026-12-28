@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use omni_session::{
     CheckFocus, CompileLightingOptions, CustomCompileFlags, DescribeKind, DisplayModeOption,
-    FindQuery, GameLaunchOptions, LightingQualityPreset, LightmapQualityPreset, LookRequest,
-    NativeCompileProfile, PlayRequest, PropIndirectMode,
+    FindQuery, GameLaunchOptions, HeightmapOptions, LightingQualityPreset, LightmapQualityPreset,
+    LookRequest, NativeCompileProfile, PlayRequest, PropIndirectMode,
 };
 use rmcp::model::{JsonObject, Tool};
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "find",
-            "Search blocks/entities/chalk, raycast, or sample surface.",
+            "Search by name, class, keyvalue, material or connection (q) or near at; id = all details; or raycast, sample surface.",
             schema_obj(json!({
                 "type": "object",
                 "properties": {
@@ -34,13 +34,13 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "id": { "type": "string" },
                     "q": { "type": "string" },
                     "kind": { "type": "string", "enum": ["block", "entity", "chalk"] },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
-                    "offset": { "type": "integer", "minimum": 0 },
-                    "from": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
-                    "dir": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
-                    "to": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "limit": { "type": "integer" },
+                    "offset": { "type": "integer" },
+                    "from": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
+                    "dir": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
+                    "to": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
                     "at": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
-                    "max_dist": { "type": "number", "minimum": 1 },
+                    "max_dist": { "type": "number" },
                     "include_tools": { "type": "boolean" }
                 },
                 "additionalProperties": false
@@ -48,11 +48,11 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "describe",
-            "Docs for a command, entity class, or texture (name:\"all\" lists topics).",
+            "Docs for a command or class; file search by words (\"wood crate\"); name:\"all\" lists.",
             schema_obj(json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["command", "entity", "texture"] },
+                    "kind": { "type": "string", "enum": ["command", "entity", "texture", "model", "sound", "soundscape", "particle"] },
                     "name": { "type": "string" }
                 },
                 "required": ["kind", "name"],
@@ -88,16 +88,17 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "file",
-            "New, new_empires, open, save .mapire project, or import/export VMF.",
+            "New, open, save; rescue maps (.bsp .gma .wad#MAP01 .grp .map); VMF or heightmap in/out (options: describe(command,\"import_heightmap\")).",
             schema_obj(json!({
                 "type": "object",
                 "properties": {
                     "op": {
                         "type": "string",
-                        "enum": ["new", "new_empires", "open", "save", "export_vmf", "import_vmf"]
+                        "enum": ["new", "new_empires", "open", "save", "export_vmf", "import_vmf", "rescue", "export_heightmap", "import_heightmap"]
                     },
                     "path": { "type": "string" },
-                    "starter": { "type": "string", "description": "new_empires: flat|highlands|alpine|canyon|coast|islands|mesa|fortress[:small|medium|large|huge][:noon|overcast|dusk|desert][:seed][:props=none|few|many]" }
+                    "starter": { "type": "string", "description": "new_empires: flat|highlands|alpine|canyon|coast|islands|mesa|fortress[:small|medium|large|huge][:noon|overcast|dusk|desert][:seed][:props=none|few|many]" },
+                    "terrain": { "type": "object" }
                 },
                 "required": ["op"],
                 "additionalProperties": false
@@ -105,7 +106,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "play",
-            "Compile & launch Empires (lighting_preset/lightmap_preset/AO/soft_sun).",
+            "Compile & launch Empires; deploy:false keeps it out of the game folder.",
             schema_obj(json!({
                 "type": "object",
                 "properties": {
@@ -117,6 +118,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "prop_ambient": { "type": "boolean" },
                     "prop_indirect_mode": { "type": "string" },
                     "launch": { "type": "boolean" },
+                    "deploy": { "type": "boolean" },
                     "vbsp_only": { "type": "boolean" },
                     "hotpatch_entities": { "type": "boolean" },
                     "auto_pak": { "type": "boolean" },
@@ -124,8 +126,8 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "vvis_flags": { "type": "string" },
                     "vrad_flags": { "type": "string" },
                     "display_mode": { "type": "string", "enum": ["steam_default", "windowed", "borderless", "fullscreen"] },
-                    "width": { "type": "integer", "minimum": 320, "maximum": 16384 },
-                    "height": { "type": "integer", "minimum": 320, "maximum": 16384 },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
                     "extra_launch_args": { "type": "string" },
                     "prefer_steam": { "type": "boolean" }
                 },
@@ -139,10 +141,10 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "view": { "type": "string", "enum": ["perspective", "top", "front", "side", "quad", "contact_sheet"] },
-                    "from": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
-                    "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
-                    "width": { "type": "integer", "minimum": 64, "maximum": 4096 },
-                    "height": { "type": "integer", "minimum": 64, "maximum": 4096 },
+                    "from": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
+                    "at": { "type": "array", "items": { "type": "number" }, "minItems": 3 },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
                     "out_path": { "type": "string" },
                     "show_chalk": { "type": "boolean" }
                 },
@@ -156,7 +158,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "focus": { "type": "string", "enum": ["rules", "terrain", "tactics", "economy", "io", "rescue", "optimization", "all"] },
-                    "target_players": { "type": "integer", "minimum": 2, "maximum": 64 },
+                    "target_players": { "type": "integer" },
                     "structural_grid_hu": { "type": "integer", "enum": [0, 16, 32, 64] },
                     "auto_fix": { "type": "boolean" },
                     "sim_target": { "type": "string" },
@@ -207,7 +209,7 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
             }
             let parsed: DescribeArgs = serde_json::from_value(args_val).map_err(|e| {
                 format!(
-                    "invalid `describe` arguments: {e}. Expected: {{\"kind\":\"command|entity|texture\",\"name\":\"...\"}}"
+                    "invalid `describe` arguments: {e}. Expected: {{\"kind\":\"command|entity|texture|model|sound|soundscape|particle\",\"name\":\"...\"}}"
                 )
             })?;
             Ok(ToolRequest::Describe {
@@ -253,16 +255,19 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
                 path: Option<String>,
                 #[serde(default)]
                 starter: Option<String>,
+                #[serde(default)]
+                terrain: Option<HeightmapOptions>,
             }
             let parsed: FileArgs = serde_json::from_value(args_val).map_err(|e| {
                 format!(
-                    "invalid `file` arguments: {e}. Expected: {{\"op\":\"new|new_empires|open|save|export_vmf|import_vmf\",\"path\":\"...\"}}"
+                    "invalid `file` arguments: {e}. Expected: {{\"op\":\"new|new_empires|open|save|export_vmf|import_vmf|rescue|export_heightmap|import_heightmap\",\"path\":\"...\"}}"
                 )
             })?;
             Ok(ToolRequest::File {
                 op: parsed.op,
                 path: parsed.path,
                 starter: parsed.starter,
+                terrain: parsed.terrain,
             })
         }
         "play" => {
@@ -285,6 +290,8 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
                 prop_indirect_mode: Option<PropIndirectMode>,
                 #[serde(default)]
                 launch: bool,
+                #[serde(default = "default_true_arg")]
+                deploy: bool,
                 #[serde(default)]
                 vbsp_only: bool,
                 #[serde(default)]
@@ -338,6 +345,7 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
                 },
                 auto_pak: parsed.auto_pak,
                 keep_projected_ground: false,
+                deploy: parsed.deploy,
                 launch: parsed.launch,
                 launch_options: GameLaunchOptions {
                     display_mode: parsed.display_mode,

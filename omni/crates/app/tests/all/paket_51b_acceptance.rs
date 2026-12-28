@@ -192,9 +192,9 @@ fn rest_budget_nine_brushes_above_fold_accesskit_and_glyph_safety_de_en() {
             ],
             ["Slope Angle", "Blend Material", "Apply"],
             [
-                "Selection -> Displacement",
-                "Subdivide (Smooth)",
-                "Stitch Seams",
+                "Turn Block into Terrain",
+                "Make Finer",
+                "Close Seams",
                 "Insert 3D Cave",
                 "Seal Backsides",
             ],
@@ -215,9 +215,9 @@ fn rest_budget_nine_brushes_above_fold_accesskit_and_glyph_safety_de_en() {
             ],
             ["Hang-Winkel", "Blend-Material", "Zuweisen"],
             [
-                "Auswahl -> Displacement",
-                "Subdivide (Glätten)",
-                "Nähte stitchen",
+                "Block in Gelände umwandeln",
+                "Feiner machen",
+                "Nähte schließen",
                 "3D-Höhle einfügen",
                 "Rückseite abdichten",
             ],
@@ -237,10 +237,15 @@ fn rest_budget_nine_brushes_above_fold_accesskit_and_glyph_safety_de_en() {
             assert!(h.query_by_label(lbl).is_some(), "missing `{lbl}` {lang:?}");
         }
         let shelf_top = h.query_by_label(shelf).expect("shelf").rect().top();
-        for lbl in actions {
-            let bot = h.query_by_label(lbl).expect(lbl).rect().bottom();
-            assert!(bot <= shelf_top + 1.0, "`{lbl}` {bot} > shelf {shelf_top}");
-        }
+        let fits = |h: &Harness<'static, HostState>, labels: &[&str]| {
+            for lbl in labels {
+                let bot = h.query_by_label(lbl).expect(lbl).rect().bottom();
+                assert!(bot <= shelf_top + 1.0, "`{lbl}` {bot} > shelf {shelf_top}");
+            }
+        };
+        // The two cave actions only show up together with the cave brush.
+        fits(&h, &actions[..3]);
+        assert!(h.query_by_label(actions[3]).is_none());
         h.state_mut().0.ui_state.terrain_sculpt.brush = SculptBrushKind::CaveCarve;
         h.run_steps(2);
         let seal_lbl = if lang == Lang::De {
@@ -249,6 +254,7 @@ fn rest_budget_nine_brushes_above_fold_accesskit_and_glyph_safety_de_en() {
             "Auto Nodraw Seal"
         };
         assert!(h.query_by_label(seal_lbl).is_some());
+        fits(&h, &actions);
         assert_no_banned_glyphs(&h, "CaveCarve");
     }
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use glam::DVec3;
-use omni_map::{Entity, IoConnection, Map};
+use omni_map::{Block, Entity, IoConnection, Map};
 use serde::{Deserialize, Serialize};
 
 use crate::bsp_decompile_disp::build_displacement_block;
@@ -24,9 +24,13 @@ use crate::bsp_decompile_geom::{
 };
 use crate::bsp_decompile_lumps::{collect_bmodel_brush_indices, parse_bsp_lumps};
 use crate::bsp_decompile_pak::BspMaterialResolver;
+use crate::bsp_decompile_sight::{is_portal_brush, restore_sight_blockers};
+use crate::goldsource_level::is_goldsource;
 use crate::vmf::{VmfError, write_vmf};
 use crate::vpk::AssetError;
 
+/// Objects the compiler adds on its own. It adds them again, and the game does not know them all.
+const MADE_BY_COMPILER: &[&str] = &["info_ladder", "info_overlay_accessor"];
 const WORLDSPAWN_STRIP_KEYS: &[&str] = &["world_mins", "world_maxs"];
 
 /// Configuration toggles for Source BSP -> VMF decompilation.
@@ -79,6 +83,14 @@ pub struct BspDecompileStats {
     pub elapsed_ms: f64,
 }
 
+/// What a compiled map remembers about the picture of a material, even if the file is gone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct BspMaterialLook {
+    /// Average color, linear.
+    pub color: [f32; 3],
+    pub size: [u32; 2],
+}
+
 /// Outcome of writing a decompiled `.vmf` (plus optional extracted custom pakfile assets).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BspDecompileResult {
@@ -87,6 +99,8 @@ pub struct BspDecompileResult {
     pub stats: BspDecompileStats,
     pub warnings: Vec<String>,
     pub extracted_assets_dir: Option<PathBuf>,
+    /// By name in small letters.
+    pub material_looks: BTreeMap<String, BspMaterialLook>,
 }
 
 /// Return the canonical deterministic `<map>_decompiled.vmf` path for `bsp_path`.
@@ -102,12 +116,13 @@ pub fn default_decompiled_vmf_path(bsp_path: &Path, target_dir: Option<&Path>) -
     out_dir.join(format!("{stem}_decompiled.vmf"))
 }
 
-struct DecompileOutput {
-    map: Map,
-    stats: BspDecompileStats,
-    warnings: Vec<String>,
-    pakfile: BTreeMap<String, Vec<u8>>,
-    resolver: BspMaterialResolver,
+pub(crate) struct DecompileOutput {
+    pub map: Map,
+    pub stats: BspDecompileStats,
+    pub warnings: Vec<String>,
+    pub pakfile: BTreeMap<String, Vec<u8>>,
+    pub resolver: BspMaterialResolver,
+    pub material_looks: BTreeMap<String, BspMaterialLook>,
 }
 
 /// Decompile a compiled `.bsp` file into an in-memory [`Map`], stats, and warnings.
@@ -158,6 +173,7 @@ pub fn decompile_bsp_to_vmf(
         stats: out.stats,
         warnings: out.warnings,
         extracted_assets_dir,
+        material_looks: out.material_looks,
     })
 }
 
@@ -166,6 +182,12 @@ fn decompile_bsp_inner(
     opts: &BspDecompileOptions,
 ) -> Result<DecompileOutput, AssetError> {
     let bytes = fs::read(bsp_path)?;
+    if is_goldsource(&bytes) {
+        return crate::goldsource::restore(bsp_path, &bytes);
+    }
+    if crate::room_restore::is_room_map(&bytes) {
+        return crate::room_restore::restore(bsp_path, &bytes);
+    }
     let lumps = parse_bsp_lumps(&bytes)?;
     let mut warnings = lumps.warnings.clone();
     let mut mat_resolver = BspMaterialResolver::new(&lumps.pakfile, opts.fix_cubemap_textures);
@@ -193,6 +215,15 @@ fn decompile_bsp_inner(
         }
     }
 
+    let marked = |key: &str| {
+        let mut world = map.world_properties.iter();
+        world.any(|(k, v)| k.eq_ignore_ascii_case(key) && v.trim() != "0")
+    };
+    if marked("no_decomp") || marked("mapdecompile_protect") {
+        warnings
+            .push("The author asks not to restore this map; ask them before you use it.".into());
+    }
+
     let ws_brush_idxs = lumps
         .models
         .first()
@@ -207,12 +238,17 @@ fn decompile_bsp_inner(
     };
     let mut skipped_brushes = 0usize;
     let mut detail_recs: Vec<ReconstructedBrush> = Vec::new();
+    let mut portal_recs: Vec<ReconstructedBrush> = Vec::new();
 
     for bi in ws_brush_idxs {
         let Some(rec) = reconstruct_brush(&lumps, bi, DVec3::ZERO) else {
             skipped_brushes += 1;
             continue;
         };
+        if is_portal_brush(rec.contents) {
+            portal_recs.push(rec);
+            continue;
+        }
         let prelim: Vec<String> = rec
             .faces
             .iter()
@@ -302,7 +338,7 @@ fn decompile_bsp_inner(
 
     for raw_ent in &lumps.entities {
         let cls = entity_class(raw_ent);
-        if cls.is_empty() || cls == "worldspawn" {
+        if cls.is_empty() || cls == "worldspawn" || MADE_BY_COMPILER.contains(&cls.as_str()) {
             continue;
         }
         let model_idx = find_prop_ci(raw_ent, "model")
@@ -353,6 +389,33 @@ fn decompile_bsp_inner(
         map.entities.push(ent);
     }
 
+    let portal_blocks = portal_recs
+        .iter()
+        .enumerate()
+        .map(|(i, rec)| {
+            build_block_from_brush(
+                format!("p_{}", i + 1),
+                rec,
+                "func_areaportal",
+                DVec3::ZERO,
+                &lumps,
+                &mut mat_resolver,
+                &face_index,
+                &mut next_side_id,
+                &mut face_to_side_id,
+                opts.restore_tool_materials,
+            )
+            .0
+        })
+        .collect();
+    restore_sight_blockers(
+        &mut map,
+        &lumps,
+        portal_blocks,
+        &mut next_side_id,
+        &mut warnings,
+    );
+
     if opts.include_static_props {
         stats.static_props = emit_static_props(&mut map, &lumps, &mut next_ent_id);
     }
@@ -368,6 +431,28 @@ fn decompile_bsp_inner(
     if opts.include_cubemaps {
         stats.cubemaps = emit_cubemaps(&mut map, &lumps, &mut next_ent_id);
     }
+    let mut material_looks = BTreeMap::new();
+    for data in &lumps.texdata {
+        let name = usize::try_from(data.string_table_id).ok();
+        let name = name.and_then(|id| lumps.texdata_strings.get(id));
+        if let Some(name) = name {
+            let name = mat_resolver.resolve(Some(name)).to_ascii_lowercase();
+            material_looks.entry(name).or_insert(data.look);
+        }
+    }
+
+    // One broken block would keep the whole map from opening.
+    let mut keep_whole = |blocks: &mut Vec<Block>| {
+        let before = blocks.len();
+        blocks.retain(|block| block.reconstruct().is_ok());
+        skipped_brushes += before - blocks.len();
+    };
+    keep_whole(&mut map.blocks);
+    map.entities.retain_mut(|ent| {
+        let had_blocks = !ent.blocks.is_empty();
+        keep_whole(&mut ent.blocks);
+        !had_blocks || !ent.blocks.is_empty()
+    });
     if skipped_brushes > 0 {
         warnings.push(format!(
             "Skipped {skipped_brushes} degenerate BSP brush(es)."
@@ -377,6 +462,7 @@ fn decompile_bsp_inner(
     stats.entities = map.entities.len();
     stats.cubemap_materials_fixed = mat_resolver.fixed_count;
     Ok(DecompileOutput {
+        material_looks,
         map,
         stats,
         warnings,

@@ -1,11 +1,13 @@
+use std::io::Write;
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+
 use crate::error::ViewError;
 
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-const MAX_DEFLATE_BLOCK: usize = 65_535;
-const ADLER_MOD: u32 = 65_521;
 
-/// Encodes an RGBA8 image into a valid PNG byte stream using pure `std`
-/// (uncompressed zlib stored blocks + IEEE CRC32 + RFC 1950 Adler-32).
+/// Encodes an RGBA8 image into a compressed PNG byte stream.
 pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, ViewError> {
     if width == 0 || height == 0 {
         return Err(ViewError::InvalidDimensions { width, height });
@@ -26,16 +28,16 @@ pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
         )));
     }
 
-    // Build raw scanlines: filter byte 0x00 + RGBA row.
+    // Raw scanlines: filter byte + filtered RGBA row.
     let raw_len = (row_bytes + 1) * (height as usize);
     let mut raw = Vec::with_capacity(raw_len);
     for y in 0..(height as usize) {
-        raw.push(0u8);
         let start = y * row_bytes;
-        raw.extend_from_slice(&rgba[start..start + row_bytes]);
+        let above = (y > 0).then(|| &rgba[start - row_bytes..start]);
+        push_filtered_row(&mut raw, &rgba[start..start + row_bytes], above);
     }
 
-    let zlib = wrap_zlib_stored(&raw);
+    let zlib = compress_zlib(&raw)?;
 
     let mut out = Vec::with_capacity(PNG_SIGNATURE.len() + 25 + zlib.len() + 24);
     out.extend_from_slice(&PNG_SIGNATURE);
@@ -54,29 +56,43 @@ pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
     Ok(out)
 }
 
-fn wrap_zlib_stored(raw: &[u8]) -> Vec<u8> {
-    let block_count = raw.len().div_ceil(MAX_DEFLATE_BLOCK).max(1);
-    let mut out = Vec::with_capacity(2 + raw.len() + block_count * 5 + 4);
-    // Zlib header: CMF = 0x78 (deflate, 32K window), FLG = 0x01 (check bits: (0x7801 % 31) == 0).
-    out.push(0x78);
-    out.push(0x01);
+/// Writes one scanline with the PNG filter that leaves the smallest numbers behind.
+fn push_filtered_row(raw: &mut Vec<u8>, row: &[u8], above: Option<&[u8]>) {
+    const BPP: usize = 4;
+    let filtered = |filter: u8| -> Vec<u8> {
+        row.iter()
+            .enumerate()
+            .map(|(i, &value)| {
+                let left = if i >= BPP { row[i - BPP] } else { 0 };
+                let up = above.map_or(0, |r| r[i]);
+                match filter {
+                    1 => value.wrapping_sub(left),
+                    2 => value.wrapping_sub(up),
+                    _ => value,
+                }
+            })
+            .collect()
+    };
+    let cost = |bytes: &[u8]| -> u64 {
+        bytes
+            .iter()
+            .map(|&b| u64::from(b.min(b.wrapping_neg())))
+            .sum()
+    };
+    let (filter, best) = (0u8..=2)
+        .map(|filter| (filter, filtered(filter)))
+        .min_by_key(|(_, bytes)| cost(bytes))
+        .unwrap_or_else(|| (0, row.to_vec()));
+    raw.push(filter);
+    raw.extend_from_slice(&best);
+}
 
-    let mut pos = 0usize;
-    while pos < raw.len() {
-        let len = (raw.len() - pos).min(MAX_DEFLATE_BLOCK);
-        let is_final = pos + len >= raw.len();
-        out.push(if is_final { 0x01 } else { 0x00 });
-        let len_u16 = len as u16;
-        let nlen_u16 = !len_u16;
-        out.extend_from_slice(&len_u16.to_le_bytes());
-        out.extend_from_slice(&nlen_u16.to_le_bytes());
-        out.extend_from_slice(&raw[pos..pos + len]);
-        pos += len;
-    }
-
-    let adler = adler32(raw);
-    out.extend_from_slice(&adler.to_be_bytes());
-    out
+fn compress_zlib(raw: &[u8]) -> Result<Vec<u8>, ViewError> {
+    let mut encoder = ZlibEncoder::new(Vec::with_capacity(raw.len() / 4), Compression::new(6));
+    encoder
+        .write_all(raw)
+        .and_then(|()| encoder.finish())
+        .map_err(|err| ViewError::Render(format!("compress PNG: {err}")))
 }
 
 fn write_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
@@ -99,15 +115,4 @@ pub(crate) fn crc32_chunk(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
         }
     }
     !crc
-}
-
-/// Computes RFC 1950 Adler-32 checksum over raw scanline bytes.
-pub(crate) fn adler32(data: &[u8]) -> u32 {
-    let mut s1 = 1u32;
-    let mut s2 = 0u32;
-    for &byte in data {
-        s1 = (s1 + u32::from(byte)) % ADLER_MOD;
-        s2 = (s2 + s1) % ADLER_MOD;
-    }
-    (s2 << 16) | s1
 }

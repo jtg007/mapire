@@ -13,6 +13,7 @@ use rmcp::transport::IntoTransport;
 use crate::backend::McpBackend;
 use crate::error::McpBridgeError;
 use crate::protocol::SERVER_INSTRUCTIONS;
+use crate::slim::slim_answer;
 use crate::tools::{parse_tool_call, tool_definitions};
 
 /// `rmcp` 3.15 MCP server exposing Omni's 8 lean tools.
@@ -73,6 +74,7 @@ impl ServerHandler for OmniMcpServer {
                     .as_object_mut()
                     .and_then(|obj| obj.remove("png_base64"))
                     .and_then(|v| v.as_str().map(str::to_owned));
+                slim_answer(&mut value);
                 let text = serde_json::to_string(&value).map_err(|e| {
                     McpError::internal_error(format!("serialize tool response: {e}"), None)
                 })?;

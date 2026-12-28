@@ -1,6 +1,6 @@
 //! Paket 6.3b Acceptance Suite (`omni-app`):
 //! DE/EN invariants (`fixed_rest_controls == 25 <= 25`, zero banned glyphs, 100% AccessKit labels,
-//! fits `1280x720`), all 3 tabs of `"3D-Skybox, Atmosphäre & VIS"`, mutual exclusion + Escape +
+//! fits `1280x720`), all 3 tabs of `"Himmel, Wetter & Stimmung"`, mutual exclusion + Escape +
 //! `Ctrl+K`, end-to-end `Build3dSkyboxRing` + `ApplyAtmosphereFinish` + off-lock
 //! `StageDetailAndRadAssets` + live detail budget pill + `PlaceVisHelpers` +
 //! `PlaceRoofAwareWeather` + `PlaceRopeChain` + `PlaceTracktrain` + off-lock `ImportPanoramaPath`
@@ -196,15 +196,15 @@ fn rest_chrome_de_en_all_tabs_world_card_ctrl_k_and_mutual_exclusion() {
     for (lang, card_lbl, s1, s2, s3) in [
         (
             Lang::De,
-            "3D-Skybox, Atmosphäre & VIS",
-            "3D-Skybox, Atmosphäre & VIS",
+            "Himmel, Wetter & Stimmung",
+            "Himmel, Wetter & Stimmung",
             "3D-Skybox-Ring erzeugen",
             "VIS-Helper erzeugen",
         ),
         (
             Lang::En,
-            "3D Skybox, Atmosphere & VIS",
-            "3D Skybox, Atmosphere & VIS",
+            "Sky, Weather & Mood",
+            "Sky, Weather & Mood",
             "Build 3D Skybox Ring",
             "Place VIS Helpers",
         ),
@@ -425,6 +425,7 @@ fn end_to_end_ring_atmo_stage_vis_fx_panorama_custom_badge_and_undo() {
     // Switch to World tab and verify `CUSTOM` badge row is visible in skybox_picker!
     w63b_mut(&mut h).open = false;
     h.state_mut().0.ui_state.dock_tab = DockTab::World;
+    h.state_mut().0.ui_state.skybox_list_open = true;
     h.state_mut().0.ui_state.skybox_query = custom_sky.clone();
     h.run_steps(2);
     assert!(

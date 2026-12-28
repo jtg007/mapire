@@ -117,16 +117,14 @@ pub(crate) fn draw_material_picker_body(
         } else {
             format!("Apply to {} selected", sel_targets.len())
         };
-        if ui
-            .add(
-                egui::Button::new(RichText::new(btn_lbl).size(11.0).color(theme::PLAY_TEXT))
-                    .fill(theme::PLAY_BG)
-                    .stroke(Stroke::new(1.0, theme::PLAY_BORDER))
-                    .corner_radius(CornerRadius::same(5))
-                    .min_size(vec2(ui.available_width(), 26.0)),
-            )
-            .clicked()
-        {
+        let btn = ui.add(
+            egui::Button::new(RichText::new(&btn_lbl).size(11.0).color(theme::PLAY_TEXT))
+                .fill(theme::PLAY_BG)
+                .stroke(Stroke::new(1.0, theme::PLAY_BORDER))
+                .corner_radius(CornerRadius::same(5))
+                .min_size(vec2(ui.available_width(), 26.0)),
+        );
+        if crate::gui::help_tips::with_help_tip(btn, ui, &btn_lbl).clicked() {
             state.inspector_draft_material = state.active_material.clone();
             let face_sel = if state.edit_mode == EditMode::Face {
                 state.selected_face.map(FaceSelector::Index)

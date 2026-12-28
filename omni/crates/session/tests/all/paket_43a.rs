@@ -379,10 +379,14 @@ fn describe_and_reexports_cover_paket_43a() {
             .unwrap_or_else(|e| panic!("invalid example for `{cmd}`: {e}"));
     }
 
-    let err = parse_commands_json(&json!({"cmd": "unknown_43a"})).unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("paste_special"));
-    assert!(msg.contains("stamp_subtree"));
+    // A slightly wrong name leads to the real command.
+    for cmd in ["paste_special", "stamp_subtree"] {
+        let typo = &cmd[..cmd.len() - 1];
+        let msg = parse_commands_json(&json!([{"cmd": typo}]))
+            .expect_err("misspelled command must fail")
+            .to_string();
+        assert!(msg.contains(cmd), "no hint to `{cmd}`: {msg}");
+    }
 
     // Confirm re-exported types and helpers are reachable from omni_session.
     let _mode = ArrayCloneMode::Linear {

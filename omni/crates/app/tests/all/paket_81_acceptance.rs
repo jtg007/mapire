@@ -180,9 +180,9 @@ fn paket_81_de_en_invariants_shortcuts_and_quick_search() {
         h.state_mut().0.ui_state.settings.show_advanced = true;
         h.run();
         let card_lbl = if lang == Lang::De {
-            "3D-Kreide (M) & Agent-Vorschau"
+            "Notizen in der Karte (M)"
         } else {
-            "3D Chalk (M) & Agent Preview"
+            "Map Notes (M)"
         };
         assert!(
             h.query_by_label(card_lbl).is_some(),

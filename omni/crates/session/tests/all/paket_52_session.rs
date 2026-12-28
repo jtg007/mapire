@@ -286,9 +286,10 @@ fn load_custom_heightmap_pgm_and_insert_landscape() {
     assert_eq!(grid.width, 16);
     assert_eq!(grid.height, 16);
     assert_eq!(grid.samples_norm.len(), 256);
-    assert!((grid.samples_norm[0] - 0.0).abs() < 1e-6);
-    assert!((grid.samples_norm[15] - (180.0 / 255.0)).abs() < 1e-5);
-    assert!((grid.samples_norm[255] - 1.0).abs() < 1e-6);
+    // The bottom row of a picture is the south of the map, where terrain rows start.
+    assert!((grid.samples_norm[0] - (75.0 / 255.0)).abs() < 1e-5);
+    assert!((grid.samples_norm[15] - 1.0).abs() < 1e-6);
+    assert!((grid.samples_norm[255] - (180.0 / 255.0)).abs() < 1e-5);
 
     let missing_err = load_custom_heightmap_from_path(&dir.path().join("missing.pgm"));
     assert!(missing_err.is_err());

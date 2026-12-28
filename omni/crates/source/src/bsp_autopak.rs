@@ -21,6 +21,7 @@ use crate::mdl::parse_mdl_header;
 use crate::particle_pack::scan_map_particles;
 use crate::soundscape_pack::{scan_level_sounds, scan_soundscapes};
 use crate::vpk::{AssetError, is_safe_rel_asset_path, normalize_vpk_path};
+use crate::vtf_thumbnail::add_missing_thumbnail;
 
 pub use crate::bsp_autopak_scan::extract_vmt_asset_refs;
 
@@ -123,6 +124,14 @@ pub fn auto_pack_bsp(req: &AutoPakRequest) -> Result<AutoPakReport, AssetError> 
         scan_soundscapes(&map_stem, &entities, &mut collector);
         scan_level_sounds(&map_stem, &mut collector);
         scan_map_particles(&map_stem, &mut collector);
+    }
+
+    for (rel, data) in &mut collector.packed {
+        if rel.ends_with(".vtf")
+            && let Some(complete) = add_missing_thumbnail(data)
+        {
+            *data = complete;
+        }
     }
 
     let mut pakfile_bytes = lumps[LUMP_PAKFILE].length as usize;

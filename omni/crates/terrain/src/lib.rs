@@ -10,6 +10,7 @@ mod erosion;
 mod ground_props;
 mod heightfield;
 mod landscape;
+mod natural;
 mod noise;
 mod overhangs;
 mod pads;
@@ -41,6 +42,7 @@ pub use landscape::{
     ResolvedPocket, apply_cliff_overhangs, apply_prefab_pockets, build_landscape_layer,
     carve_ramps_and_corridors, generate_landscape_heightfield, heightfield_from_custom_grid,
 };
+pub use natural::{rock_share, weather};
 pub use noise::{SeededRng, fbm_2d, ridged_alpine_2d, value_noise_2d};
 pub use roads::{
     MAX_EMPIRES_VEHICLE_GRADE_DEG, MIN_EMPIRES_TANK_ROAD_WIDTH_HU, RoadSample, RoadSpline,

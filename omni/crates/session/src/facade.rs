@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::chalk_81::{ChalkAuthor, ChalkKind, ChalkMarker};
+use crate::command_hints::explain_command_error;
 use crate::describe::expected_command_shape;
 use crate::error::SessionError;
+use crate::facade_find::{add_connections, connection_matches, keep_near};
 use crate::spatial_81_ops::FindMode;
 use crate::storage::{MIN_SAFE_FOG_FARZ, ProjectMetadata};
 
@@ -135,6 +137,16 @@ pub struct FindItem {
     pub materials: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, String>,
+    /// Outgoing connections in the form `set_connections` takes: all with `id`, else those that
+    /// match `q`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<Value>,
+    /// With `id`: `source.Output > Input` of the connections that lead here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub called_by: Vec<String>,
+    /// Distance from `at` to the object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dist: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,17 +210,13 @@ pub(crate) fn parse_indexed_commands(
         match serde_json::from_value::<Command>(item.clone()) {
             Ok(cmd) => parsed.push(cmd),
             Err(err) => {
-                let expected = cmd_name
-                    .as_deref()
-                    .and_then(expected_command_shape)
-                    .or(Some(
-                        r#"{"cmd":"room|block|object|set|texture|move|rename|delete|rotate|duplicate|extrude_face|clip_block|fit_texture|deform_block|flip|tie_to_entity|move_to_world|hollow|stamp_opening|convex_merge|snap_vertices|align|distribute|center_origins|arch_shape|polygon_block|build_recipe|face_edit|wrap_face_uv|surface_op|batch_set|convert_dynamic_lights|set_connections|visgroup_op|set_cordon|paste_special|stamp_subtree|chalk|undo|redo", ...}"#,
-                    ));
+                let (message, known) = explain_command_error(item, &err.to_string());
+                let expected = cmd_name.as_deref().and_then(expected_command_shape);
                 return Err(SessionError::CommandJson {
                     index: Some(idx),
                     cmd: cmd_name,
-                    message: err.to_string(),
-                    expected,
+                    message,
+                    expected: expected.filter(|_| known),
                 });
             }
         }
@@ -331,7 +339,9 @@ pub(crate) fn run_find_with_chalk(
     if query.kind.is_none() || query.kind == Some(FindKind::Entity) {
         for entity in &map.entities {
             if matches_entity(entity, id_filter, text_filter.as_deref()) {
-                matches.push(entity_to_find_item(entity, detailed));
+                let mut item = entity_to_find_item(entity, detailed);
+                add_connections(&mut item, map, entity, text_filter.as_deref(), detailed);
+                matches.push(item);
             }
         }
     }
@@ -344,6 +354,7 @@ pub(crate) fn run_find_with_chalk(
         }
     }
 
+    keep_near(&mut matches, query);
     let total = matches.len();
     let offset = query.offset.unwrap_or(0).min(total);
     let mut page: Vec<FindItem> = matches.into_iter().skip(offset).take(limit).collect();
@@ -399,6 +410,7 @@ fn matches_entity(entity: &Entity, id_filter: Option<&str>, q: Option<&str>) -> 
             .properties
             .iter()
             .any(|(k, v)| k.to_ascii_lowercase().contains(q) || v.to_ascii_lowercase().contains(q))
+        || entity.connections.iter().any(|c| connection_matches(c, q))
 }
 
 fn block_to_find_item(block: &Block, detailed: bool) -> FindItem {
@@ -425,6 +437,9 @@ fn block_to_find_item(block: &Block, detailed: bool) -> FindItem {
         brush_count: None,
         materials,
         properties: BTreeMap::new(),
+        connections: Vec::new(),
+        called_by: Vec::new(),
+        dist: None,
     }
 }
 
@@ -453,6 +468,9 @@ fn entity_to_find_item(entity: &Entity, detailed: bool) -> FindItem {
         brush_count,
         materials: Vec::new(),
         properties,
+        connections: Vec::new(),
+        called_by: Vec::new(),
+        dist: None,
     }
 }
 
@@ -497,6 +515,9 @@ fn chalk_to_find_item(marker: &ChalkMarker) -> FindItem {
         brush_count: None,
         materials: Vec::new(),
         properties: BTreeMap::new(),
+        connections: Vec::new(),
+        called_by: Vec::new(),
+        dist: None,
     }
 }
 

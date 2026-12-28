@@ -2,6 +2,7 @@
 //! and full 3D rotated asymmetric OBB picking (point entities), using deduplicated owner ID tables.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use glam::DVec3;
 use omni_map::{Map, is_hidden_limit, is_overlay_or_decal};
@@ -112,6 +113,25 @@ impl ScenePicker {
         model_bounds: &BTreeMap<String, ([f32; 3], [f32; 3])>,
         pick_tool_brushes: bool,
     ) -> Self {
+        Self::build_with_model_meshes(
+            map,
+            hidden_ids,
+            model_bounds,
+            &BTreeMap::new(),
+            pick_tool_brushes,
+        )
+    }
+
+    /// Like [`ScenePicker::build_with_options`], refining `prop_static` / studio point-entity hits
+    /// against cached local-space model [`TriBvh`]s (`model_bvhs`, keyed like `model_bounds`) so
+    /// clicks through empty bounding-box air (e.g. beside a tree trunk) pass cleanly to objects behind.
+    pub fn build_with_model_meshes(
+        map: &Map,
+        hidden_ids: &BTreeSet<String>,
+        model_bounds: &BTreeMap<String, ([f32; 3], [f32; 3])>,
+        model_bvhs: &BTreeMap<String, Arc<TriBvh>>,
+        pick_tool_brushes: bool,
+    ) -> Self {
         let mut tris = Vec::new();
         let mut owner_ids = Vec::new();
         let mut tri_owners = Vec::new();
@@ -160,7 +180,7 @@ impl ScenePicker {
                 }
             } else if is_overlay_or_decal(entity) {
                 // Flat images never block a click; see `with_surface_images`.
-            } else if let Some(obb) = build_point_entity_obb(entity, model_bounds) {
+            } else if let Some(obb) = build_point_entity_obb(entity, model_bounds, model_bvhs) {
                 entity_obbs.push(obb);
             }
         }
@@ -256,6 +276,32 @@ impl ScenePicker {
         z_cutaway_max: Option<f64>,
     ) -> Option<DetailedPickHit> {
         self.pick_detailed_with_cut_z(ray, z_cutaway_max.filter(|z| z.is_finite()))
+    }
+
+    /// Raycasts ONLY against point entities / StudioMDL models strictly closer than `max_dist`,
+    /// used by the editor's screen-space thin-prop pick halo (lampposts, flagpoles, floodlights).
+    pub fn pick_point_entity_with_cutaway(
+        &self,
+        ray: Ray,
+        max_dist: f64,
+        z_cutaway_max: Option<f64>,
+    ) -> Option<PickHit> {
+        let dlen = ray.dir.length();
+        if !dlen.is_finite() || dlen <= 1e-9 || !max_dist.is_finite() || max_dist <= 0.0 {
+            return None;
+        }
+        let unit_ray = Ray {
+            origin: ray.origin,
+            dir: ray.dir / dlen,
+        };
+        let cut_z = z_cutaway_max.filter(|z| z.is_finite());
+        let (obb_idx, obb_t) = pick_obbs_ray(unit_ray, &self.entity_obbs, max_dist, cut_z)?;
+        let obb = &self.entity_obbs[obb_idx];
+        Some(PickHit::Entity {
+            entity_id: obb.entity_id.clone(),
+            distance: obb_t,
+            point: unit_ray.at(obb_t),
+        })
     }
 
     /// Picks the closest visible solid block face or entity below optional horizontal slice

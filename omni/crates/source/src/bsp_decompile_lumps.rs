@@ -4,9 +4,12 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 
+use crate::bsp_damaged::readable_bsp;
+use crate::bsp_decompile::BspMaterialLook;
 use crate::bsp_decompile_pak::{
     BspStaticProp, parse_dispinfos, parse_pakfile_zip, parse_static_props, parse_texdata_strings,
 };
+use crate::bsp_decompile_sight::{BspSightPolygon, parse_occluders, parse_portals};
 use crate::bsp_pak::{BspLumpDirEntry, parse_bsp_header};
 use crate::bsp_telemetry::parse_bsp_entities_from_bytes;
 use crate::vpk::AssetError;
@@ -18,17 +21,20 @@ pub(crate) const LUMP_NODES: usize = 5;
 pub(crate) const LUMP_TEXINFO: usize = 6;
 pub(crate) const LUMP_FACES: usize = 7;
 pub(crate) const LUMP_LEAFS: usize = 10;
+pub(crate) const LUMP_OCCLUSION: usize = 9;
 pub(crate) const LUMP_EDGES: usize = 12;
 pub(crate) const LUMP_SURFEDGES: usize = 13;
 pub(crate) const LUMP_MODELS: usize = 14;
 pub(crate) const LUMP_LEAFBRUSHES: usize = 17;
 pub(crate) const LUMP_BRUSHES: usize = 18;
 pub(crate) const LUMP_BRUSHSIDES: usize = 19;
+pub(crate) const LUMP_AREAPORTALS: usize = 21;
 pub(crate) const LUMP_DISPINFO: usize = 26;
 pub(crate) const LUMP_ORIGINALFACES: usize = 27;
 pub(crate) const LUMP_DISP_VERTS: usize = 33;
 pub(crate) const LUMP_GAME_LUMP: usize = 35;
 pub(crate) const LUMP_PAKFILE: usize = 40;
+pub(crate) const LUMP_PORTAL_CORNERS: usize = 41;
 pub(crate) const LUMP_CUBEMAPS: usize = 42;
 pub(crate) const LUMP_TEXDATA_STRING_DATA: usize = 43;
 pub(crate) const LUMP_TEXDATA_STRING_TABLE: usize = 44;
@@ -62,6 +68,7 @@ pub(crate) struct BspPlane {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BspTexData {
     pub string_table_id: i32,
+    pub look: BspMaterialLook,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -195,6 +202,8 @@ pub(crate) struct ParsedBspLumps {
     pub static_props: Vec<BspStaticProp>,
     pub cubemaps: Vec<BspCubemap>,
     pub overlays: Vec<BspOverlay>,
+    pub portals: Vec<BspSightPolygon>,
+    pub occluders: Vec<BspSightPolygon>,
     pub pakfile: BTreeMap<String, Vec<u8>>,
     pub warnings: Vec<String>,
 }
@@ -226,9 +235,10 @@ impl ParsedBspLumps {
 }
 
 pub(crate) fn parse_bsp_lumps(data: &[u8]) -> Result<ParsedBspLumps, AssetError> {
+    let (readable, mut warnings) = readable_bsp(data)?;
+    let data = readable.as_ref();
     let (version, lumps) = parse_bsp_header(data)?;
     let map_revision = read_i32(data, 8 + 64 * 16);
-    let mut warnings = Vec::new();
     let entities = parse_bsp_entities_from_bytes(data)?;
     let planes = parse_records(data, lumps[LUMP_PLANES], 20, "planes", |b| BspPlane {
         normal: DVec3::new(
@@ -240,6 +250,10 @@ pub(crate) fn parse_bsp_lumps(data: &[u8]) -> Result<ParsedBspLumps, AssetError>
     })?;
     let texdata = parse_records(data, lumps[LUMP_TEXDATA], 32, "texdata", |b| BspTexData {
         string_table_id: read_i32(b, 12),
+        look: BspMaterialLook {
+            color: [r_f32(b, 0), r_f32(b, 4), r_f32(b, 8)],
+            size: [read_i32(b, 16).max(0) as u32, read_i32(b, 20).max(0) as u32],
+        },
     })?;
     let texdata_strings = parse_texdata_strings(
         data,
@@ -256,18 +270,10 @@ pub(crate) fn parse_bsp_lumps(data: &[u8]) -> Result<ParsedBspLumps, AssetError>
     let nodes = parse_records(data, lumps[LUMP_NODES], 32, "nodes", |b| BspNode {
         children: [read_i32(b, 4), read_i32(b, 8)],
     })?;
-    let leaf_rec = if version == 19 && lumps[LUMP_LEAFS].version == 0 {
-        56
-    } else {
-        32
-    };
-    let leafs = parse_records(data, lumps[LUMP_LEAFS], leaf_rec, "leafs", |b| BspLeaf {
-        first_leaf_brush: read_u16(b, 24),
-        num_leaf_brushes: read_u16(b, 26),
-    })?;
     let leaf_brushes = parse_records(data, lumps[LUMP_LEAFBRUSHES], 2, "leafbrushes", |b| {
         read_u16(b, 0)
     })?;
+    let leafs = parse_leafs(data, lumps[LUMP_LEAFS], leaf_brushes.len())?;
     let texinfo = parse_records(data, lumps[LUMP_TEXINFO], 72, "texinfo", |b| BspTexInfo {
         s_vec: DVec3::new(
             f64::from(r_f32(b, 0)),
@@ -374,6 +380,8 @@ pub(crate) fn parse_bsp_lumps(data: &[u8]) -> Result<ParsedBspLumps, AssetError>
             basis_normal: [r_f32(b, 340), r_f32(b, 344), r_f32(b, 348)],
         }
     })?;
+    let portals = parse_portals(data, &lumps, &planes);
+    let occluders = parse_occluders(data, &lumps, &planes, &vertexes);
     let pakfile = parse_pakfile_zip(data, lumps[LUMP_PAKFILE], &mut warnings);
     Ok(ParsedBspLumps {
         version,
@@ -400,9 +408,38 @@ pub(crate) fn parse_bsp_lumps(data: &[u8]) -> Result<ParsedBspLumps, AssetError>
         static_props,
         cubemaps,
         overlays,
+        portals,
+        occluders,
         pakfile,
         warnings,
     })
+}
+
+/// Reads the areas of the map. Old maps store light with every area and have longer records; the
+/// version number is not reliable, so the length whose block numbers fit better is taken.
+fn parse_leafs(
+    data: &[u8],
+    lump: BspLumpDirEntry,
+    leaf_brush_count: usize,
+) -> Result<Vec<BspLeaf>, AssetError> {
+    let raw = raw_lump_slice(data, lump, "leafs")?;
+    let read = |record: usize| -> Vec<BspLeaf> {
+        raw.chunks_exact(record)
+            .map(|b| BspLeaf {
+                first_leaf_brush: read_u16(b, 24),
+                num_leaf_brushes: read_u16(b, 26),
+            })
+            .collect()
+    };
+    let share_that_fits = |leafs: &[BspLeaf]| {
+        let end = |l: &BspLeaf| usize::from(l.first_leaf_brush) + usize::from(l.num_leaf_brushes);
+        let fits = leafs.iter().filter(|l| end(l) <= leaf_brush_count);
+        fits.count() as f64 / leafs.len().max(1) as f64
+    };
+    let (short, long) = (read(32), read(56));
+    let whole = |record: usize| f64::from(u8::from(raw.len().is_multiple_of(record)));
+    let long_is_better = share_that_fits(&long) + whole(56) > share_that_fits(&short) + whole(32);
+    Ok(if long_is_better { long } else { short })
 }
 
 pub(crate) fn collect_bmodel_brush_indices(lumps: &ParsedBspLumps, headnode: i32) -> Vec<usize> {
@@ -459,11 +496,6 @@ pub(crate) fn lump_slice<'a>(
     name: &str,
 ) -> Result<&'a [u8], AssetError> {
     let slice = raw_lump_slice(data, lump, name)?;
-    if slice.len() >= 17 && &slice[0..4] == b"LZMA" {
-        return Err(AssetError::InvalidFormat(format!(
-            "compressed LZMA lump `{name}` unsupported"
-        )));
-    }
     if !slice.len().is_multiple_of(rec) {
         return Err(AssetError::InvalidFormat(format!(
             "BSP lump `{name}` len {} not multiple of {rec}",

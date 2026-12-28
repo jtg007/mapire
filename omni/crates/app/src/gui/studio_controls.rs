@@ -129,6 +129,7 @@ pub(crate) fn segmented_switch_named(
             };
             WidgetInfo::labeled(Role::Button, item.enabled, label)
         });
+        let resp = crate::gui::help_tips::with_help_tip(resp, ui, item.label);
 
         if ui.is_rect_visible(rect) {
             let p = ui.painter();
@@ -234,6 +235,7 @@ pub(crate) fn underline_tab_bar(
 
         let resp = ui.interact(rect, ui.make_persistent_id((id_salt, idx)), Sense::click());
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &accessible));
+        let resp = crate::gui::help_tips::with_help_tip(resp, ui, label);
 
         if ui.is_rect_visible(rect) {
             let p = ui.painter();
@@ -372,13 +374,9 @@ pub(crate) fn studio_search_bar(
             ui.make_persistent_id((id_salt, "clear")),
             Sense::click(),
         );
-        clear_resp.widget_info(|| {
-            WidgetInfo::labeled(
-                Role::Button,
-                true,
-                if de { "Suche leeren" } else { "Clear search" },
-            )
-        });
+        let clear_lbl = if de { "Suche leeren" } else { "Clear search" };
+        clear_resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, clear_lbl));
+        let clear_resp = clear_resp.on_hover_text(clear_lbl);
         if ui.is_rect_visible(clear_rect) {
             let p = ui.painter();
             if clear_resp.hovered() {

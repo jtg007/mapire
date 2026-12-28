@@ -13,8 +13,7 @@ use std::sync::Arc;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use omni_app::gui::{
-    DockTab, DressingTab, Lang, StudioHost, ToolKind, UiAction, UiAction52, UiAction53,
-    UiFrameMetrics,
+    DressingTab, Lang, StudioHost, ToolKind, UiAction, UiAction52, UiAction53, UiFrameMetrics,
 };
 use omni_mcp::LocalSessionBackend;
 use omni_session::{
@@ -73,16 +72,16 @@ fn assert_in_720p(rect: egui::Rect, label: &str) {
 fn paket_53_sheet_invariants_tabs_and_escape_de_en() {
     for (lang, de) in [(Lang::De, true), (Lang::En, false)] {
         let mut h = make_harness(Session::new_in_memory(), lang);
-        h.state_mut().0.ui_state.dock_tab = DockTab::World;
+        h.state_mut().0.ui_state.activate_tool(ToolKind::Terrain);
         h.run_steps(2);
         assert_eq!(h.state().2.fixed_rest_controls, EXPECTED_REST_CONTROLS);
         assert!(h.state().2.fixed_rest_controls <= 25);
 
-        // Open sheet from World tab card.
+        // Open the sheet from the Terrain tool.
         let card_lbl = if de {
-            "Straßen, Vegetation & Wasser"
+            "Straßen & Wasser"
         } else {
-            "Roads, Foliage & Water"
+            "Roads & Water"
         };
         h.get_by_label(card_lbl).click();
         h.run_steps(4);

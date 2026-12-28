@@ -81,7 +81,15 @@ pub fn draw_guardian_pill(
         );
     }
 
-    if resp.clicked() {
+    let shield_tip = match state.lang {
+        crate::gui::i18n::Lang::De => {
+            "Karten-Wächter: Prüft live auf Lecks, eingeklemmte Spawns, Empires-Regeln und freie Server-Plätze — mit 1-Klick-Reparatur!"
+        }
+        crate::gui::i18n::Lang::En => {
+            "Map Guardian: Continuously checks for leaks, stuck spawns, Empires rules, and free server slots — with 1-click Auto-Fix!"
+        }
+    };
+    if resp.on_hover_text(shield_tip).clicked() {
         state.show_guardian_popover = !state.show_guardian_popover;
     }
 
@@ -235,7 +243,9 @@ pub fn draw_guardian_popover(
                                 } else {
                                     Stroke::NONE
                                 });
-                                if ui.add(btn).clicked() {
+                                if crate::gui::help_tips::with_help_tip(ui.add(btn), ui, &label)
+                                    .clicked()
+                                {
                                     actions.push(UiAction::SetTargetPlayers(preset));
                                 }
                             }
@@ -320,7 +330,15 @@ pub fn draw_guardian_popover(
                                 } else {
                                     Stroke::NONE
                                 });
-                                if ui.add(btn).clicked() {
+                                let grid_tip = match state.lang {
+                                    crate::gui::i18n::Lang::De => {
+                                        "Struktur-Raster-Wächter: Warnt, wenn Hauptwände auf krummen Koordinaten liegen (saubere 16/32/64-HU-Wände verhindern Lecks und halten die Sichtberechnung schnell)."
+                                    }
+                                    crate::gui::i18n::Lang::En => {
+                                        "Structural Grid Guard: Warns when main world walls sit off-grid (keeping walls on 16/32/64 HU prevents micro-leaks and keeps visibility compiles fast)."
+                                    }
+                                };
+                                if ui.add(btn).on_hover_text(grid_tip).clicked() {
                                     actions.push(UiAction::SetStructuralGrid(preset));
                                 }
                             }
@@ -341,6 +359,14 @@ pub fn draw_guardian_popover(
             } else {
                 1.0
             };
+            let edict_tip = match state.lang {
+                crate::gui::i18n::Lang::De => {
+                    "Statische Edicts = Netzwerk-Objektplätze, die deine Karte schon zu Rundenstart belegt (Source stürzt über 2048 ab!). Deko-Modelle (prop_static), Detail-Blöcke (func_detail) und feste Lampen kosten 0 Plätze!"
+                }
+                crate::gui::i18n::Lang::En => {
+                    "Static Edicts = networked entity slots used at round start (Source hard-crashes past 2048!). Static props, func_detail blocks, and baked lights cost 0 slots!"
+                }
+            };
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
@@ -349,14 +375,16 @@ pub fn draw_guardian_popover(
                     ))
                     .size(12.0)
                     .color(theme::TEXT),
-                );
+                )
+                .on_hover_text(edict_tip);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{} {}", h.max_edicts, s.guardian_engine_cap))
                             .monospace()
                             .size(11.0)
                             .color(theme::TEXT_SUBTLE),
-                    );
+                    )
+                    .on_hover_text(edict_tip);
                 });
             });
             ui.add_space(4.0);
@@ -405,8 +433,8 @@ pub fn draw_guardian_popover(
                 } else {
                     s.guardian_autofix.to_owned()
                 };
-                if draw_autofix_cta_button(ui, content_w, &fix_label, safe_fix_count > 0).clicked()
-                {
+                let cta = draw_autofix_cta_button(ui, content_w, &fix_label, safe_fix_count > 0);
+                if crate::gui::help_tips::with_help_tip(cta, ui, &fix_label).clicked() {
                     actions.push(UiAction::GuardianAutoFix);
                 }
                 ui.add_space(8.0);

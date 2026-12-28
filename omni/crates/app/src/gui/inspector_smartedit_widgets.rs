@@ -29,6 +29,8 @@ pub(crate) fn draw_color_header(
     id_salt: &str,
     lbl_id: egui::Id,
     prop_key: &str,
+    tooltip: &str,
+    de: bool,
     buf: &mut String,
     committed_val: &str,
     hint_placeholder: Option<&str>,
@@ -48,6 +50,11 @@ pub(crate) fn draw_color_header(
     );
     let scope = target_scope(targets);
     let open_id = color_state_id("smartedit_col_open", id_salt, &scope, prop_key);
+    let sresp = sresp.on_hover_text(if de {
+        "Farbfeld: Klick blendet die Hex-Farbeingabe (#RRGGBB) ein oder aus."
+    } else {
+        "Color swatch: Click to toggle Hex color code input (#RRGGBB)."
+    });
     if sresp.clicked() {
         let cur = ui
             .ctx()
@@ -62,6 +69,11 @@ pub(crate) fn draw_color_header(
         te = te.hint_text(ph);
     }
     let resp = ui.add(te).labelled_by(lbl_id);
+    let resp = if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    };
     if resp.lost_focus() && *buf != committed_val {
         actions.push(UiAction::ApplyCommands(vec![commit_props_command(
             targets,
@@ -223,6 +235,7 @@ pub(crate) fn draw_angle_header(
     lbl_id: egui::Id,
     label: &str,
     prop_key: &str,
+    tooltip: &str,
     buf: &mut String,
     committed_val: &str,
     hint_placeholder: Option<&str>,
@@ -238,6 +251,11 @@ pub(crate) fn draw_angle_header(
         format!("{label} Compass")
     };
     resp.widget_info(|| WidgetInfo::labeled(Role::Slider, true, &compass_lbl));
+    let resp = resp.on_hover_text(if de {
+        "Richtungs-Kompass: Klicken oder ziehen dreht in 15°-Schritten · Strg halten = 1° genau."
+    } else {
+        "Direction compass: Click or drag to aim in 15° steps · Hold Ctrl for fine 1° aiming."
+    });
     let center = rect.center();
     let radius = 12.0;
     if ui.is_rect_visible(rect) {
@@ -311,6 +329,11 @@ pub(crate) fn draw_angle_header(
         te = te.hint_text(ph);
     }
     let t_resp = ui.add(te).labelled_by(lbl_id);
+    let t_resp = if tooltip.is_empty() {
+        t_resp
+    } else {
+        t_resp.on_hover_text(tooltip)
+    };
     if t_resp.lost_focus() && *buf != committed_val {
         actions.push(UiAction::ApplyCommands(vec![commit_props_command(
             targets,
@@ -331,11 +354,29 @@ pub(crate) fn draw_angle_pitch_chips(
 ) {
     ui.horizontal(|ui| {
         ui.add_space(4.0);
-        for (lbl, val) in [
-            (if de { "Hoch" } else { "Up" }, "-90 0 0"),
-            (if de { "Runter" } else { "Down" }, "90 0 0"),
+        for (lbl, val, tip) in [
+            (
+                if de { "Hoch" } else { "Up" },
+                "-90 0 0",
+                if de {
+                    "Senkrecht nach oben richten (-90 0 0) — z. B. für Hubtore oder Bodenstrahler."
+                } else {
+                    "Aim/move straight up (-90 0 0) — e.g. vertical blast doors or uplights."
+                },
+            ),
+            (
+                if de { "Runter" } else { "Down" },
+                "90 0 0",
+                if de {
+                    "Senkrecht nach unten richten (90 0 0) — z. B. für Deckenstrahler oder Senktore."
+                } else {
+                    "Aim/move straight down (90 0 0) — e.g. ceiling spotlights or drop gates."
+                },
+            ),
         ] {
-            if ui.small_button(lbl).clicked() && (*buf != val || committed_val != val) {
+            if ui.small_button(lbl).on_hover_text(tip).clicked()
+                && (*buf != val || committed_val != val)
+            {
                 *buf = val.to_owned();
                 if committed_val != val {
                     actions.push(UiAction::ApplyCommands(vec![commit_props_command(
@@ -460,6 +501,11 @@ pub(crate) fn draw_targetname_controls(
         combo
             .response
             .widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, &list_label));
+        combo.response.on_hover_text(if de {
+            "Aus vorhandenen benannten Objekten in dieser Karte auswählen."
+        } else {
+            "Pick from existing named objects in this map."
+        });
 
         let btn = egui::Button::new(RichText::new("Pipette").size(10.0).color(if active {
             theme::PLAY_TEXT
@@ -479,7 +525,12 @@ pub(crate) fn draw_targetname_controls(
                 theme::BORDER_INPUT
             },
         ));
-        if ui.add(btn).clicked() {
+        let pip_tip = if de {
+            "3D-Pipette: Klicke ein Objekt direkt im 3D-Fenster an, um seinen Namen automatisch einzutragen (Esc bricht ab)."
+        } else {
+            "3D Eyedropper: Click an object directly in the 3D view to fill in its name automatically (Esc cancels)."
+        };
+        if ui.add(btn).on_hover_text(pip_tip).clicked() {
             actions.push(UiAction::StartTargetnamePipette {
                 targets: targets.to_vec(),
                 key: prop_key.to_owned(),

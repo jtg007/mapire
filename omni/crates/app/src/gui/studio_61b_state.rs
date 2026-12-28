@@ -15,7 +15,7 @@ pub const SEARCH_TOGGLE_EMPIRES_TOOLS_ID: &str = "__omni_61b:toggle_empires_tool
 pub const SEARCH_RESTRICT_ROOFS_ID: &str = "__omni_61b:restrict_roofs";
 pub const SEARCH_COMMANDER_SWITCH_ID: &str = "__omni_61b:commander_switch";
 
-/// Active tab inside the non-modal Empires Build Grid & Templates sheet.
+/// Active tab inside the non-modal Build Sites & Templates sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Empires61bTab {
     #[default]
@@ -152,9 +152,9 @@ pub fn push_61b_search_hits(q: &str, de: bool, hits: &mut Vec<SearchHit>) {
     let entries = [
         (
             if de {
-                "Empires-Bauraster & Vorlagen"
+                "Bauplätze & Vorlagen"
             } else {
-                "Empires Build Grid & Templates"
+                "Build Sites & Templates"
             },
             if de {
                 "Heatmap, 57 Vorlagen, Camo"

@@ -73,7 +73,10 @@ fn water_non_top_faces_without_nodraw_emit_error() {
         (Severity::Error, CheckCategory::SourceBudgets)
     );
     assert_eq!(f.target_ids, ["bad_water", "bad_ent_water"]);
-    assert_eq!(f.fix, None);
+    assert!(matches!(
+        f.fix,
+        Some(omni_checks::SuggestedFix::NodrawWaterSides { .. })
+    ));
     assert!(f.message_en.contains("TOOLSNODRAW") && f.message_de.contains("TOOLSNODRAW"));
     assert!(
         !report

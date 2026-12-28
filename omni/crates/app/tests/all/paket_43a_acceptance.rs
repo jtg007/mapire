@@ -407,6 +407,8 @@ fn z_cutaway_fly_speed_and_camera_bookmarks() {
         .cameras
         .get_mut(omni_view::ViewKind::Perspective3D)
         .position = DVec3::new(-999.0, -999.0, 50.0);
+    h.get_by_label("Tower").scroll_to_me();
+    h.run_steps(8);
     h.get_by_label("Tower").click();
     h.run_steps(1);
     let pos = h

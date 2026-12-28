@@ -35,6 +35,8 @@ mod disp_structure_stitch;
 mod disp_vmf;
 mod disp_water;
 mod economy;
+mod empires_base_room;
+mod empires_base_room_plan;
 mod empires_build_geom;
 mod empires_build_grid;
 mod empires_build_scene;
@@ -45,14 +47,21 @@ mod error;
 mod face_uv;
 mod flat_floor;
 mod flat_ground_faces;
+mod foreign_commander;
+mod foreign_map;
+mod foreign_match;
+mod foreign_sides;
 mod geometry;
 mod glb_collision;
 mod glb_collision_hull;
+mod ground_grid;
 mod ground_layers;
+mod height_image;
 mod hill_blockers;
 mod hill_limits;
 mod hotspot_uv;
 mod label_letters;
+mod leak_gaps;
 mod lightmap_budget;
 mod lightmap_smooth;
 mod map_opt_audit;
@@ -93,6 +102,7 @@ mod skybox_ring_noise;
 mod smart_rebase;
 mod spatial_query;
 mod spatial_query_geom;
+mod sun_shadow;
 mod symmetry;
 mod symmetry_props;
 mod tactics;
@@ -109,6 +119,7 @@ mod voxel_seal_grid;
 
 #[cfg(test)]
 mod tests;
+mod walk_area;
 mod walk_through;
 
 pub use arch_shapes::{ArchShapeSpec, generate_arch_shape};
@@ -136,6 +147,7 @@ pub use bsp_rescue::{
     BspRescueFinding, BspRescueOptions, BspRescueReport, BspRescueResult, BspRescueSeverity,
     analyze_bsp_rescue, apply_bsp_rescue_to_map, apply_bsp_rescue_with_spawn_origins,
 };
+pub use bsp_rescue_checks::safe_object_place;
 pub use collision_bvh::{
     EMPIRES_PLAYER_HULL_HALF_XY, EMPIRES_PLAYER_HULL_HEIGHT, SpawnStuckHit,
     find_stuck_spawns_3d_bvh, transform_phy_hull_world_edges,
@@ -191,6 +203,8 @@ pub use disp_water::{
     build_water_volume, is_water_material,
 };
 pub use economy::{EconomyReport, TeamEconomySummary, analyze_map_economy};
+pub use empires_base_room::{BASE_ROOM_REACH_HU, BaseRoom, find_base_room};
+pub use empires_base_room_plan::{BaseRoomPlan, plan_base_room};
 pub use empires_build_grid::{
     BuildBlockReason, BuildSiteEval, ClearanceGaugeResult, ClearanceVehicleProfile,
     EMPIRES_BUILD_TRACE_MASK, EmpBuildingKind, EmpBuildingSpec, EmpFaction, HeatmapSample,
@@ -203,12 +217,13 @@ pub use empires_catalog_55::{
     camo_skin_for_biome, find_empires_template,
 };
 pub use empires_rules::{
-    BANNED_STATIC_MODEL_SUBSTRINGS, BRUSH_ENTITY_PRESETS, BrushEntityPreset, CheckContext,
-    FOLIAGE_VRAD_FLAGS, FgdClassSchema, ModelHullBounds, PhyConvexHull, PhyModelHulls,
-    ROCKCLIFF_SAFE_SKIN, check_banned_static_prop, find_brush_entity_preset,
-    four_tier_fade_distances, is_banned_static_prop, is_foliage_model, is_rockcliff_cluster_skin0,
-    is_tree_model, normalize_model_path, recommended_prop_fade, safe_default_skin_for_model,
-    shadow_outlives_prop, tree_fade_distances,
+    AssetKind, BANNED_STATIC_MODEL_SUBSTRINGS, BRUSH_ENTITY_PRESETS, BrushEntityPreset,
+    CheckContext, FOLIAGE_VRAD_FLAGS, FgdClassSchema, MissingAsset, ModelHullBounds, PhyConvexHull,
+    PhyModelHulls, ROCKCLIFF_LOOKALIKE_SKIN, ROCKCLIFF_SAFE_SKIN, check_banned_static_prop,
+    find_brush_entity_preset, four_tier_fade_distances, healthy_twin_of_banned_model,
+    is_banned_static_prop, is_foliage_model, is_rockcliff_cluster_skin0, is_tree_model,
+    normalize_model_path, recommended_prop_fade, safe_default_skin_for_model, shadow_outlives_prop,
+    tree_fade_distances,
 };
 pub use error::GeometryError;
 pub use face_uv::{
@@ -218,6 +233,7 @@ pub use face_uv::{
 };
 pub use flat_floor::{STARTER_FLOOR_NAME, is_starter_floor_block};
 pub use flat_ground_faces::{FLAT_GROUND_MAX_SLOPE_DEG, GroundFaces, ground_faces_by_slope};
+pub use foreign_map::{ForeignSetup, is_from_another_game, set_up_for_empires};
 pub use geometry::{Aabb, BlockMetrics, Plane, ReconstructedBlock, ReconstructedFace, UvAxis};
 pub use glb_collision::{
     AUTO_CONVEX_RATIO_WARN, CONVEXITY_TOL_HU, ConcavityHeuristic, ERR_CONCAVE_HULL,
@@ -227,6 +243,8 @@ pub use glb_collision::{
     ValidatedCollisionHull, WARN_AUTO_CONVEX_CONCAVE, classify_glb_node_name,
     validate_glb_collision,
 };
+pub use ground_grid::{GroundGrid, ground_extent, ground_face, read_ground};
+pub use height_image::HeightImage;
 pub use hill_blockers::{
     HILL_CORE_PREFIX, HILL_HINT_NAME, HILL_SKY_PREFIX, HillArea, HillBlockers, HillState,
     VIS_HELPER_TAG, hill_state, is_hidden_helper, plan_hill_blockers, plan_map_hills, play_height,
@@ -240,6 +258,7 @@ pub use hotspot_uv::{
     default_trim_hotspot_layout,
 };
 pub use label_letters::{LABEL_CAPS, LABEL_CELL, LABEL_MATERIAL, LABEL_SHEET, label_cell};
+pub use leak_gaps::{HairlineGap, find_hairline_gap};
 pub use lightmap_budget::{
     LightmapBudgetEstimate, LightmapBudgetGrade, LightmapQualityPreset, MAX_DISP_LUXELS_PER_FACE,
     SOURCE_LIGHTMAP_PAGE_BYTES, estimate_map_lightmap_budget, min_safe_lightmap_scale_capped,
@@ -279,7 +298,7 @@ pub use map_zones::{
     MapZoneCategory, MapZoneKind, MapZoneSpec, MapZoneTeam, build_zone_entity_keyvalues,
     classify_block_zone_kind, classify_entity_zone_kind, map_zone_spec,
 };
-pub use model::{Block, Entity, Face, IoConnection, Map, VisgroupDef};
+pub use model::{Block, Entity, Face, IoConnection, Map, VisgroupDef, format_origin};
 pub use mprefab::{
     GlbScalePreset, MAX_GLB_ASSET_ID_LEN, MAX_STUDIOHDR_MODELNAME_LEN, MPREFAB_ID_KEY,
     MPREFAB_INST_KEY, MPREFAB_MODEL_NAMESPACE, MPREFAB_MODEL_ROOT_POSIX, MPREFAB_PATH_KEY,
@@ -354,6 +373,7 @@ pub use smart_rebase::{
 pub use spatial_query::{
     SpatialHit, SpatialHitKind, SurfaceSample, raycast_map, sample_map_surface,
 };
+pub use sun_shadow::{pitch_and_yaw, shadow_angles, shadow_angles_for_sun};
 pub use symmetry::{
     SymmetryMode, SymmetryReport, SymmetrySourceSide, measure_map_symmetry, transform_angles_3d,
     transform_movedir_str, transform_point_xy, transform_yaw_deg,

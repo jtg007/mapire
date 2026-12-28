@@ -273,7 +273,11 @@ impl Assets71aState {
 pub fn push_71a_search_hits(q: &str, de: bool, hits: &mut Vec<SearchHit>) {
     let entries = [
         (
-            "Assets, .mprefab & PBR",
+            if de {
+                "Eigene Modelle & Texturen"
+            } else {
+                "Own Models & Textures"
+            },
             if de {
                 "Bibliothek, VIS-Sealer & Hot-Reload"
             } else {

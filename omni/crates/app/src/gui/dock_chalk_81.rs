@@ -76,7 +76,8 @@ pub(crate) fn draw_chalk_dock_panel(
     if clear_btn.clicked() {
         actions.push(UiAction::Action81(UiAction81::ClearChalk));
     }
-    let back_txt = RichText::new(t("Auswahl (V)", "Select (V)"))
+    let back_lbl = t("Auswahl (V)", "Select (V)");
+    let back_txt = RichText::new(back_lbl)
         .size(11.0)
         .color(theme::ACCENT)
         .strong();
@@ -85,7 +86,7 @@ pub(crate) fn draw_chalk_dock_panel(
         .stroke(Stroke::new(1.0, theme::ACCENT))
         .corner_radius(theme::RADIUS_SM)
         .min_size(vec2(cw, 24.0));
-    if ui.add(back_btn).clicked() {
+    if crate::gui::help_tips::with_help_tip(ui.add(back_btn), ui, back_lbl).clicked() {
         state.activate_tool(ToolKind::Select);
     }
 }
@@ -129,6 +130,7 @@ fn draw_swatch_row(ui: &mut Ui, cw: f32, state: &mut EditorUiState, de: bool) {
             let (rect, resp) = ui.allocate_exact_size(vec2(wi, 22.0), Sense::click());
             let name = chalk_color_name(idx, de);
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+            let resp = resp.on_hover_text(name);
             if ui.is_rect_visible(rect) {
                 let p = ui.painter();
                 let (bg, bd) = row_colors(active, resp.hovered(), color);

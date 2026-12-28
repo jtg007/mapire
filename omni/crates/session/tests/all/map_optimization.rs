@@ -68,8 +68,8 @@ fn vis_modes_manual_polygon_choke_curtain_snap_and_live_xray_work() {
     // Draw a manual hill polygon on a high-terrain region and verify ManualOnly preserves it.
     let mut best_xy = [0.0, 0.0];
     let mut best_z = f64::NEG_INFINITY;
-    for ix in -8..=8 {
-        for iy in -8..=8 {
+    for ix in -18..=18 {
+        for iy in -18..=18 {
             let x = f64::from(ix) * 256.0;
             let y = f64::from(iy) * 256.0;
             if let Some(z) = sample_displacement_height_at(&map.blocks, x, y, None)

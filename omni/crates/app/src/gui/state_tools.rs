@@ -41,6 +41,21 @@ impl EditorUiState {
         self.quad_view = !self.quad_view;
     }
 
+    /// Toggles cleanly between `3D View` and `4 Views`:
+    /// - Leaving `4 Views` always returns to `Perspective3D`.
+    /// - From a maximized 2D single view (`Top`/`Front`/`Side`), returns directly to `Perspective3D`.
+    /// - From `3D View`, opens `4 Views`.
+    pub fn toggle_quad_or_return_3d(&mut self) {
+        if self.quad_view {
+            self.quad_view = false;
+            self.active_pane = crate::gui::state::PaneKind::Perspective3D;
+        } else if self.active_pane != crate::gui::state::PaneKind::Perspective3D {
+            self.active_pane = crate::gui::state::PaneKind::Perspective3D;
+        } else {
+            self.quad_view = true;
+        }
+    }
+
     pub fn toggle_lang(&mut self) {
         self.lang = self.lang.toggle();
     }
@@ -109,6 +124,7 @@ impl EditorUiState {
             custom_flags: self.compile_custom_flags.clone(),
             auto_pak: self.compile_auto_pak,
             keep_projected_ground: false,
+            deploy: true,
             launch,
             launch_options: self.launch_options.clone(),
             game_dir: None,

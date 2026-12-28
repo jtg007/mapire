@@ -182,13 +182,13 @@ fn rest_chrome_de_en_all_tabs_world_card_and_ctrl_k() {
     for (lang, s1, s2, s3) in [
         (
             Lang::De,
-            "Minimap, Config & Release (1024px / FastDL)",
+            "Minimap & Veröffentlichen",
             "3D-Kamera -> emp_info_map_overview",
             "Server-Release-Paket (.vtf/.cfg/.bsp.bz2)",
         ),
         (
             Lang::En,
-            "Minimap, Config & Release (1024px / FastDL)",
+            "Minimap & Publish",
             "3D Camera -> emp_info_map_overview",
             "Build Server Release Bundle (.vtf/.cfg/.bsp.bz2)",
         ),
@@ -200,7 +200,7 @@ fn rest_chrome_de_en_all_tabs_world_card_and_ctrl_k() {
         h.state_mut().0.ui_state.dock_tab = DockTab::World;
         h.run_steps(2);
         assert!(
-            h.query_by_label("Minimap, Config & Release").is_some(),
+            h.query_by_label(s1).is_some(),
             "missing World tab Release card"
         );
         // World tab contains a scrollable skybox picker whose off-fold items extend past 720px.

@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use glam::{DVec2, DVec3};
+use glam::{DMat3, DVec2, DVec3};
 
 use crate::collision_sat::source_qangle_mat3;
 use crate::empires_build_scene::{IndexedBrush, IndexedDisp, IndexedPhyHull, IndexedProp};
+use crate::empires_build_specs::building_box;
 use crate::empires_rules::{CheckContext, normalize_model_path};
 use crate::geometry::Aabb;
 use crate::model::Entity;
@@ -84,6 +85,7 @@ pub(crate) fn index_static_prop(ent: &Entity, ctx: &CheckContext) -> Option<Inde
         }
         if !hulls.is_empty() {
             return Some(IndexedProp {
+                entity_id: ent.id.clone(),
                 bounds: Aabb { min, max },
                 center: (min + max) * 0.5,
                 axes: [DVec3::X, DVec3::Y, DVec3::Z],
@@ -96,13 +98,30 @@ pub(crate) fn index_static_prop(ent: &Entity, ctx: &CheckContext) -> Option<Inde
         .model_bounds
         .get(&norm)
         .or_else(|| ctx.model_bounds.get(raw_model))?;
-    let center = origin + rot * ((mb.min + mb.max) * 0.5);
-    let half_extents = (mb.max - mb.min) * 0.5;
+    Some(index_box(ent, origin, rot, mb.min, mb.max))
+}
+
+/// An already standing building as an obstacle for the next one.
+pub(crate) fn index_building(ent: &Entity, class: &str) -> Option<IndexedProp> {
+    let origin = ent.origin()?;
+    let (min, max) = building_box(class)?;
+    let rot = source_qangle_mat3(
+        get_prop_ci(&ent.properties, "angles")
+            .map(parse_angles_deg)
+            .unwrap_or(DVec3::ZERO),
+    );
+    Some(index_box(ent, origin, rot, min, max))
+}
+
+fn index_box(ent: &Entity, origin: DVec3, rot: DMat3, min: DVec3, max: DVec3) -> IndexedProp {
+    let center = origin + rot * ((min + max) * 0.5);
+    let half_extents = (max - min) * 0.5;
     let axes = [rot.x_axis, rot.y_axis, rot.z_axis];
     let ext = axes[0].abs() * half_extents.x
         + axes[1].abs() * half_extents.y
         + axes[2].abs() * half_extents.z;
-    Some(IndexedProp {
+    IndexedProp {
+        entity_id: ent.id.clone(),
         bounds: Aabb {
             min: center - ext,
             max: center + ext,
@@ -111,7 +130,7 @@ pub(crate) fn index_static_prop(ent: &Entity, ctx: &CheckContext) -> Option<Inde
         axes,
         half_extents,
         phy_hulls: Vec::new(),
-    })
+    }
 }
 
 pub(crate) fn sample_patch_barycentric(

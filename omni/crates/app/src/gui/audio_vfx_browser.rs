@@ -318,7 +318,7 @@ pub(crate) fn draw_audio_vfx_browser(
                 .fill(theme::ACCENT),
         );
         btn.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-        if btn.clicked() {
+        if crate::gui::help_tips::with_help_tip(btn, ui, label).clicked() {
             actions.push(UiAction::Action43b(UiAction43b::ApplyAudioVfxToSelection {
                 key,
                 value,

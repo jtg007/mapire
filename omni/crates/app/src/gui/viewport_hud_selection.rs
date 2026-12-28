@@ -388,6 +388,9 @@ pub(crate) fn draw_selection_mode_pill(
             .iter()
             .any(|e| &e.id == id && e.is_brush_entity())
     });
+    let hidden = crate::gui::studio_42b_state::effective_hidden_ids(session, &ui_state.studio_42b);
+    let linked_companion_count =
+        crate::gui::prop_companions::count_linked_companions(session, &hidden).len();
     let de = ui_state.lang == Lang::De;
 
     let anchor = pos2(bottom_hud_center_x(vp_rect), vp_rect.bottom() - 46.0);
@@ -452,17 +455,43 @@ pub(crate) fn draw_selection_mode_pill(
                         if mode_chip(ui, if de { "Spiegeln" } else { "Flip X" }, false) {
                             actions.push(UiAction::FlipSelection([1.0, 0.0, 0.0]));
                         }
+                        if linked_companion_count > 0 {
+                            let lbl = if de {
+                                format!("+{linked_companion_count} Zubehör")
+                            } else {
+                                format!("+{linked_companion_count} Linked")
+                            };
+                            if mode_chip(ui, &lbl, ui_state.link_prop_companions) {
+                                ui_state.link_prop_companions = !ui_state.link_prop_companions;
+                            }
+                        }
                         if has_brush_target {
                             ui.separator();
-                            if mode_chip(
+                            let tie_tip = if de {
+                                "Block eine Funktion geben (Strg+T): Macht aus diesem Block z. B. eine Tür, Sperrzone, Einnehm-Zone oder ein schnelles Detail-Bauteil (func_detail)."
+                            } else {
+                                "Tie Block to Function (Ctrl+T): Turns this block into a door, capture zone, barrier, trigger, or detail structure (func_detail)."
+                            };
+                            if mode_chip_tip(
                                 ui,
                                 if de { "Entity" } else { "Tie" },
                                 ui_state.show_tie_entity_popover,
+                                Some(tie_tip),
                             ) {
                                 actions.push(UiAction::OpenTieToEntity);
                             }
+                            let world_tip = if de {
+                                "Zurück zur normalen Wand (Strg+Umschalt+W): Entfernt die Sonderfunktion und macht den Block wieder zu einem festen Welt-Block."
+                            } else {
+                                "Move Back to World (Ctrl+Shift+W): Removes the entity function and turns the block back into a regular solid world wall."
+                            };
                             if has_brush_entity
-                                && mode_chip(ui, if de { "Welt" } else { "World" }, false)
+                                && mode_chip_tip(
+                                    ui,
+                                    if de { "Welt" } else { "World" },
+                                    false,
+                                    Some(world_tip),
+                                )
                             {
                                 actions.push(UiAction::MoveToWorld);
                             }
@@ -488,6 +517,10 @@ pub(crate) fn draw_selection_mode_pill(
 }
 
 fn mode_chip(ui: &mut Ui, label: &str, active: bool) -> bool {
+    mode_chip_tip(ui, label, active, None)
+}
+
+fn mode_chip_tip(ui: &mut Ui, label: &str, active: bool, custom_tip: Option<&str>) -> bool {
     let fill = if active {
         theme::ACCENT
     } else {
@@ -498,12 +531,17 @@ fn mode_chip(ui: &mut Ui, label: &str, active: bool) -> bool {
     } else {
         theme::TEXT
     };
-    ui.add(
+    let resp = ui.add(
         egui::Button::new(RichText::new(label).size(11.0).color(text_col))
             .fill(fill)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(5))
             .min_size(egui::vec2(0.0, 21.0)),
-    )
-    .clicked()
+    );
+    let resp = if let Some(tip) = custom_tip {
+        resp.on_hover_text(tip)
+    } else {
+        crate::gui::help_tips::with_help_tip(resp, ui, label)
+    };
+    resp.clicked()
 }

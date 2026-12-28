@@ -7,7 +7,9 @@
 //!   from `env_fog_controller` (Source Engine divides by `scale` internally!).
 
 use glam::DVec3;
-use omni_map::{Block, Entity, Map, cloud_abyss_sea_material_name, skybox_fade_material_name};
+use omni_map::{
+    Block, Entity, Map, cloud_abyss_sea_material_name, shadow_angles, skybox_fade_material_name,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::empires_starter::MIN_SAFE_FOG_FARZ;
@@ -172,7 +174,7 @@ pub fn apply_atmosphere_preset(
         Entity::point("atmo_shadow", "shadow_control")
             .with_name("atmo_shadow")
             .with_property("origin", fmt_int_vec3(safe_shadow_origin))
-            .with_property("angles", spec.sun_angles)
+            .with_property("angles", shadow_angles(spec.sun_angles, spec.sun_pitch))
             .with_property("color", spec.shadow_color)
             .with_property("distance", spec.shadow_distance),
         false,

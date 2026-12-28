@@ -39,6 +39,8 @@ pub struct SettingsState {
     pub keymap_chosen: bool,
     /// Shows the expert cards of the World tab.
     pub show_advanced: bool,
+    /// The camera stays where it is while an agent builds.
+    pub keep_own_camera: bool,
     pub renderer: GraphicsBackend,
     /// Active GPU adapter and backend reported after window initialization (e.g. `"Vulkan · ..."`).
     pub active_gpu_info: Option<String>,
@@ -60,6 +62,7 @@ impl Default for SettingsState {
             open: false,
             keymap_chosen: true,
             show_advanced: false,
+            keep_own_camera: false,
             renderer: GraphicsBackend::Auto,
             active_gpu_info: None,
             game_dir: None,

@@ -4,6 +4,7 @@
 use glam::DVec2;
 
 use super::frame::{Frame, lerp, smooth};
+use super::lanes::draft;
 use crate::archetypes::LandscapeArchetype;
 use crate::landscape::{PrefabPocketSpec, RampCorridorSpec};
 use crate::noise::SeededRng;
@@ -59,136 +60,6 @@ pub struct NetworkRequest {
     pub seed: u64,
     pub base_radius_hu: f64,
     pub resource_radius_hu: f64,
-}
-
-struct Draft {
-    kind: SpotKind,
-    /// `u` runs from base to base, `v` across it (positive to the north-west corner).
-    uv: DVec2,
-    lift: f64,
-}
-
-struct Plan {
-    spots: Vec<Draft>,
-    links: Vec<(usize, usize, bool)>,
-}
-
-impl Plan {
-    fn spot(&mut self, kind: SpotKind, u: f64, v: f64) -> usize {
-        self.spots.push(Draft {
-            kind,
-            uv: DVec2::new(u, v),
-            lift: 0.0,
-        });
-        self.spots.len() - 1
-    }
-
-    fn main(&mut self, a: usize, b: usize) {
-        self.links.push((a, b, true));
-    }
-
-    fn side(&mut self, a: usize, b: usize) {
-        self.links.push((a, b, false));
-    }
-}
-
-/// Lays out one half of the network; the other half follows from symmetry.
-fn draft(archetype: LandscapeArchetype, rng: &mut SeededRng, citadel_z: f64) -> Plan {
-    use SpotKind::{Base, Junction, Resource};
-    let mut plan = Plan {
-        spots: Vec::new(),
-        links: Vec::new(),
-    };
-    let base = plan.spot(Base, -1.0, 0.0);
-    let mut j = |spread: f64| rng.next_range(-spread, spread);
-
-    if archetype == LandscapeArchetype::Coast {
-        // The sea takes the south-east corner; both teams share corner, valley and beach.
-        let corner = plan.spot(Resource, 0.0, 0.98 + j(0.03));
-        let valley = plan.spot(Junction, 0.0, 0.46 + j(0.06));
-        let middle = plan.spot(Resource, 0.0, -0.02 + j(0.06));
-        let beach = plan.spot(Resource, 0.0, -0.46 + j(0.03));
-        let gate = plan.spot(Junction, -0.50 + j(0.04), 0.16 + j(0.05));
-        let hill = plan.spot(Resource, -0.50 + j(0.03), 0.50 + j(0.03));
-        plan.main(base, hill);
-        plan.main(hill, corner);
-        plan.main(base, gate);
-        plan.main(gate, middle);
-        plan.side(gate, valley);
-        plan.side(corner, valley);
-        plan.side(valley, middle);
-        plan.main(base, beach);
-        plan.side(middle, beach);
-        return plan;
-    }
-
-    let corner = plan.spot(Resource, j(0.03), 0.99 + j(0.02));
-    let expansion = plan.spot(Resource, -0.50 + j(0.05), 0.50 + j(0.03));
-    let corner_far = corner; // The partner corner is reached through symmetry.
-    let variant = match archetype {
-        LandscapeArchetype::MountainFortress => 2,
-        LandscapeArchetype::Mesa => [1, 3, 0][(j(1.5) + 1.5) as usize % 3],
-        _ => (j(2.0) + 2.0) as usize % 4,
-    };
-    match variant {
-        // Ring along the edges, S-curve through the middle.
-        0 => {
-            let bend = plan.spot(Junction, -0.03 + j(0.07), 0.36 + j(0.07));
-            let middle = plan.spot(Resource, 0.0, 0.0);
-            plan.main(base, expansion);
-            plan.main(expansion, corner);
-            plan.main(base, bend);
-            plan.main(bend, middle);
-            plan.side(bend, corner);
-            plan.links.push((base, usize::MAX - corner_far, true));
-        }
-        // Three lanes with cross links.
-        1 => {
-            let gate = plan.spot(Junction, -0.50 + j(0.05), -0.04 + j(0.08));
-            let flank = plan.spot(Resource, j(0.06), 0.52 + j(0.05));
-            let middle = plan.spot(Resource, 0.0, 0.0);
-            plan.main(base, gate);
-            plan.main(gate, middle);
-            plan.main(base, expansion);
-            plan.main(expansion, flank);
-            plan.side(expansion, corner);
-            plan.side(gate, usize::MAX - flank);
-            plan.side(flank, middle);
-            plan.side(flank, corner);
-        }
-        // Inner ring around a central massif or citadel.
-        2 => {
-            let west = plan.spot(Junction, -0.46 + j(0.03), j(0.05));
-            let north = plan.spot(Resource, j(0.05), 0.46 + j(0.03));
-            plan.main(base, west);
-            plan.main(west, north);
-            plan.main(west, usize::MAX - north);
-            plan.main(base, expansion);
-            plan.side(expansion, corner);
-            plan.side(north, corner);
-            if archetype == LandscapeArchetype::MountainFortress {
-                let citadel = plan.spot(Resource, 0.0, 0.0);
-                plan.spots[citadel].lift = citadel_z;
-                plan.side(north, citadel);
-            }
-        }
-        // Two parallel valleys joined in the middle.
-        _ => {
-            let upper = plan.spot(Junction, -0.44 + j(0.05), 0.34 + j(0.04));
-            let lower = plan.spot(Junction, -0.48 + j(0.05), -0.32 + j(0.04));
-            let cross = plan.spot(Resource, j(0.05), 0.40 + j(0.04));
-            let middle = plan.spot(Resource, 0.0, 0.0);
-            plan.main(base, upper);
-            plan.main(upper, cross);
-            plan.main(base, lower);
-            plan.main(lower, usize::MAX - cross);
-            plan.side(cross, middle);
-            plan.side(upper, expansion);
-            plan.side(expansion, corner);
-            plan.side(cross, corner);
-        }
-    }
-    plan
 }
 
 /// Plans a complete, fair route network. The same request always gives the same network.

@@ -149,16 +149,16 @@ pub fn draw_batch_entity_inspector(
                 .as_ref()
                 .map(|p| concise_fgd_label(&p.name, &p.display_name, state.lang))
                 .unwrap_or_else(|| concise_fgd_label(key, fallback_label, state.lang));
-            let tooltip = fgd_prop
+            let single_cls = (classes.len() == 1)
+                .then(|| classes.iter().next().copied())
+                .flatten();
+            let (disp, desc) = fgd_prop
                 .as_ref()
-                .map(|p| {
-                    if p.description.is_empty() {
-                        format!("{}  [{key}]", p.display_name)
-                    } else {
-                        format!("{}  [{key}]\n{}", p.display_name, p.description)
-                    }
-                })
-                .unwrap_or_else(|| key.clone());
+                .map(|p| (p.display_name.as_str(), p.description.as_str()))
+                .unwrap_or((fallback_label, ""));
+            let tooltip = crate::gui::help_tips::fgd_property_tooltip(
+                single_cls, key, disp, desc, state.lang,
+            );
             let placeholder = if is_mixed {
                 Some(if de { "<verschieden>" } else { "<mixed>" })
             } else {
@@ -202,6 +202,9 @@ pub fn draw_batch_entity_inspector(
         common_props.len() + mixed_keys.len(),
         s.inspector_keys_unit
     );
+    let batch_single_cls = (classes.len() == 1)
+        .then(|| classes.iter().next().copied())
+        .flatten();
     draw_accordion_card(
         ui,
         acc_title,
@@ -213,6 +216,7 @@ pub fn draw_batch_entity_inspector(
             draw_props_table(
                 ui,
                 "batch_all_props",
+                batch_single_cls,
                 state.lang,
                 &i42a_snapshot,
                 &target_ids,
@@ -257,8 +261,8 @@ pub fn draw_dynamic_light_inline_banner(
                     .strong(),
             );
             ui.add_space(4.0);
-            if ui
-                .button(RichText::new("-> light_spot + env_sprite (64p)").size(11.0))
+            let btn = ui.button(RichText::new("-> light_spot + env_sprite (64p)").size(11.0));
+            if crate::gui::help_tips::with_help_tip(btn, ui, "-> light_spot + env_sprite (64p)")
                 .clicked()
             {
                 actions.push(UiAction::PromptDynamicLightConvert(light_ids.to_vec()));

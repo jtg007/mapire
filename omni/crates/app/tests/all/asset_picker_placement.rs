@@ -299,7 +299,12 @@ fn contextual_left_dock_shows_prop_entity_and_material_pickers_without_clutterin
         );
     harness.run_steps(2);
 
-    // 1. Click `Prop (.mdl)` palette chip -> opens Left Dock Props picker immediately!
+    // 1. The palette only shows up with a placing tool. Its `Prop (.mdl)` row opens the props.
+    assert!(harness.query_by_label("Prop (.mdl)").is_none());
+    let ui_state = &mut harness.state_mut().ui_state;
+    ui_state.activate_tool(ToolKind::Block);
+    ui_state.show_build_prefabs = true;
+    harness.run_steps(2);
     harness.get_by_label("Prop (.mdl)").click();
     harness.run_steps(2);
     assert_eq!(harness.state().ui_state.tool, ToolKind::Entity);

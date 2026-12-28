@@ -155,8 +155,16 @@ impl StudioHost {
                 let offset = [f64::from(self.ui_state.grid_size), 0.0, 0.0];
                 let sess_arc = self.backend().session();
                 let mut sess = sess_arc.lock().unwrap_or_else(|e| e.into_inner());
-                let cmds: Vec<Command> = sess
-                    .selection()
+                let hidden = self.effective_hidden_ids(&sess);
+                let base_sel = sess.selection();
+                let primary_count = base_sel.len();
+                let targets = crate::gui::prop_companions::expand_targets_with_companions(
+                    &sess,
+                    &hidden,
+                    &base_sel,
+                    self.ui_state.link_prop_companions,
+                );
+                let cmds: Vec<Command> = targets
                     .into_iter()
                     .map(|target| Command::Duplicate {
                         target,
@@ -168,7 +176,8 @@ impl StudioHost {
                     && let Ok(summary) = sess.apply(&cmds)
                 {
                     if !summary.created_ids.is_empty() {
-                        sess.set_selection(summary.created_ids);
+                        let keep = summary.created_ids.len().min(primary_count);
+                        sess.set_selection(summary.created_ids.into_iter().take(keep));
                         self.ui_state.selected_face = None;
                         self.ui_state.selected_sub_block_id = None;
                         self.ui_state.clear_sub_selection();
@@ -179,16 +188,12 @@ impl StudioHost {
             UiAction::RotateSelection90 => {
                 let sess_arc = self.backend().session();
                 let mut sess = sess_arc.lock().unwrap_or_else(|e| e.into_inner());
-                let cmds: Vec<Command> = sess
-                    .selection()
-                    .into_iter()
-                    .map(|target| Command::Rotate {
-                        target,
-                        pivot: None,
-                        axis: None,
-                        angle_deg: 90.0,
-                    })
-                    .collect();
+                let hidden = self.effective_hidden_ids(&sess);
+                let cmds = crate::gui::prop_companions::build_rotate_90_commands(
+                    &sess,
+                    &hidden,
+                    self.ui_state.link_prop_companions,
+                );
                 if !cmds.is_empty() && sess.apply(&cmds).is_ok() {
                     self.ui_state.clear_sub_selection();
                     self.bump_scene();
@@ -198,7 +203,11 @@ impl StudioHost {
                 let sess_arc = self.backend().session();
                 let mut sess = sess_arc.lock().unwrap_or_else(|e| e.into_inner());
                 let hidden = self.effective_hidden_ids(&sess);
-                let cmds = build_snap_to_ground_commands(&sess, &hidden);
+                let cmds = build_snap_to_ground_commands(
+                    &sess,
+                    &hidden,
+                    self.ui_state.link_prop_companions,
+                );
                 if !cmds.is_empty() && sess.apply(&cmds).is_ok() {
                     self.ui_state.clear_sub_selection();
                     self.bump_scene();
@@ -263,8 +272,14 @@ impl StudioHost {
             UiAction::DeleteSelection => {
                 let sess_arc = self.backend().session();
                 let mut sess = sess_arc.lock().unwrap_or_else(|e| e.into_inner());
-                let cmds: Vec<Command> = sess
-                    .selection()
+                let hidden = self.effective_hidden_ids(&sess);
+                let targets = crate::gui::prop_companions::expand_targets_with_companions(
+                    &sess,
+                    &hidden,
+                    &sess.selection(),
+                    self.ui_state.link_prop_companions,
+                );
+                let cmds: Vec<Command> = targets
                     .into_iter()
                     .map(|target| Command::Delete { target })
                     .collect();

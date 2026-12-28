@@ -202,7 +202,11 @@ impl Release63aState {
 pub fn push_63a_search_hits(q: &str, de: bool, hits: &mut Vec<SearchHit>) {
     let entries = [
         (
-            "Minimap, Config & Release (1024px / FastDL)",
+            if de {
+                "Minimap & Veröffentlichen"
+            } else {
+                "Minimap & Publish"
+            },
             if de {
                 "VTF, .cfg, Briefing & .bsp.bz2"
             } else {

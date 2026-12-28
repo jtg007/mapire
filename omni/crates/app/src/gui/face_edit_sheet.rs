@@ -98,9 +98,9 @@ fn draw_header(ui: &mut Ui, state: &mut EditorUiState, de: bool) {
             }
             if lock_pill(ui, "SL", state.face_edit.scale_lock)
                 .on_hover_text(if de {
-                    "Scale Lock (SL): Texturskala beim Aufziehen sperren"
+                    "Skalierung sperren (SL): Zieht die Textur beim Vergrößern einer Wand mit, statt sie öfter zu wiederholen."
                 } else {
-                    "Scale Lock (SL): Lock texture scale during face resize"
+                    "Scale Lock (SL): Stretches the texture with the wall when resizing instead of tiling more copies."
                 })
                 .clicked()
             {
@@ -108,9 +108,9 @@ fn draw_header(ui: &mut Ui, state: &mut EditorUiState, de: bool) {
             }
             if lock_pill(ui, "TL", state.face_edit.texture_lock)
                 .on_hover_text(if de {
-                    "Texture Lock (TL): Textur beim Verschieben sperren"
+                    "Textur-Sperre (TL): Hält das Muster fest am Block verankert, wenn du ihn verschiebst (z. B. Türschilder wandern sauber mit)."
                 } else {
-                    "Texture Lock (TL): Lock texture projection during move/extrude"
+                    "Texture Lock (TL): Keeps texture alignment glued to the block while moving it (e.g. door graphics move cleanly with the door)."
                 })
                 .clicked()
             {
@@ -328,13 +328,17 @@ fn draw_uv_projection_section(
             commit_rot = true;
         }
         ui.add_space(6.0);
-        if ui
+        let world_btn = ui
             .add_enabled(
                 has_targets,
                 compact_btn(if de { "Welt" } else { "World" }, false),
             )
-            .clicked()
-        {
+            .on_hover_text(if de {
+                "Welt-Ausrichtung: Richtet die Textur am festen Weltraster aus, sodass Nachbarwände nahtlos zusammenpassen."
+            } else {
+                "World alignment: Projects texture along global world axes so neighboring walls tile seamlessly together."
+            });
+        if world_btn.clicked() {
             actions.push(UiAction::ApplyFaceEdit(
                 FaceEditPatch {
                     align: Some(UvAlignMode::World),
@@ -343,13 +347,17 @@ fn draw_uv_projection_section(
                 .into_cmd(targets),
             ));
         }
-        if ui
+        let face_btn = ui
             .add_enabled(
                 has_targets,
                 compact_btn(if de { "Fläche" } else { "Face" }, false),
             )
-            .clicked()
-        {
+            .on_hover_text(if de {
+                "Flächen-Ausrichtung: Legt die Textur flach parallel auf diese schräge Wand oder Rampe (verhindert Verzerrungen an Schrägen)."
+            } else {
+                "Face alignment: Projects texture flat onto this angled wall or ramp so sloped surfaces don't stretch."
+            });
+        if face_btn.clicked() {
             actions.push(UiAction::ApplyFaceEdit(
                 FaceEditPatch {
                     align: Some(UvAlignMode::Face),
@@ -410,7 +418,8 @@ fn draw_uv_projection_section(
                 .fill(theme::SURFACE_INPUT)
                 .stroke(Stroke::new(1.0, theme::BORDER_INPUT))
                 .min_size(vec2(btn_w, 19.0));
-            if ui.add_enabled(has_targets, btn).clicked() {
+            let r = ui.add_enabled(has_targets, btn);
+            if crate::gui::help_tips::with_help_tip(r, ui, lbl).clicked() {
                 actions.push(UiAction::ApplyFaceEdit(
                     FaceEditPatch {
                         justify: Some(mode),
@@ -424,15 +433,12 @@ fn draw_uv_projection_section(
     });
 
     ui.horizontal(|ui| {
-        ui.checkbox(
-            &mut state.face_edit.treat_as_one,
-            if de { "Als Einheit" } else { "Treat as One" },
-        );
+        let tao_lbl = if de { "Als Einheit" } else { "Treat as One" };
+        let tao_cb = ui.checkbox(&mut state.face_edit.treat_as_one, tao_lbl);
+        crate::gui::help_tips::with_help_tip(tao_cb, ui, tao_lbl);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add_enabled(has_targets, compact_btn("Source-2 Hotspot", true))
-                .clicked()
-            {
+            let hs = ui.add_enabled(has_targets, compact_btn("Source-2 Hotspot", true));
+            if crate::gui::help_tips::with_help_tip(hs, ui, "Source-2 Hotspot").clicked() {
                 actions.push(UiAction::ApplyFaceEdit(
                     FaceEditPatch {
                         hotspot: true,

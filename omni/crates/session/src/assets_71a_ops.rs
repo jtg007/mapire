@@ -100,7 +100,11 @@ impl AssetCatalog {
     }
 
     fn apply_project_custom_asset_root(&self, root: Option<PathBuf>, force_refresh: bool) {
-        let valid_root = root.filter(|p| p.join("materials").is_dir() || p.join("models").is_dir());
+        let valid_root = root.filter(|p| {
+            ["materials", "models", "sound", "particles", "scripts"]
+                .iter()
+                .any(|dir| p.join(dir).is_dir())
+        });
         let (mat_roots, mdl_roots) = {
             let Ok(mut state) = self.custom_roots.write() else {
                 return;

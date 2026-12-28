@@ -72,11 +72,6 @@ fn menu_free_studio_chrome_hits_23_fixed_controls_and_exposes_visual_dock_tabs()
         "Heavy Tank Gate",
         "Resource Node",
         "Shapes & Recipes",
-        "Alpine Terrain + Road",
-        "Insert Landscape",
-        "Texture",
-        "Prop (.mdl)",
-        "Entity",
     ];
     let mut frame_button_labels = Vec::new();
     let mut catalog_button_count = 0usize;
@@ -92,7 +87,7 @@ fn menu_free_studio_chrome_hits_23_fixed_controls_and_exposes_visual_dock_tabs()
         }
     }
     assert_eq!(
-        catalog_button_count, 9,
+        catalog_button_count, 4,
         "scrollable Build catalog buttons mismatch"
     );
     assert_eq!(
@@ -153,6 +148,8 @@ fn menu_free_studio_chrome_hits_23_fixed_controls_and_exposes_visual_dock_tabs()
     if cfg!(ci) || no_game {
         return;
     }
+    assert!(harness.query_by_label("sky_day01_01").is_none());
+    harness.get_by_label("Choose Sky").click();
     harness.state_mut().ui_state.skybox_query = "day01_01".to_owned();
     harness.run_steps(2);
     harness.get_by_label("sky_day01_01").click();

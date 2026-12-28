@@ -89,6 +89,30 @@ pub(crate) fn check_fog_controller(map: &Map, rec_farz: i32) -> (bool, String, S
     (false, String::new(), String::new())
 }
 
+/// Where a new object without a place of its own can stand: next to something that is surely inside
+/// the map. Outside of the walls it would count as a leak.
+pub fn safe_object_place(map: &Map) -> Option<DVec3> {
+    const INSIDE: &[&str] = &[
+        "emp_nf_commander",
+        "emp_imp_commander",
+        "emp_building_nf_barracks",
+        "emp_building_imp_barracks",
+        "emp_info_player_nf",
+        "emp_info_player_imp",
+        "info_player_start",
+        "emp_resource_point",
+        "light_environment",
+    ];
+    let place = |class: &str| {
+        let mut objects = map.entities.iter();
+        objects
+            .find(|e| e.classname.trim().eq_ignore_ascii_case(class))?
+            .origin()
+    };
+    let found = INSIDE.iter().find_map(|class| place(class))?;
+    Some(found + DVec3::Z * 72.0)
+}
+
 pub(crate) fn apply_safe_fog_controller(map: &mut Map, rec_farz: i32) -> i32 {
     let (mut found, mut chosen) = (false, rec_farz);
     for ent in &mut map.entities {
@@ -109,6 +133,10 @@ pub(crate) fn apply_safe_fog_controller(map: &mut Map, rec_farz: i32) -> i32 {
             .map(|v| v.ceil().min(f64::from(i32::MAX)) as i32)
             .unwrap_or(0);
         chosen = cur.max(rec_farz);
+        // The controller has to be on, but a map without fog must not get any.
+        if prop_ci(&ent.properties, "fogenable") == Some("0") {
+            set_prop_ci(&mut ent.properties, "fogmaxdensity", "0");
+        }
         set_prop_ci(&mut ent.properties, "fogenable", "1");
         set_prop_ci(&mut ent.properties, "spawnflags", &(sf | 1).to_string());
         set_prop_ci(&mut ent.properties, "farz", &chosen.to_string());
@@ -119,13 +147,17 @@ pub(crate) fn apply_safe_fog_controller(map: &mut Map, rec_farz: i32) -> i32 {
         }
     }
     if !found {
+        let place = safe_object_place(map).unwrap_or(DVec3::new(0.0, 0.0, 64.0));
         let mut ent = Entity::point("rescue_fog_controller", "env_fog_controller")
-            .with_property("origin", "0 0 64")
+            .with_property("origin", format_origin(place))
+            .with_property("fogmaxdensity", "0")
             .with_property("fogenable", "1")
             .with_property("spawnflags", "1")
             .with_property("farz", rec_farz.to_string());
         for (k, v) in DEFAULT_FOG {
-            ent.properties.insert(k.to_owned(), v.to_owned());
+            ent.properties
+                .entry(k.to_owned())
+                .or_insert_with(|| v.to_owned());
         }
         map.entities.push(ent);
     }

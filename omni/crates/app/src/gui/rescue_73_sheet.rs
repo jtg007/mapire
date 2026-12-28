@@ -10,8 +10,9 @@ use omni_session::Session;
 use crate::gui::chrome::UiAction;
 use crate::gui::i18n::Lang;
 use crate::gui::landscape_sheet::mini_btn;
+use crate::gui::rescue_73_map_tab::draw_map_rescue_tab;
 use crate::gui::rescue_73_nav_tab::draw_nav_server_tab;
-use crate::gui::rescue_73_tabs::{draw_bsp_rescue_tab, draw_smart_rebase_tab};
+use crate::gui::rescue_73_tabs::draw_smart_rebase_tab;
 use crate::gui::state::EditorUiState;
 use crate::gui::studio_73_state::{Rescue73State, Rescue73Tab, Rescue73WorkerStatus};
 use crate::gui::tactics_sym_widgets::{chip_row, pill_box};
@@ -85,7 +86,7 @@ fn draw_sheet_body(
                 ui.spacing_mut().item_spacing.y = 4.5;
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("BSP-Rescue, Rebase & Server")
+                        RichText::new(if de { "Karte retten" } else { "Map Rescue" })
                             .size(13.0)
                             .color(theme::TEXT_TITLE)
                             .strong(),
@@ -97,9 +98,9 @@ fn draw_sheet_body(
                     });
                 });
                 let tabs = [
-                    (Rescue73Tab::BspRescue, "BSP & Rescue"),
-                    (Rescue73Tab::SmartRebase, "Smart Rebase"),
-                    (Rescue73Tab::NavServer, ".nav & Server"),
+                    (Rescue73Tab::BspRescue, t("Retten", "Rescue")),
+                    (Rescue73Tab::SmartRebase, t("Verschieben", "Move")),
+                    (Rescue73Tab::NavServer, t("Server & Bots", "Server & Bots")),
                 ];
                 let _ = chip_row(ui, cw, 26.0, &tabs, &mut st.tab, Some(theme::ACCENT));
                 ui.add_space(2.0);
@@ -120,7 +121,7 @@ fn draw_sheet_body(
                         ui.spacing_mut().item_spacing.y = 4.5;
                         match st.tab {
                             Rescue73Tab::BspRescue => {
-                                draw_bsp_rescue_tab(ui, st, iw, de, actions);
+                                draw_map_rescue_tab(ui, st, iw, de, actions);
                             }
                             Rescue73Tab::SmartRebase => {
                                 draw_smart_rebase_tab(ui, st, session, iw, de, actions);

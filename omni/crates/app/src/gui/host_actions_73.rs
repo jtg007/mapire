@@ -4,12 +4,15 @@
 use std::path::PathBuf;
 
 use glam::DVec3;
-use omni_session::{Command, RebaseMapCmd, Session, compute_rebase_delta, sanitize_map_name};
+use omni_session::{
+    BspRescueOptions, BspRescueOutcome, Command, RebaseMapCmd, Session, compute_rebase_delta,
+    sanitize_map_name,
+};
 
 use crate::gui::chrome::UiAction;
 use crate::gui::host_actions_73_workers::Picker73Kind;
 use crate::gui::i18n::Lang;
-use crate::gui::look_adapter::compute_map_bounds;
+use crate::gui::look_adapter::{compute_map_bounds, large_map_editor_start_pose};
 use crate::gui::studio_73_state::{Rescue73Tab, Rescue73WorkerStatus, UiAction73};
 use crate::gui::workspace_host::StudioHost;
 
@@ -22,16 +25,13 @@ impl StudioHost {
         match sub.clone() {
             UiAction73::ToggleRescue73Sheet => self.exec_toggle_rescue_73_sheet(),
             UiAction73::OpenRescue73Tab(tab) => self.exec_open_rescue_73_tab(tab),
-            UiAction73::BrowseBspFile => self.exec_browse_picker_73(Picker73Kind::BspFile),
-            UiAction73::DecompileAndOpenBsp => {
-                if let Some(path) = self.ui_state.studio_42b.rescue_73.bsp_path.clone() {
-                    self.spawn_decompile_bsp_73(path, None);
-                } else {
-                    self.finish_73_err("BSP", "select a .bsp file first");
-                }
-            }
+            UiAction73::RescueMap => self.exec_browse_picker_73(Picker73Kind::BspFile),
+            UiAction73::RescueOtherMap(path) => self.spawn_rescue_map_73(path, None),
             UiAction73::AnalyzeBspRescue => self.spawn_analyze_rescue_73(),
             UiAction73::ApplyBspRescue => self.exec_apply_bsp_rescue_73(),
+            UiAction73::RepairOneKind(code) => {
+                self.spawn_apply_bsp_rescue_73(BspRescueOptions::only(&code));
+            }
             UiAction73::ApplySmartRebase => self.exec_apply_smart_rebase_73(),
             UiAction73::BrowseNavFile => self.exec_browse_picker_73(Picker73Kind::NavFile),
             UiAction73::VerifyNavMesh => {
@@ -101,7 +101,7 @@ impl StudioHost {
 
     /// Runs 1-Click BSP-Rescue off-lock and commits precomputed spawn lifts in one Undo step.
     pub fn exec_apply_bsp_rescue_73(&mut self) {
-        self.spawn_apply_bsp_rescue_73();
+        self.spawn_apply_bsp_rescue_73(BspRescueOptions::default());
     }
 
     /// Drains any pending `Session` rebase camera delta and translates all 4 viewport cameras.
@@ -173,15 +173,15 @@ impl StudioHost {
         self.spawn_deploy_server_73(bsp_path, target_root, map_name);
     }
 
-    pub(crate) fn install_decompiled_session_73(
+    pub(crate) fn install_rescued_session_73(
         &mut self,
         new_sess: Session,
         bsp_path: PathBuf,
-        vmf_path: PathBuf,
-        stats: omni_session::BspDecompileStats,
+        outcome: BspRescueOutcome,
     ) {
         self.cancel_active_interaction();
         let bounds = compute_map_bounds(new_sess.map());
+        let start_pose = large_map_editor_start_pose(new_sess.map(), &bounds);
         {
             let sess_arc = self.backend().session();
             let mut guard = sess_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -189,7 +189,7 @@ impl StudioHost {
             self.sync_doc_identity_from(&new_sess);
             *guard = new_sess;
         }
-        self.cameras.frame_all(&bounds);
+        self.apply_editor_map_framing(&bounds, start_pose);
         self.reset_session_ui_state();
         self.queue_project_synth_materials();
         let st = &mut self.ui_state.studio_42b.rescue_73;
@@ -197,19 +197,21 @@ impl StudioHost {
         st.tab = Rescue73Tab::BspRescue;
         st.bsp_path = Some(bsp_path.clone());
         st.smoke_bsp_path = Some(bsp_path);
-        st.last_decompile_vmf = Some(vmf_path.clone());
-        let (wb, disp, ents) = (stats.world_brushes, stats.displacements, stats.entities);
-        st.last_decompile_stats = Some(stats);
-        self.dialogs.remember_path(&vmf_path);
+        st.rescue_report = Some(outcome.after.clone());
+        st.rescue_phy_hulls = outcome.phy_hulls.clone();
+        let left = outcome.after.findings.len();
+        self.dialogs.remember_path(&outcome.project_dir);
+        self.ui_state.studio_42b.rescue_73.last_rescue = Some(outcome);
         self.bump_scene();
         self.bump_camera();
-        self.finish_73_ok(
-            format!("BSP dekompiliert ({wb} Brushes, {disp} Disp, {ents} Ent.) - prüfe Rescue..."),
-            format!(
-                "BSP decompiled ({wb} brushes, {disp} disp, {ents} ent.) - analyzing rescue..."
-            ),
-        );
-        self.spawn_analyze_rescue_73();
+        if left == 0 {
+            self.finish_73_ok("Karte gerettet".to_owned(), "Map rescued".to_owned());
+        } else {
+            self.finish_73_ok(
+                format!("Karte gerettet, {left} Dinge sind noch offen"),
+                format!("Map rescued, {left} thing(s) left to do"),
+            );
+        }
     }
 
     pub(crate) fn finish_73_ok(&mut self, msg_de: String, msg_en: String) {

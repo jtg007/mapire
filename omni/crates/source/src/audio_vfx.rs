@@ -94,6 +94,12 @@ pub fn classify_sound_category(path: &str) -> SoundCategory {
     }
 }
 
+fn sound_entries(paths: impl IntoIterator<Item = String>) -> Vec<SoundEntry> {
+    let of = |path: String| (classify_sound_category(&path), path);
+    let entry = |(category, path)| SoundEntry { path, category };
+    paths.into_iter().map(of).map(entry).collect()
+}
+
 /// Read-only index of sounds, soundscapes, and `.pcf` particle systems from disk/VPKs or fallback.
 #[derive(Debug, Clone)]
 pub struct AudioVfxLibrary {
@@ -144,20 +150,38 @@ impl AudioVfxLibrary {
         for own in builtin_soundscapes() {
             soundscape_map.insert(own.name.to_ascii_lowercase(), own);
         }
-        let sounds = sound_set
-            .into_iter()
-            .map(|path| SoundEntry {
-                category: classify_sound_category(&path),
-                path,
-            })
-            .collect();
         Self {
-            sounds,
+            sounds: sound_entries(sound_set),
             soundscapes: soundscape_map.into_values().collect(),
             particles: particle_map.into_values().collect(),
             game_dir: Some(game_dir.to_path_buf()),
             loose_pcf_paths,
             vpk_paths,
+            live: true,
+        }
+    }
+
+    /// Reads the sounds, soundscapes and particle effects in a project's own game folder.
+    pub fn of_folder(root: &Path) -> Self {
+        let mut sounds = BTreeSet::new();
+        let mut soundscapes = BTreeMap::new();
+        let mut particles = BTreeMap::new();
+        let mut loose_pcf_paths = BTreeMap::new();
+        let sound_dir = root.join("sound");
+        collect_loose_sounds(&sound_dir, &sound_dir, &mut sounds);
+        scan_loose_soundscapes(&root.join("scripts"), &mut soundscapes);
+        scan_loose_particles(
+            &root.join("particles"),
+            &mut particles,
+            &mut loose_pcf_paths,
+        );
+        Self {
+            sounds: sound_entries(sounds),
+            soundscapes: soundscapes.into_values().collect(),
+            particles: particles.into_values().collect(),
+            game_dir: Some(root.to_path_buf()),
+            loose_pcf_paths,
+            vpk_paths: Vec::new(),
             live: true,
         }
     }
@@ -235,13 +259,7 @@ impl AudioVfxLibrary {
             ("nuke_plume_smoke", "particles/explosion_nuke.pcf"),
         ];
         Self {
-            sounds: SOUNDS
-                .iter()
-                .map(|p| SoundEntry {
-                    path: (*p).to_owned(),
-                    category: classify_sound_category(p),
-                })
-                .collect(),
+            sounds: sound_entries(SOUNDS.iter().map(|p| (*p).to_owned())),
             soundscapes: SOUNDSCAPES
                 .iter()
                 .map(|(n, f, dsp, w)| SoundscapeEntry {

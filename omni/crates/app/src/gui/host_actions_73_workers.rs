@@ -9,12 +9,12 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 
 use omni_session::{
-    BotSmokeReport, BotSmokeRequest, BspDecompileResult, BspRescueOptions, BspRescueReport,
+    BotSmokeReport, BotSmokeRequest, BspRescueOptions, BspRescueOutcome, BspRescueReport,
     DedicatedServerInstall, IsolatedDeployRequest, IsolatedDeployResult, NavVerificationReport,
-    PhyModelHulls, Session, analyze_bsp_rescue_offlock, decompile_bsp_offlock,
+    PhyModelHulls, Session, analyze_bsp_rescue_offlock, default_rescue_dir,
     deploy_isolated_server_offlock, discover_dedicated_server_summary, prepare_bsp_rescue_offlock,
-    read_nav_file, run_isolated_bot_smoke_offlock_cancellable, sanitize_map_name,
-    verify_nav_mesh_for_map,
+    read_nav_file, rescue_bsp_to_project, run_isolated_bot_smoke_offlock_cancellable,
+    sanitize_map_name, verify_nav_mesh_for_map,
 };
 
 use crate::gui::i18n::Lang;
@@ -41,9 +41,9 @@ pub(crate) struct Active73DiscoverWorker {
 
 /// Completed payload from an off-lock Paket 7.3 background worker.
 pub(crate) enum Task73Outcome {
-    BspDecompiled {
+    BspRescued {
         bsp_path: PathBuf,
-        result: Result<(BspDecompileResult, Box<Session>), String>,
+        result: Result<Box<(BspRescueOutcome, Session)>, String>,
     },
     RescueAnalyzed {
         start_rev: u64,
@@ -75,6 +75,11 @@ pub(crate) struct Active73TaskWorker {
     pub(crate) rx: mpsc::Receiver<Task73Outcome>,
     pub(crate) cancel: Arc<AtomicBool>,
 }
+
+/// Endings of the files the rescue can read.
+const OLD_MAPS: &[&str] = &[
+    "bsp", "BSP", "gma", "GMA", "wad", "WAD", "grp", "GRP", "map", "MAP",
+];
 
 impl StudioHost {
     pub(crate) fn has_73_background_work(&self) -> bool {
@@ -147,8 +152,16 @@ impl StudioHost {
     pub(crate) fn exec_browse_picker_73(&mut self, kind: Picker73Kind) {
         let de = self.ui_state.lang == Lang::De;
         let (title, is_dir, exts): (&str, bool, &[&str]) = match (kind, de) {
-            (Picker73Kind::BspFile, true) => ("Source .bsp Datei wählen", false, &["bsp", "BSP"]),
-            (Picker73Kind::BspFile, false) => ("Choose Source .bsp File", false, &["bsp", "BSP"]),
+            (Picker73Kind::BspFile, true) => (
+                "Karte wählen (.bsp, .gma, .wad, .grp, .map)",
+                false,
+                OLD_MAPS,
+            ),
+            (Picker73Kind::BspFile, false) => (
+                "Choose a Map (.bsp, .gma, .wad, .grp, .map)",
+                false,
+                OLD_MAPS,
+            ),
             (Picker73Kind::NavFile, true) => ("Source .nav Datei wählen", false, &["nav", "NAV"]),
             (Picker73Kind::NavFile, false) => ("Choose Source .nav File", false, &["nav", "NAV"]),
             (Picker73Kind::DeployDir, true) => ("Server-Deploy-Ordner wählen", true, &[]),
@@ -176,39 +189,33 @@ impl StudioHost {
         }
     }
 
-    /// Decompiles `.bsp -> .vmf` and imports the resulting `Session` completely off-lock.
-    pub fn spawn_decompile_bsp_73(&mut self, bsp_path: PathBuf, out_vmf_path: Option<PathBuf>) {
+    /// Turns a `.bsp` into a repaired project of its own and opens it, completely off-lock.
+    pub fn spawn_rescue_map_73(&mut self, bsp_path: PathBuf, project_dir: Option<PathBuf>) {
         if self.worker_73.is_some() {
-            return self.report_73_busy("DecompileBsp");
+            return self.report_73_busy("Map Rescue");
         }
-        self.ui_state.studio_42b.rescue_73.bsp_path = Some(bsp_path.clone());
-        let opts = self.ui_state.studio_42b.rescue_73.decompile_opts.clone();
+        let Some(project_dir) = project_dir.or_else(|| default_rescue_dir(&bsp_path)) else {
+            return self.finish_73_err("Map Rescue", "no folder for the new project found");
+        };
+        let choices = self.ui_state.studio_42b.rescue_73.rescue_choices.clone();
         let gui_ep = self.ipc_endpoint().map(str::to_owned);
-        self.set_73_running(
-            "Dekompiliere .bsp -> .vmf".to_owned(),
-            "Decompiling .bsp -> .vmf".to_owned(),
-        );
+        self.set_73_running("Rette die Karte".to_owned(), "Rescuing the map".to_owned());
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let spawn = thread::Builder::new()
-            .name("omni-73-decompile".to_owned())
+            .name("omni-73-rescue-map".to_owned())
             .spawn(move || {
-                let result = decompile_bsp_offlock(&bsp_path, out_vmf_path.as_deref(), &opts)
-                    .and_then(|res| {
-                        let mut sess = Session::import_vmf(&res.output_vmf_path).map_err(|e| {
-                            format!(
-                                "import decompiled VMF `{}` failed: {e}",
-                                res.output_vmf_path.display()
-                            )
-                        })?;
-                        if let Some(ref ep) = gui_ep {
-                            let _ = sess.set_owner_ipc_endpoint(Some(ep.clone()), false);
+                let result = rescue_bsp_to_project(&bsp_path, &project_dir, &choices).map(
+                    |(mut session, outcome)| {
+                        if let Some(ep) = gui_ep {
+                            let _ = session.set_owner_ipc_endpoint(Some(ep), false);
                         }
-                        Ok((res, Box::new(sess)))
-                    });
-                let _ = tx.send(Task73Outcome::BspDecompiled { bsp_path, result });
+                        Box::new((outcome, session))
+                    },
+                );
+                let _ = tx.send(Task73Outcome::BspRescued { bsp_path, result });
             });
-        self.track_73_worker(spawn, rx, cancel, "DecompileBsp");
+        self.track_73_worker(spawn, rx, cancel, "Map Rescue");
     }
 
     /// Runs all 7 BSP-Rescue checks (with `.phy` hull collection) off the `Session` lock.
@@ -237,12 +244,11 @@ impl StudioHost {
     }
 
     /// Computes BSP-Rescue spawn lifts & post-report off-lock, then commits under lock without BVH.
-    pub fn spawn_apply_bsp_rescue_73(&mut self) {
+    pub fn spawn_apply_bsp_rescue_73(&mut self, options: BspRescueOptions) {
         if self.worker_73.is_some() {
             return self.report_73_busy("BSP-Rescue");
         }
         let (map_snap, start_rev) = self.snapshot_map_and_rev_73();
-        let options = self.ui_state.studio_42b.rescue_73.rescue_options;
         let phy_hulls = self.ui_state.studio_42b.rescue_73.rescue_phy_hulls.clone();
         self.set_73_running(
             "Wende BSP-Rescue an".to_owned(),

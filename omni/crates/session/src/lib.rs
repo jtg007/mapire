@@ -17,8 +17,10 @@ mod autosave;
 mod bake_71b_ops;
 mod chalk_81;
 mod cheap_ground;
+mod command_hints;
 mod compile_delta;
 mod describe;
+mod describe_assets;
 mod describe_commands;
 mod describe_commands_42a;
 mod describe_commands_42b;
@@ -41,19 +43,28 @@ mod empires;
 mod empires_helpers;
 mod error;
 mod facade;
+mod facade_find;
 mod flat_ground;
 mod guardian;
 mod guardian_fixes;
+mod guardian_objects;
 mod guardian_snap;
 mod instances;
 mod instances_support;
 mod lock;
+mod missing_assets;
 mod opt_ops;
 mod play_minimap;
 mod playtest_runtime;
 mod playtest_runtime_support;
 mod release_ops;
+mod rescue_foreign;
+mod rescue_foreign_looks;
+mod rescue_grass;
+mod rescue_leaks;
+mod rescue_project;
 mod rescue_rebase_73_ops;
+mod rescue_source;
 mod secret_assets;
 mod session;
 mod session_io;
@@ -68,6 +79,7 @@ mod storage_terrain;
 mod user_prefabs;
 mod user_settings;
 mod world_63b_ops;
+mod world_heightmap;
 mod world_landscape;
 mod world_landscape_standing;
 mod world_ops;
@@ -107,6 +119,7 @@ pub use chalk_81::{
     DEFAULT_HUMAN_CHALK_COLOR, MAX_CHALK_MARKERS, is_pure_chalk_commands_json,
     validate_chalk_op_json,
 };
+pub use command_hints::ignored_command_fields;
 pub use compile_delta::{
     CompileDeltaKind, CompileDeltaRecord, CompileDeltaStatus, HotpatchOutcome,
 };
@@ -123,10 +136,14 @@ pub use flat_ground::{flat_floor_area, flat_floor_to_terrain_cmds};
 pub use guardian::AutoFixSummary;
 pub use guardian_snap::extend_starter_sky_walls_down_cmds;
 pub use lock::{OwnerInfo, read_active_owner_info};
+pub use missing_assets::object_warnings;
 pub use opt_ops::{audit_map_optimization_offlock, compute_vis_xray_offlock};
 pub use playtest_runtime::{
     PlaytestIoEventLog, PlaytestOverlaySnapshot, PlaytestSession,
     collect_map_phy_hulls_for_playtest,
+};
+pub use rescue_project::{
+    BspRescueChoices, BspRescueOutcome, CompilerTrial, default_rescue_dir, rescue_bsp_to_project,
 };
 pub use rescue_rebase_73_ops::{
     analyze_bsp_rescue_offlock, decompile_bsp_offlock, deploy_isolated_server_offlock,
@@ -162,6 +179,7 @@ pub use user_settings::{
 pub use world_63b_ops::{
     PanoramaImportOutcome, apply_panorama_atmosphere_to_session, custom_skybox_fallback_root,
 };
+pub use world_heightmap::{HeightmapOptions, HeightmapSummary, weathered_landscape};
 pub use world_landscape::{LandscapeInsertSummary, load_custom_heightmap_from_path};
 
 // Re-export core model, command, guardian, logic, terrain, and Source DTOs so `omni-mcp` and `omni-app`
@@ -271,7 +289,7 @@ pub use omni_map::{
     justify_faces, map_zone_spec, measure_map_symmetry, min_safe_lightmap_scale,
     min_safe_lightmap_scale_capped, next_empires_vehicle_id, next_numbered_name,
     nodraw_hidden_faces, optimize_lightmaps_64p, optimize_lightmaps_with_preset,
-    parse_dispinfo_vmf, raycast_map, rotate_face_uv, rotation_matrix_to_source_angles,
+    parse_dispinfo_vmf, raycast_map, read_ground, rotate_face_uv, rotation_matrix_to_source_angles,
     run_3d_voxel_leak_radar, sample_catmull_rom_frame, sample_displacement_height_at,
     sample_map_surface, stitch_displacement_seams, swap_empires_faction_classname,
     swap_empires_faction_model, swap_empires_faction_properties, swap_targetname_faction_token,

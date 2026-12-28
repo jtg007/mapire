@@ -185,14 +185,23 @@ pub(crate) fn magnetic_face_snap_coord(
 pub(crate) fn build_snap_to_ground_commands(
     session: &Session,
     hidden: &BTreeSet<String>,
+    link_companions: bool,
 ) -> Vec<Command> {
     let selected = session.selection();
     if selected.is_empty() {
         return Vec::new();
     }
     let map = session.map();
+    let companion_groups = if link_companions {
+        crate::gui::prop_companions::find_prop_companion_groups(map, &selected, hidden)
+    } else {
+        Vec::new()
+    };
     let mut skip: BTreeSet<String> = hidden.clone();
     skip.extend(selected.iter().cloned());
+    for grp in &companion_groups {
+        skip.extend(grp.companion_ids.iter().cloned());
+    }
     // Build ONE ScenePicker BVH for the entire selection instead of rebuilding per item.
     let picker = ScenePicker::build(map, &skip);
     let mut cmds = Vec::new();
@@ -284,6 +293,16 @@ pub(crate) fn build_snap_to_ground_commands(
                         to: None,
                         texture_lock: false,
                     });
+                    if let Some(grp) = companion_groups.iter().find(|g| g.host_id == ent.id) {
+                        for cid in &grp.companion_ids {
+                            cmds.push(Command::Move {
+                                target: cid.clone(),
+                                delta: Some([0.0, 0.0, dz]),
+                                to: None,
+                                texture_lock: false,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -466,17 +485,33 @@ fn place_prop_at_cursor(
         }
     }
 
-    let summary = session
-        .apply(&[Command::Object {
-            name: None,
-            classname: classname.to_owned(),
-            origin: Some(PositionSpec::Absolute(place_pos.to_array())),
-            properties: props,
-            blocks: Vec::new(),
-            block_ids: Vec::new(),
-            connections: Vec::new(),
-        }])
-        .map_err(|e| e.to_string())?;
+    let mut cmds = vec![Command::Object {
+        name: None,
+        classname: classname.to_owned(),
+        origin: Some(PositionSpec::Absolute(place_pos.to_array())),
+        properties: props,
+        blocks: Vec::new(),
+        block_ids: Vec::new(),
+        connections: Vec::new(),
+    }];
+    if ui_state.prop_auto_companions {
+        let local_bounds = catalog
+            .load_model_mesh(&model, skin)
+            .map(|m| (m.bounds_min, m.bounds_max))
+            .or_else(|| hdr.as_ref().map(|h| (h.hull_min, h.hull_max)));
+        let next_cap = crate::gui::prop_quick_actions::next_capture_point_number(session);
+        cmds.extend(crate::gui::prop_companions::build_prop_companion_commands(
+            &model,
+            place_pos,
+            [0.0, 0.0, 0.0],
+            surf_n,
+            local_bounds,
+            ui_state.prop_companion_preset,
+            next_cap,
+        ));
+    }
+
+    let summary = session.apply(&cmds).map_err(|e| e.to_string())?;
     if let Some(id) = summary.created_ids.first() {
         session.set_selection(vec![id.clone()]);
         return Ok(Some(id.clone()));

@@ -186,6 +186,7 @@ where
 {
     let mut actions = Vec::new();
     let mut metrics = UiFrameMetrics::default();
+    crate::gui::help_tips::set_ui_help_context(ui.ctx(), state.lang, state.tool);
     let owned_report;
     let report = match cached_report {
         Some(r) => r,
@@ -284,7 +285,13 @@ fn draw_bottom_shelf(
                                     .color(theme::WARN)
                                     .strong(),
                             );
-                            if ui.button(cancel_lbl).clicked() {
+                            if crate::gui::help_tips::with_help_tip(
+                                ui.button(cancel_lbl),
+                                ui,
+                                cancel_lbl,
+                            )
+                            .clicked()
+                            {
                                 actions.push(UiAction::CancelCompile);
                             }
                         });
@@ -297,7 +304,15 @@ fn draw_bottom_shelf(
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             if state.compile_log.is_empty() {
-                                ui.label(RichText::new("-").color(theme::TEXT_SUBTLE));
+                                let empty_log = match state.lang {
+                                    crate::gui::i18n::Lang::De => {
+                                        "Noch kein Protokoll — erscheint automatisch beim Kompilieren (F9)."
+                                    }
+                                    crate::gui::i18n::Lang::En => {
+                                        "No log output yet — appears automatically when compiling (F9)."
+                                    }
+                                };
+                                ui.label(RichText::new(empty_log).size(11.0).color(theme::TEXT_SUBTLE));
                             } else {
                                 for line in &state.compile_log {
                                     ui.monospace(line);
@@ -336,7 +351,7 @@ fn draw_central_viewport_host<F>(
                 ))
                 .with_clip_rect(panel_rect);
             draw_viewport_hud(&hud_painter, panel_rect, state);
-            draw_floating_viewport_pill(ui.ctx(), panel_rect, state, metrics);
+            draw_floating_viewport_pill(ui.ctx(), panel_rect, state, actions, metrics);
             draw_welcome_card(ui.ctx(), panel_rect, state, session, actions, s);
 
             if state.show_project_popover {

@@ -84,10 +84,14 @@ fn draw_sheet_body(
                 ui.spacing_mut().item_spacing.y = 4.5;
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Assets, .mprefab & PBR")
-                            .size(13.0)
-                            .color(theme::TEXT_TITLE)
-                            .strong(),
+                        RichText::new(if de {
+                            "Eigene Modelle & Texturen"
+                        } else {
+                            "Own Models & Textures"
+                        })
+                        .size(13.0)
+                        .color(theme::TEXT_TITLE)
+                        .strong(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if mini_btn(ui, "X", t("Schließen", "Close"), vec2(24.0, 22.0)).clicked() {

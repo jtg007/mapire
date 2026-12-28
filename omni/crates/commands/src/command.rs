@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::exec_shape_terrain::ShapeTerrainSpec;
 use omni_map::{
     AtmosphereFinishConfig, Block, Entity, InstanceFixupStyle, IoConnection, JustifyMode,
     MapZoneKind, MapZoneTeam, PropSpraySpec, RoadBenchSpec, SculptStrokeSpec, SkyboxRingConfig,
@@ -386,6 +387,8 @@ pub enum Command {
         #[serde(default = "default_true")]
         reground_entities: bool,
     },
+    /// Brings the ground to a grid of heights and paint.
+    ShapeTerrain(Box<ShapeTerrainSpec>),
     /// Subdivides displacements (optionally upgrading `Power 2` to `3`) with stitching.
     SubdivideDisplacement {
         #[serde(default)]

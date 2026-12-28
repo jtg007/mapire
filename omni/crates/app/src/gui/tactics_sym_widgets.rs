@@ -1,4 +1,4 @@
-//! Shared compact widget helpers for the Paket 6.2 Symmetry, Economy & Tactics floating sheet.
+//! Shared compact widget helpers for the Paket 6.2 Check Fairness floating sheet.
 
 use egui::{Align, Button, Color32, Layout, Margin, RichText, Role, Stroke, Ui, WidgetInfo, vec2};
 
@@ -47,7 +47,8 @@ pub(crate) fn status_pill(ui: &mut Ui, cw: f32, label: &str, val: &str, good: bo
     let (bg, br, fg) = status_palette(good);
     pill_box(ui, cw, bg, br, 4, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).size(10.5).color(fg).strong());
+            let l = ui.label(RichText::new(label).size(10.5).color(fg).strong());
+            let _ = crate::gui::help_tips::with_help_tip(l, ui, label);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(val).monospace().size(10.0).color(fg).strong());
             });
@@ -106,6 +107,7 @@ pub(crate) fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> bool {
     let prev = *checked;
     let resp = ui.checkbox(checked, RichText::new(label).size(10.5).color(theme::TEXT));
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *checked, label));
+    let _ = crate::gui::help_tips::with_help_tip(resp, ui, label);
     *checked != prev
 }
 
@@ -123,5 +125,5 @@ pub(crate) fn cta_button(ui: &mut Ui, cw: f32, label: &str, primary: bool) -> eg
             .min_size(vec2(cw, 27.0)),
     );
     r.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    r
+    crate::gui::help_tips::with_help_tip(r, ui, label)
 }
